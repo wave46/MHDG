@@ -116,9 +116,9 @@ CONTAINS
 
       IF (MPIvar%glob_id .EQ. 0) THEN
          IF (utils%printint > 0) THEN
-            WRITE (6, *) "Puff area:  ", Mesh%puff_area*phys%lscale*phys%lscale, " m^2"
-            WRITE (6, *) "Pump area:  ", Mesh%pump_area*phys%lscale*phys%lscale, " m^2"
-            WRITE (6, *) "Core area:  ", Mesh%core_area*phys%lscale*phys%lscale, " m^2"
+            WRITE (6, *) "Puff area =   ", Mesh%puff_area*phys%lscale*phys%lscale, " m^2"
+            WRITE (6, *) "Pump area =  ", Mesh%pump_area*phys%lscale*phys%lscale, " m^2"
+            WRITE (6, *) "Core area =  ", Mesh%core_area*phys%lscale*phys%lscale, " m^2"
             WRITE (6, *)
          END IF
       END IF
@@ -127,6 +127,7 @@ CONTAINS
 
    SUBROUTINE mesh_preprocess(ierr)
       USE printUtils, ONLY: displayMatrixInt, displayMatrixLog
+      USE magnetic_field, ONLY: computeIplasma
 
       INTEGER, INTENT(OUT)            :: ierr
 
@@ -229,18 +230,18 @@ CONTAINS
       CALL computePuffArea()
       CALL computePumpArea()
       CALL computeCoreArea()
-
-#ifdef PARALL
-      CALL MPI_ALLREDUCE(MPI_IN_PLACE, Mesh%puff_area, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
-      CALL MPI_ALLREDUCE(MPI_IN_PLACE, Mesh%pump_area, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
-      CALL MPI_ALLREDUCE(MPI_IN_PLACE, Mesh%core_area, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
-#endif
+      IF (switch%ohmicsrc) THEN
+         CALL computeIplasma()
+      END IF
 
       IF (MPIvar%glob_id .EQ. 0) THEN
          IF (utils%printint > 0) THEN
-            WRITE (6, *) "Puff area:  ", Mesh%puff_area*phys%lscale*phys%lscale, " m^2"
-            WRITE (6, *) "Pump area:  ", Mesh%pump_area*phys%lscale*phys%lscale, " m^2"
-            WRITE (6, *) "Core area:  ", Mesh%core_area*phys%lscale*phys%lscale, " m^2"
+            WRITE (6, *) "Puff area = ", Mesh%puff_area*phys%lscale*phys%lscale, " m^2"
+            WRITE (6, *) "Pump area = ", Mesh%pump_area*phys%lscale*phys%lscale, " m^2"
+            WRITE (6, *) "Core area = ", Mesh%core_area*phys%lscale*phys%lscale, " m^2"
+            IF (switch%ohmicsrc) THEN
+               WRITE (6, *) "I_p       = ", phys%I_p, "MA"
+            ENDIF
             WRITE (6, *)
          END IF
       END IF
@@ -1180,6 +1181,9 @@ CONTAINS
       REAL*8                    :: Xf(refElPol%Nfacenodes, 2), xyg(refElPol%NGauss1D, 2), xyg_d(refElPol%NGauss1D, 2), dline
       INTEGER                   :: i, el, fa, fl, g, counterfl, counternogho, countergo
       REAL*8                    :: xyDerNorm_g
+#ifdef PARALL 
+      INTEGER :: ierr
+#endif
 
       counternogho = 0
       counterfl = 0
@@ -1223,6 +1227,9 @@ CONTAINS
          END IF
 #endif
       END DO
+#ifdef PARALL
+      CALL MPI_ALLREDUCE(MPI_IN_PLACE, Mesh%puff_area, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
 
    END SUBROUTINE computePuffArea
 
@@ -1230,6 +1237,9 @@ CONTAINS
       REAL*8                    :: Xf(refElPol%Nfacenodes, 2), xyg(refElPol%NGauss1D, 2), xyg_d(refElPol%NGauss1D, 2), dline
       INTEGER                   :: i, el, fa, fl, g, counter
       REAL*8                    :: xyDerNorm_g
+#ifdef PARALL 
+      INTEGER :: ierr
+#endif
 
       counter = 0
       Mesh%pump_area = 0.
@@ -1263,13 +1273,19 @@ CONTAINS
          END IF
 #endif
       END DO
+
+#ifdef PARALL
+      CALL MPI_ALLREDUCE(MPI_IN_PLACE, Mesh%pump_area, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
    END SUBROUTINE computePumpArea
 
    SUBROUTINE computeCoreArea()
       REAL*8                    :: Xf(refElPol%Nfacenodes, 2), xyg(refElPol%NGauss1D, 2), xyg_d(refElPol%NGauss1D, 2), dline
       INTEGER                   :: i, el, fa, fl, g
       REAL*8                    :: xyDerNorm_g
-
+#ifdef PARALL 
+      INTEGER :: ierr
+#endif
       Mesh%core_area = 0.
 
       DO i = 1, Mesh%Nextfaces
@@ -1302,6 +1318,10 @@ CONTAINS
          END IF
 #endif
       END DO
+
+#ifdef PARALL
+      CALL MPI_ALLREDUCE(MPI_IN_PLACE, Mesh%core_area, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
 
    END SUBROUTINE computeCoreArea
 
