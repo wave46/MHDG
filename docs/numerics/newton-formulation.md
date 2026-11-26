@@ -96,3 +96,23 @@ $-r_a-K_{aa}^e(\widehat U_b-\widehat U_a)$, using corresponding trace nodes.
 The selected formulation is printed with numerical settings and saved as
 `newton_formulation` in the HDF5 numerical-parameter group. It is independent of
 `newton_convergence` and `residual_diagnostics_mode`.
+
+## Backtracking for density and temperature positivity
+
+In 2D temperature models, set `newton_positivity_backtracking = .true.` in
+`NUMER_LST` to enable this check. It defaults to off. Each Newton iteration
+tries its scheduled damping first. At every volume quadrature point, the trial
+must have finite plasma variables, positive plasma density, and positive ion
+and electron thermal energies. The trial positivity check excludes neutral
+variables. The separate `check_neutral_positivity` setting controls the nodal
+neutral-density check for convergence and checkpoint selection. If any MPI
+rank rejects the trial, all ranks halve the damping and retest the same
+Newton direction on the same mesh.
+
+`newton_backtrack_min` sets the absolute damping floor and defaults to 0.10.
+It must be in (0, 1]. The solver tries the floor once if halving would cross
+it. A scheduled factor already below the floor gets one attempt at that factor.
+On success, one factor applies to the volume state, gradients and face trace.
+The next iteration starts directly at its own scheduled damping. If every
+trial fails, the solver restores the previous iterate and invokes its existing
+domain recovery.

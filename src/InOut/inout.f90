@@ -1328,6 +1328,10 @@ CONTAINS
       CALL HDF5_real_saving(group_id2, numer%thr, 'Threshold_to_limit_rho')
       CALL HDF5_real_saving(group_id2, numer%thrpre, 'Threshold_to_limit_pressure')
       CALL HDF5_integer_saving(group_id2, numer%stab, 'Stabilization_type')
+      IF (numer%newton_positivity_backtracking) THEN
+         CALL HDF5_logical_saving(group_id2,.TRUE.,'newton_positivity_backtracking')
+         CALL HDF5_real_saving(group_id2,numer%newton_backtrack_min,'newton_backtrack_min')
+      ENDIF
       CALL HDF5_real_saving(group_id2, numer%dumpnr, 'dumping_factor_for_Newton_Raphson')
       CALL HDF5_integer_saving(group_id2, numer%ntor, 'Number_of_elements_in_the_toroidal_direction')
       CALL HDF5_integer_saving(group_id2, numer%ptor, 'Polynomial_degree_in_the_toroidal_direction')

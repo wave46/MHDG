@@ -584,6 +584,8 @@ MODULE types
      REAL*8         :: thr      ! Threshold to limit rho
      REAL*8         :: thrpre   ! Threshold to limit pressure
      INTEGER        :: stab     ! NGammaTiTe: 1 prescribed, 2 automatic; other models may differ
+     LOGICAL        :: newton_positivity_backtracking = .FALSE.
+     REAL*8         :: newton_backtrack_min = 0.1d0
      REAL*8         :: dumpnr   ! dumping factor for Newton-Raphson. 0<dumpnr<1
      REAL*8         :: dumpnr_min   ! dumping factor minimum for Newton-Raphson. 0<dumpnr<1
      REAL*8         :: dumpnr_max   ! dumping factor maximum for Newton-Raphson. 0<dumpnr<1

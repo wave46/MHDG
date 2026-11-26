@@ -603,7 +603,7 @@ CONTAINS
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, OPTIONAL, INTENT(IN) :: predicted
-    LOGICAL :: use_prediction
+    LOGICAL :: use_prediction, species_rejected
     TYPE(hdg_residual_t) :: residual
 
     result = newton_result_t()
@@ -631,7 +631,11 @@ CONTAINS
           ENDIF
        ENDIF
 #endif
-       CALL compute_newton_update(result%status,residual,accepted)
+       CALL compute_newton_update(result%status,residual,accepted,species_rejected)
+       IF (species_rejected) THEN
+          IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
+          RETURN
+       ENDIF
        IF (result%status%outcome /= solve_success) RETURN
 #if defined(TEMPERATURE) && !defined(TOR3D)
        ! A small update must not accept an unevaluable Gauss state or save it
@@ -731,12 +735,14 @@ CONTAINS
 #endif
   END SUBROUTINE assemble_newton_system
 
-  SUBROUTINE compute_newton_update(status, residual, accepted)
+  SUBROUTINE compute_newton_update(status, residual, accepted, species_rejected)
+    LOGICAL, INTENT(OUT) :: species_rejected
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(solver_status_t), INTENT(OUT) :: status
     TYPE(hdg_residual_t), INTENT(IN) :: residual
     REAL*8, ALLOCATABLE :: previous_u(:), previous_q(:), previous_trace(:)
 
+    species_rejected=.FALSE.
     previous_u=sol%u;previous_q=sol%q;previous_trace=sol%u_tilde
 #ifndef TOR3D
     IF(TRIM(numer%newton_formulation)=='incremental')THEN
@@ -768,6 +774,12 @@ CONTAINS
       sol%u_tilde=previous_trace+sol%u_tilde
     ENDIF
 #endif
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    IF (status%outcome==solve_success .AND. numer%newton_positivity_backtracking) THEN
+       CALL limit_species_trial(previous_u,sol%u,numer%dumpnr,status)
+       species_rejected=status%outcome/=solve_success
+    ENDIF
+#endif
     CALL finish_newton_update(status, previous_u, previous_q, previous_trace, numer%dumpnr)
     IF (status%outcome /= solve_success) RETURN
 #ifdef PARALL
@@ -785,6 +797,47 @@ CONTAINS
   END SUBROUTINE compute_newton_update
 
 #if defined(TEMPERATURE) && !defined(TOR3D)
+  SUBROUTINE limit_species_trial(previous, full, alpha, status)
+    REAL*8, INTENT(IN) :: previous(:), full(:)
+    REAL*8, INTENT(INOUT) :: alpha
+    TYPE(solver_status_t), INTENT(OUT) :: status
+    REAL*8 :: nodal(Mesh%Nnodesperelem,phys%neq), gauss(refElPol%Ngauss2d,phys%neq)
+    REAL*8 :: scheduled, floor
+    INTEGER :: elem, g, offset, block
+
+    scheduled=alpha
+    floor=MIN(scheduled,numer%newton_backtrack_min)
+    block=SIZE(nodal)
+    DO
+       status=solver_status_t()
+       DO elem=1,Mesh%Nelems
+          offset=(elem-1)*block
+          nodal=TRANSPOSE(RESHAPE((1.d0-alpha)*previous(offset+1:offset+block)+ &
+               alpha*full(offset+1:offset+block),[phys%neq,Mesh%Nnodesperelem]))
+          gauss=MATMUL(refElPol%N2D,nodal)
+          DO g=1,SIZE(gauss,1)
+             IF (.NOT.finite_solver_values(gauss(g,1:4)) .OR. gauss(g,1)<=0.d0 .OR. gauss(g,4)<=0.d0 .OR. &
+                 gauss(g,1)*gauss(g,3)<=0.5d0*gauss(g,2)**2) THEN
+                status=solver_status_t(solve_retry,0,'Plasma positivity failed at volume quadrature points')
+                EXIT
+             ENDIF
+          ENDDO
+          IF (status%outcome/=solve_success) EXIT
+       ENDDO
+       CALL agree_solver_status(status)
+       IF (status%outcome==solve_success) THEN
+          IF (alpha<scheduled .AND. MPIvar%glob_id==0) WRITE(*,'(A,2(1X,ES12.5))') &
+               'Newton positivity backtracking, scheduled and accepted damping:',scheduled,alpha
+          RETURN
+       ENDIF
+       IF (alpha<=floor) THEN
+          IF (MPIvar%glob_id==0) WRITE(*,'(A,1X,ES12.5)') 'Newton positivity backtracking exhausted at damping',alpha
+          RETURN
+       ENDIF
+       alpha=MAX(floor,0.5d0*alpha)
+    ENDDO
+  END SUBROUTINE limit_species_trial
+
   SUBROUTINE check_temperature_exchange_domain(status)
     TYPE(solver_status_t), INTENT(OUT) :: status
     REAL*8 :: nodal(Mesh%Nnodesperelem,phys%neq), gauss(refElPol%Ngauss2d,phys%neq)
