@@ -12,34 +12,35 @@ MODULE adaptivity_estimator_module
   USE adaptivity_common_module
   USE MPI_OMP
   IMPLICIT NONE
+  REAL*8, PARAMETER :: max_estimator_length = 0.2d0 ! metres
 
 CONTAINS
 
    SUBROUTINE apply_estimator(h_map_elements, order, h_target_elements)
       REAL*8, INTENT(IN)  :: h_map_elements(:)
       INTEGER, INTENT(IN) :: order
-      REAL*8, INTENT(INOUT) :: h_target_elements(:)
-      REAL*8, ALLOCATABLE :: error_L2(:), u_sol(:,:), u_star_sol(:,:)
-      REAL*8              :: h_target_temp(SIZE(Mesh%T,1))
-      REAL*8              :: eg_L2
-      INTEGER             :: i
-
-      ALLOCATE(error_L2(SIZE(Mesh%T,1)))
-      h_target_elements = 0.2 ! Maximum estimator target size in metres.
-
-
-      ! Adaptation supplies coordinates in metres, but sol%q differentiates
-      ! the normalized coordinates x/lscale. Convert only this reconstruction
-      ! input; the solver/indicator gradients keep their existing normalization.
-      CALL post_process_matrix_solution(Mesh%X, Mesh%T, sol%u, sol%q/phys%lscale, u_sol, u_star_sol)
-      DO i = 1, SIZE(adapt%param_est,1)
-         CALL calculate_L2_error_two_sols_different_p_scalar_general(Mesh%X, Mesh%T, adapt%param_est(i), u_sol, u_star_sol, error_L2, eg_L2)
-         h_target_temp = h_map_elements * ((adapt%tol_est / error_L2) ** (1. / (order + 1.)))
-         h_target_elements = MIN(h_target_temp, h_target_elements)
-      ENDDO
-
-      DEALLOCATE(error_L2, u_sol, u_star_sol)
+      REAL*8, INTENT(OUT) :: h_target_elements(:)
+      REAL*8 :: factor(SIZE(h_map_elements))
+      CALL estimator_size_factors(order,factor)
+      h_target_elements = MIN(max_estimator_length,h_map_elements*factor)
    END SUBROUTINE apply_estimator
+
+   SUBROUTINE estimator_size_factors(order,factor)
+      INTEGER, INTENT(IN) :: order
+      REAL*8, INTENT(OUT) :: factor(:)
+      REAL*8, ALLOCATABLE :: u_sol(:,:),u_star_sol(:,:)
+      REAL*8 :: error_L2(SIZE(factor)),eg_L2
+      INTEGER :: i
+      ! X is in metres during adaptation. The stored q differentiates x/lscale.
+      CALL post_process_matrix_solution(Mesh%X,Mesh%T,sol%u,sol%q/phys%lscale,u_sol,u_star_sol)
+      ! Largest representable error ratio before taking the (p+1) root.
+      factor = HUGE(1.d0)**(1.d0/(order+1))
+      DO i=1,SIZE(adapt%param_est)
+         CALL calculate_L2_error_two_sols_different_p_scalar_general(Mesh%X,Mesh%T,adapt%param_est(i), &
+              u_sol,u_star_sol,error_L2,eg_L2)
+         WHERE (error_L2>0.d0) factor = MIN(factor,(adapt%tol_est/error_L2)**(1.d0/(order+1)))
+      ENDDO
+   END SUBROUTINE estimator_size_factors
 
   SUBROUTINE calculate_L2_error_two_sols_different_p_scalar_general(X,T,error_param, u_sol,u_star_sol, error_L2, eg_L2)
 

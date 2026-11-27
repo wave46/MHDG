@@ -56,27 +56,43 @@ CONTAINS
 
    ENDSUBROUTINE adaptivity_console_output
 
-   SUBROUTINE calculate_h_map_elements(nodes, connectivity, h_map)
-      REAL*8, INTENT(IN)                :: nodes(:,:)
-      INTEGER, INTENT(IN)               :: connectivity(:,:)
-      REAL*8, INTENT(OUT)               :: h_map(SIZE(connectivity,1))
-      INTEGER                           :: i
+   SUBROUTINE calculate_h_map_elements(nodes,connectivity,h_map,shape)
+      REAL*8, INTENT(IN) :: nodes(:,:)
+      INTEGER, INTENT(IN) :: connectivity(:,:)
+      REAL*8, INTENT(OUT) :: h_map(:)
+      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:) ! Sxx, Sxy, Syy at each vertex
+      INTEGER :: cell,corners(3)
+      REAL*8 :: tensor(3)
 
-      DO i = 1, SIZE(connectivity,1)
-         ! Gmsh's isotropic size field represents a desired linear edge length.
-         h_map(i) = triangle_max_edge(nodes, connectivity(i,:))
+      DO cell=1,SIZE(connectivity,1)
+         corners = connectivity(cell,1:3)
+         IF (PRESENT(shape)) THEN
+            tensor = SUM(shape(:,corners),DIM=2)/3.d0
+            h_map(cell) = triangle_max_edge(nodes,corners,tensor)
+         ELSE
+            h_map(cell) = triangle_max_edge(nodes,corners)
+         ENDIF
       ENDDO
    END SUBROUTINE calculate_h_map_elements
 
-   PURE FUNCTION triangle_max_edge(nodes, triangle) RESULT(max_edge)
+   PURE FUNCTION triangle_max_edge(nodes,corners,tensor) RESULT(max_edge)
       REAL*8, INTENT(IN) :: nodes(:,:)
-      INTEGER, INTENT(IN) :: triangle(:)
-      REAL*8 :: max_edge, edge_lengths(3)
+      INTEGER, INTENT(IN) :: corners(3)
+      REAL*8, OPTIONAL, INTENT(IN) :: tensor(3)
+      REAL*8 :: max_edge, length, edge(SIZE(nodes,2))
+      INTEGER :: i,j
 
-      edge_lengths(1) = NORM2(nodes(triangle(1),:) - nodes(triangle(2),:))
-      edge_lengths(2) = NORM2(nodes(triangle(2),:) - nodes(triangle(3),:))
-      edge_lengths(3) = NORM2(nodes(triangle(3),:) - nodes(triangle(1),:))
-      max_edge = MAXVAL(edge_lengths)
+      max_edge = 0.d0
+      DO i=1,3
+         j = MOD(i,3)+1
+         edge = nodes(corners(i),:) - nodes(corners(j),:)
+         IF (PRESENT(tensor)) THEN
+            length = SQRT(tensor(1)*edge(1)**2 + 2.d0*tensor(2)*edge(1)*edge(2) + tensor(3)*edge(2)**2)
+         ELSE
+            length = NORM2(edge)
+         ENDIF
+         max_edge = MAX(max_edge,length)
+      ENDDO
    END FUNCTION triangle_max_edge
 
    SUBROUTINE average_element_targets_on_nodes(element_targets, connectivity, node_targets)

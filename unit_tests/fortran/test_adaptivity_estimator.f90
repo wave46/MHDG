@@ -3,8 +3,8 @@ PROGRAM test_adaptivity_estimator
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
   USE adaptivity_estimator_module, ONLY: hdg_post_process_matrix, hdg_postprocess_solution, apply_estimator, &
-       calculate_L2_error_two_sols_different_p_scalar_general
-  USE adaptivity_common_module, ONLY: combine_h_target_ind_est
+       calculate_L2_error_two_sols_different_p_scalar_general, post_process_matrix_solution, estimator_size_factors
+  USE adaptivity_common_module, ONLY: combine_h_target_ind_est, calculate_h_map_elements
   USE mpi, ONLY: MPI_INIT, MPI_FINALIZE, MPI_COMM_RANK, MPI_COMM_SIZE, MPI_COMM_WORLD
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   IMPLICIT NONE
@@ -17,6 +17,7 @@ PROGRAM test_adaptivity_estimator
   REAL*8 :: mixed_h(4), estimator_target(4), indicator_target(4), mixed_target(4)
   INTEGER :: neq, sizes(4), n, ns, i, j, case_id, axisym_case, scale_case, norm_case, ierr
 
+  CALL check_triangle_lengths()
   CALL MPI_INIT(ierr)
   CALL MPI_COMM_RANK(MPI_COMM_WORLD, MPIvar%glob_id, ierr)
   CALL MPI_COMM_SIZE(MPI_COMM_WORLD, MPIvar%glob_size, ierr)
@@ -123,6 +124,7 @@ PROGRAM test_adaptivity_estimator
       IF (ANY(sol%q /= saved_gradient)) ERROR STOP 'estimator changed stored solver gradients'
     END DO
   END DO
+  CALL check_estimator_scaling()
   CALL check_velocity_normalization()
   CALL free_reference_element_pol(higher)
   CALL free_reference_element_pol(refElPol)
@@ -136,6 +138,52 @@ PROGRAM test_adaptivity_estimator
   CALL MPI_FINALIZE(ierr)
   WRITE(*,*) 'adaptivity estimator: equation layouts, length scales, physical fields, cap and mixed targets PASS'
 CONTAINS
+  SUBROUTINE check_triangle_lengths()
+    REAL*8 :: x(3,2),shape(3,3),length(1)
+    INTEGER :: triangle(1,3)
+    triangle(1,:) = [1,2,3]
+    x(:,1) = [0.d0,4.d0,0.d0]
+    x(:,2) = [0.d0,0.d0,1.d0]
+    CALL calculate_h_map_elements(x,triangle,length)
+    IF (ABS(length(1)-SQRT(17.d0))>1.d-12) ERROR STOP 'scalar edge length'
+
+    ! The three vertex tensors average to diag(1/16,1).
+    shape = SPREAD([1.d0/16.d0,0.d0,1.d0],2,3)
+    shape(1,:) = [1.d0,2.d0,3.d0]/32.d0
+    CALL calculate_h_map_elements(x,triangle,length,shape)
+    IF (ABS(length(1)-SQRT(2.d0))>1.d-12) ERROR STOP 'metric edge length'
+
+    ! Rotating both the triangle and its metric leaves the length unchanged.
+    x(:,1) = [0.d0,4.d0,-1.d0]/SQRT(2.d0)
+    x(:,2) = [0.d0,4.d0,1.d0]/SQRT(2.d0)
+    shape = SPREAD([17.d0,-15.d0,17.d0]/32.d0,2,3)
+    CALL calculate_h_map_elements(x,triangle,length,shape)
+    IF (ABS(length(1)-SQRT(2.d0))>1.d-12) ERROR STOP 'rotated metric edge length'
+  END SUBROUTINE check_triangle_lengths
+
+  SUBROUTINE check_estimator_scaling()
+    REAL*8, ALLOCATABLE :: low(:,:), high(:,:)
+    REAL*8 :: error(1),global_error,worst_error,factor(1),expected_factor
+    INTEGER :: field
+
+    ! Zero HDG gradients give a constant reconstruction of the varying density.
+    sol%q = 0.d0
+    adapt%tol_est = 1.d-5
+    CALL post_process_matrix_solution(Mesh%X,Mesh%T,sol%u,sol%q,low,high)
+    worst_error = 0.d0
+    DO field=1,SIZE(adapt%param_est)
+       CALL calculate_L2_error_two_sols_different_p_scalar_general(Mesh%X,Mesh%T,adapt%param_est(field), &
+            low,high,error,global_error)
+       worst_error = MAX(worst_error,error(1))
+    ENDDO
+    IF (worst_error<=adapt%tol_est) ERROR STOP 'fixture must request refinement'
+    expected_factor = (adapt%tol_est/worst_error)**(1.d0/5.d0)
+    CALL estimator_size_factors(4,factor)
+    IF (ABS(factor(1)-expected_factor)>1.d-12) ERROR STOP 'most restrictive field sets size factor'
+    CALL apply_estimator(h,4,target)
+    IF (ABS(target(1)-h(1)*expected_factor)>1.d-12) ERROR STOP 'uncapped estimator target'
+  END SUBROUTINE check_estimator_scaling
+
   SUBROUTINE check_velocity_normalization()
     REAL*8 :: low(2*n,11), high(2*ns,11), error(2), global_error, energy, expected_density(2)
     REAL*8 :: coordinates(2*n,2)
