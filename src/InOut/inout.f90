@@ -1270,6 +1270,10 @@ CONTAINS
       ! Record the convergence/recovery policy; restart inputs select the new run's policy.
       CALL HDF5_group_create('adaptivity', group_id1, group_id2, ierr)
       CALL HDF5_logical_saving(group_id2, adapt%check_neutral_positivity, 'check_neutral_positivity')
+      CALL HDF5_logical_saving(group_id2, adapt%align_mesh, 'align_mesh')
+      CALL HDF5_real_saving(group_id2, adapt%alignment_max_stretch, 'alignment_max_stretch')
+      IF (ALLOCATED(adapt%gradient_fields)) CALL HDF5_array1D_saving_int(group_id2,adapt%gradient_fields, &
+           SIZE(adapt%gradient_fields),'gradient_fields')
       CALL HDF5_logical_saving(group_id2, adapt%velocity_local_sound, 'velocity_local_sound')
       CALL HDF5_logical_saving(group_id2, adapt%limit_transfer, 'limit_transfer')
       CALL HDF5_real_saving(group_id2, adapt%projection_recovery_distance_ratio, &

@@ -1,10 +1,14 @@
 PROGRAM test_adaptive_element_limit
   USE globals
+  USE initialization, ONLY: init_sim
+  USE input_reader, ONLY: read_input
   USE MPI_OMP, ONLY: MPIvar
   USE mpi, ONLY: MPI_INIT, MPI_FINALIZE, MPI_COMM_RANK, MPI_COMM_SIZE, MPI_COMM_WORLD, MPI_BCAST, MPI_INTEGER
   USE iso_c_binding, ONLY: c_size_t
   USE gmsh, ONLY: gmsh_t
   USE reference_element, ONLY: create_reference_element
+  USE adaptivity_common_module, ONLY: gmsh_create_from_h_target, save_copy_new_mesh
+  USE adaptivity_alignment_module, ONLY: checkpoint_vertex_shapes
   USE adaptivity_general_module, ONLY: adaptively_refine_mesh
   USE Main_utils, ONLY: adaptivity, mesh_name, order, count_adapt, restart_adapt, ir, Mesh_prec, &
        recover_newton_divergence, recover_newton_domain_failure, divergence_checkpoint_available, &
@@ -15,8 +19,11 @@ PROGRAM test_adaptive_element_limit
   TYPE(solver_status_t) :: status
   TYPE(gmsh_t) :: mesh_reader
   INTEGER(c_size_t), ALLOCATABLE :: tags(:), nodes(:)
+  REAL*8, ALLOCATABLE :: samples(:,:)
   REAL*8 :: coordinates(4,2), old_time
   INTEGER :: ierr, e, node, candidate_count, old_it, old_ik, old_nt
+  REAL*8 :: dt
+  INTEGER :: nts
   LOGICAL :: recovered
   CHARACTER(LEN=20) :: mode
 
@@ -24,6 +31,18 @@ PROGRAM test_adaptive_element_limit
   CALL MPI_COMM_RANK(MPI_COMM_WORLD,MPIvar%glob_id,ierr)
   CALL MPI_COMM_SIZE(MPI_COMM_WORLD,MPIvar%glob_size,ierr)
   CALL get_command_argument(1,mode)
+  SELECT CASE (mode)
+  CASE ('aligned','native','cap1','off')
+     CALL read_input()
+     CALL init_sim(nts,dt)
+     IF (mode=='aligned') THEN
+        IF (SIZE(adapt%gradient_fields)/=3) ERROR STOP 'default field count for neutral model'
+        IF (ANY(adapt%gradient_fields/=[7,8,11])) ERROR STOP 'default temperature and neutral fields'
+     ENDIF
+     IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native')) ERROR STOP 'wrong mesh mode from ADAPT_LST'
+     IF (mode=='native' .AND. adapt%alignment_max_stretch/=10.d0) ERROR STOP 'default stretch'
+     DEALLOCATE(adapt%n_quant_ind)
+  END SELECT
   utils%timing = .FALSE.
   utils%printint = 0
   Mesh%ndim = 2
@@ -78,7 +97,32 @@ PROGRAM test_adaptive_element_limit
   order = 1
 
   ! Exercise real generation with unlimited, exact and oversized candidate limits.
-  IF (mode == 'generate') THEN
+  IF (mode == 'aligned') THEN
+     IF (MPIvar%glob_id==0) THEN
+        ! The long axis is (1,1); the short width is 5 mm.
+        IF (adapt%alignment_max_stretch/=3.d0) ERROR STOP 'explicit stretch'
+        samples = SPREAD([5.d0,-4.d0,5.d0]/9.d0,2,4)
+        adapt%max_elements = 5000
+        CALL gmsh_create_from_h_target([.005d0,.005d0],coordinates,Mesh%T,8,status,samples)
+        IF (status%outcome/=solve_success) ERROR STOP 'directional P8 candidate rejected'
+        CALL mesh_reader%initialize()
+        CALL mesh_reader%option%setNumber('General.Verbosity',0.d0)
+        CALL mesh_reader%open('./res/temp.msh')
+        CALL mesh_reader%model%mesh%getElementsByType(mesh_reader%model%mesh%getElementType('Triangle',8),tags,nodes)
+        candidate_count = SIZE(tags)
+        CALL mesh_reader%finalize()
+        IF (candidate_count<=1) ERROR STOP 'missing P8 triangles'
+        CALL save_copy_new_mesh(mesh_name,1)
+        adapt%max_elements = 1
+        CALL gmsh_create_from_h_target([.005d0,.005d0],coordinates,Mesh%T,8,status,samples)
+        CALL assert_cap_rejection(status)
+     ENDIF
+  ELSEIF (mode == 'native') THEN
+     CALL check_native_alignment()
+  ELSEIF (mode=='off' .OR. mode=='cap1') THEN
+     CALL adaptively_refine_mesh(mesh_name,1,8,status)
+     IF (status%outcome/=solve_success) ERROR STOP 'isotropic remesh from input'
+  ELSEIF (mode == 'generate') THEN
      IF (adapt%max_elements /= 0) ERROR STOP 'limit must be optional by default'
      CALL adaptively_refine_mesh(mesh_name,1,order,status)
      IF (status%outcome /= solve_success) ERROR STOP 'unlimited candidate rejected'
@@ -176,6 +220,41 @@ PROGRAM test_adaptive_element_limit
   IF (MPIvar%glob_id == 0) WRITE(*,'(A)') 'ADAPTIVE_ELEMENT_LIMIT_PASS'
   CALL MPI_FINALIZE(ierr)
 CONTAINS
+  SUBROUTINE check_native_alignment()
+    REAL*8, ALLOCATABLE :: shape(:,:)
+    REAL*8, POINTER :: saved_q(:,:,:,:), live_q(:,:,:,:)
+    INTEGER :: cell
+    IF (SIZE(adapt%gradient_fields)/=1 .OR. ANY(adapt%gradient_fields/=6)) ERROR STOP 'selected electron pressure'
+    phys%lscale = 1.d0
+    saved_q(1:2,1:5,1:3,1:2) => sol%q_conv
+    live_q(1:2,1:5,1:3,1:2) => sol%q
+    saved_q(2,4,:,:) = 2.d0 ! checkpoint electron pressure varies in y
+    live_q(1,4,:,:) = 8.d0  ! current iterate varies in x
+#ifdef PARALL
+    DO cell=1,Mesh%Nelems
+       IF (Mesh%ghostElems(cell)/=0) saved_q(1,4,:,cell) = 10.d0
+    END DO
+#endif
+    CALL checkpoint_vertex_shapes(shape)
+    IF (MAXVAL(ABS(shape-SPREAD([0.01d0,0.d0,1.d0],2,4)))>1.d-12) ERROR STOP 'checkpoint axes or ghost ownership'
+    adapt%evaluator = 2
+    adapt%param_est = [6]
+    adapt%tol_est = 1.d-4
+    CALL adaptively_refine_mesh(mesh_name,1,order,status)
+    IF (status%outcome/=solve_success) ERROR STOP 'native checkpoint remesh'
+    adapt%max_elements=1
+    CALL adaptively_refine_mesh(mesh_name,2,order,status)
+    CALL assert_cap_rejection(status)
+
+    ! Rotate the second cell's gradient. Only the shared corners become isotropic.
+    saved_q(1,4,:,2) = 2.d0
+    saved_q(2,4,:,2) = 0.d0
+    CALL checkpoint_vertex_shapes(shape)
+    IF (MAXVAL(ABS(shape(:,[1,3])-SPREAD([1.d0,0.d0,1.d0],2,2)))>1.d-12) ERROR STOP 'shared corner mean'
+    IF (MAXVAL(ABS(shape(:,2)-[0.01d0,0.d0,1.d0]))>1.d-12) ERROR STOP 'first cell corner'
+    IF (MAXVAL(ABS(shape(:,4)-[1.d0,0.d0,0.01d0]))>1.d-12) ERROR STOP 'second cell corner'
+  END SUBROUTINE
+
   SUBROUTINE assert_cap_rejection(rejection)
     TYPE(solver_status_t), INTENT(IN) :: rejection
     IF (rejection%outcome /= solve_retry) ERROR STOP 'cap failure is not retryable'

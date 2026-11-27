@@ -4,9 +4,65 @@ MODULE adaptivity_alignment_module
   USE reference_element, ONLY: cell_area_weights
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: relative_gradient_tensor, gradient_shape
+  PUBLIC :: checkpoint_vertex_shapes, relative_gradient_tensor, gradient_shape
 
 CONTAINS
+
+  ! One shape per vertex, obtained from the mean tensor of the adjacent triangles.
+  SUBROUTINE checkpoint_vertex_shapes(shape)
+    USE globals, ONLY: adapt, sol
+    REAL*8, ALLOCATABLE, INTENT(OUT) :: shape(:,:)
+    REAL*8, ALLOCATABLE :: vertex_sums(:,:)
+    REAL*8 :: mean_tensor(3)
+    INTEGER :: vertex
+
+    CALL sum_tensors_at_vertices(sol%u_conv,sol%q_conv,vertex_sums)
+    ALLOCATE(shape(3,SIZE(vertex_sums,2)))
+    DO vertex=1,SIZE(shape,2)
+       ! High-order nodes that are not triangle corners have no contributions.
+       mean_tensor = vertex_sums(1:3,vertex)/MAX(1.d0,vertex_sums(4,vertex))
+       CALL gradient_shape(mean_tensor,adapt%alignment_max_stretch,shape(:,vertex))
+    END DO
+  END SUBROUTINE checkpoint_vertex_shapes
+
+  ! Rows 1:3 sum xx, xy and yy. Row 4 counts the contributing triangles.
+  SUBROUTINE sum_tensors_at_vertices(state,gradient,vertex_sums)
+    USE globals, ONLY: Mesh, adapt
+#ifdef PARALL
+    USE mpi, ONLY: MPI_ALLREDUCE, MPI_IN_PLACE, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD
+#endif
+    REAL*8, INTENT(IN) :: state(phys%neq*Mesh%Nnodesperelem,Mesh%Nelems)
+    REAL*8, INTENT(IN) :: gradient(2*SIZE(state,1),Mesh%Nelems)
+    REAL*8, ALLOCATABLE, INTENT(OUT) :: vertex_sums(:,:)
+    INTEGER :: cell
+#ifdef PARALL
+    INTEGER :: ierr
+    ALLOCATE(vertex_sums(4,Mesh%Nno_glob),source=0.d0)
+    DO cell=1,Mesh%Nelems
+       IF (Mesh%ghostElems(cell)/=0) CYCLE
+       CALL add_cell_tensor(cell,Mesh%loc2glob_nodes(Mesh%T(cell,1:3)))
+    END DO
+    CALL MPI_ALLREDUCE(MPI_IN_PLACE,vertex_sums,SIZE(vertex_sums),MPI_REAL8,MPI_SUM,MPI_COMM_WORLD,ierr)
+#else
+    ALLOCATE(vertex_sums(4,Mesh%Nnodes),source=0.d0)
+    DO cell=1,Mesh%Nelems
+       CALL add_cell_tensor(cell,Mesh%T(cell,1:3))
+    END DO
+#endif
+  CONTAINS
+    SUBROUTINE add_cell_tensor(element,vertices)
+      INTEGER, INTENT(IN) :: element, vertices(3)
+      REAL*8 :: tensor(3)
+      INTEGER :: corner, vertex
+
+      CALL relative_gradient_tensor(Mesh%X(Mesh%T(element,:),:),state(:,element),gradient(:,element), &
+           adapt%gradient_fields,tensor)
+      DO corner=1,3
+         vertex = vertices(corner)
+         vertex_sums(:,vertex) = vertex_sums(:,vertex)+[tensor,1.d0]
+      END DO
+    END SUBROUTINE add_cell_tensor
+  END SUBROUTINE sum_tensors_at_vertices
 
   ! One donor triangle. Each selected physical field contributes
   ! integral(grad f * grad f^T) / integral(f^2), packed as xx, xy, yy in m^-2.
@@ -48,11 +104,12 @@ CONTAINS
   ! The steep axis has shape eigenvalue one. Its inverse length is zero for a uniform field.
   PURE SUBROUTINE gradient_shape(tensor,cap,shape,inverse_length)
     REAL*8, INTENT(IN) :: tensor(3),cap
-    REAL*8, INTENT(OUT) :: shape(3),inverse_length
+    REAL*8, INTENT(OUT) :: shape(3)
+    REAL*8, OPTIONAL, INTENT(OUT) :: inverse_length
     REAL*8 :: high,low,normal(2),ratio
 
     CALL principal_axes(tensor,high,low,normal)
-    inverse_length = SQRT(MAX(0.d0,high))
+    IF (PRESENT(inverse_length)) inverse_length = SQRT(MAX(0.d0,high))
     shape = [1.d0,0.d0,1.d0]
     IF (high<=0.d0) RETURN
     ratio = MAX(1.d0/cap**2,low/high)

@@ -2,7 +2,8 @@ MODULE adaptivity_general_module
     USE globals, ONLY: adapt, Mesh
     USE adaptivity_common_module, ONLY: adaptivity_console_output, calculate_h_map_elements, &
          combine_h_target_ind_est, gmsh_create_from_h_target, save_copy_new_mesh
-    USE solver_status, ONLY: solver_status_t, solve_success, agree_solver_status
+    USE adaptivity_alignment_module, ONLY: checkpoint_vertex_shapes
+    USE solver_status, ONLY: solver_status_t, solve_success, solve_retry, agree_solver_status
     USE adaptivity_indicator_module, ONLY: apply_indicator
     USE adaptivity_estimator_module, ONLY: apply_estimator
 
@@ -24,6 +25,7 @@ CONTAINS
         INTEGER, INTENT(IN) :: count_adapt
         INTEGER, INTENT(IN) :: order
         TYPE(solver_status_t), INTENT(OUT) :: status
+        REAL*8, ALLOCATABLE :: shape(:,:)
         REAL*8 :: h_map_elements(SIZE(Mesh%T, 1))
         REAL*8 :: h_target_elements(SIZE(Mesh%T, 1))
 #ifdef PARALL
@@ -35,21 +37,36 @@ CONTAINS
 #endif
         status = solver_status_t()
         CALL adaptivity_console_output()
-        CALL calculate_h_map_elements(Mesh%X, Mesh%T(:, 1:3), h_map_elements)
+        IF (adapt%align_mesh) THEN
+            IF (Mesh%elemType/=0) THEN
+                status = solver_status_t(solve_retry,0,'Gradient alignment requires triangular donor elements')
+                RETURN
+            ENDIF
+            CALL checkpoint_vertex_shapes(shape)
+        ENDIF
+#ifdef PARALL
+        IF (ALLOCATED(shape)) THEN
+            CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),h_map_elements,shape(:,Mesh%loc2glob_nodes))
+        ELSE
+            CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),h_map_elements)
+        ENDIF
+#else
+        CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),h_map_elements,shape)
+#endif
         CALL evaluate_adaptivity(h_map_elements, order, h_target_elements)
 
 #ifdef PARALL
         CALL gather_mesh(Mesh,T_global,X_global)
         CALL gather_elemental_values(Mesh, h_target_elements, h_target_elements_global,allgather=.false.)
         IF (MPIvar%glob_id .EQ. 0) THEN
-            CALL gmsh_create_from_h_target(h_target_elements_global,X_global, T_global(:,:3), order, status)
+            CALL gmsh_create_from_h_target(h_target_elements_global,X_global, T_global(:,:3), order, status, shape)
 #else
-            CALL gmsh_create_from_h_target(h_target_elements,Mesh%X, Mesh%T(:,:3), order, status)
-#endif            
+            CALL gmsh_create_from_h_target(h_target_elements,Mesh%X, Mesh%T(:,:3), order, status, shape)
+#endif
             IF (status%outcome == solve_success) CALL save_copy_new_mesh(mesh_name, count_adapt)
 #ifdef PARALL
         ENDIF
-        IF (adapt%max_elements .GT. 0) CALL agree_solver_status(status)
+        IF (adapt%max_elements>0 .OR. adapt%align_mesh) CALL agree_solver_status(status)
         CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
 #endif
 

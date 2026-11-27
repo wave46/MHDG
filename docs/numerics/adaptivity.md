@@ -3,6 +3,31 @@
 Mesh adaptivity is configured in `ADAPT_LST`. It controls spatial mesh
 resolution independently of numerical timestep selection.
 
+## Directional triangles
+
+For 2D temperature models, set `align_mesh = .true.` to generate directional
+triangles with BAMG. The optional `alignment_max_stretch` defaults to 10
+and caps the requested elongation. The default `align_mesh = .false.` uses
+isotropic Delaunay triangles and ignores the stretch setting. An explicit cap
+of one also selects Delaunay. CAD constraints, grading and order elevation
+can change the aspect ratios of individual triangles.
+
+At each remesh the transfer checkpoint supplies the HDG gradients. Select
+physical fields with `gradient_fields`, using the same IDs as `param_est`.
+The default uses both temperatures and, when present, neutral density.
+For each selected field the solver integrates $\nabla f\,\nabla f^T$ over
+the donor cell and divides by the integral of $f^2$. Parallel velocity uses
+the integral of $c_s^2$ as its reference. The cell tensors add with unit
+weight. Their average at each shared vertex gives the principal directions.
+The larger eigenvalue sets the short axis. Normalizing by that eigenvalue
+gives a shape $S$ with unit short-axis coefficient. The stretch cap bounds
+the long axis, and a uniform field gives an isotropic shape.
+
+With estimator or indicator sizing, the incoming triangle length is
+$h_K=\max_e\sqrt{e^T\bar S_K e}$ over its three corner edges.
+Here $\bar S_K$ averages the corner shapes. The existing sizing rule then
+sets the target width $h_\star$. BAMG receives $S/h_\star^2$ at each vertex.
+
 ## Positivity after mesh transfer
 
 For 2D Ti/Te triangles, `limit_transfer = .true.` corrects undershoots after

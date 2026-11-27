@@ -15,6 +15,7 @@ MODULE initialization
 
 
   IMPLICIT NONE
+  PRIVATE :: initialize_gradient_fields
 CONTAINS
 
   !*********************************************
@@ -26,6 +27,7 @@ CONTAINS
     REAL,INTENT(out) :: dt
 
     CALL initPhys()
+    IF (ALLOCATED(adapt%gradient_fields)) CALL initialize_gradient_fields(adapt%gradient_fields)
 
     ! the time is set to zero here but in case of a restart this value is
     ! overwritten by the loaded solution final time
@@ -61,6 +63,20 @@ CONTAINS
     sol%time = 0.
     sol%Nt = 0
   END SUBROUTINE init_sim
+
+  SUBROUTINE initialize_gradient_fields(fields)
+    INTEGER, ALLOCATABLE, INTENT(INOUT) :: fields(:)
+    INTEGER :: i
+
+    IF (SIZE(fields)==0) THEN
+       fields = [7,8] ! Ti, Te and neutral density when present
+       IF (phys%idx_rhon_pv>0) fields = [fields,phys%idx_rhon_pv]
+    ENDIF
+    IF (ANY(fields<1) .OR. ANY(fields>phys%npv)) ERROR STOP 'Unknown gradient_fields entry for this model'
+    DO i=2,SIZE(fields)
+       IF (ANY(fields(:i-1)==fields(i))) ERROR STOP 'Duplicate gradient_fields entry'
+    END DO
+  END SUBROUTINE initialize_gradient_fields
 
   !*******************************************
   ! Initialization of the elemental matrices

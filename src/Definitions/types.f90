@@ -629,6 +629,9 @@ MODULE types
      INTEGER             :: max_oscillation_refinements = 10 ! Maximum oscillation refinements per timestep; 0 allows no retries
      REAL*8              :: osc_tol ! refine if oscillations are higher than this threshold, only if osc_adapt = .true.
      REAL*8              :: osc_check ! save the solution as checkpoint if the maximum value of oscillations are lower than this threshold
+     LOGICAL             :: align_mesh = .FALSE.
+     REAL*8              :: alignment_max_stretch = 10.d0
+     INTEGER, ALLOCATABLE :: gradient_fields(:)
      LOGICAL             :: velocity_local_sound = .FALSE.
      LOGICAL             :: limit_transfer = .FALSE.
      CHARACTER(len=1000) :: geometry_path

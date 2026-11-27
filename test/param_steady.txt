@@ -118,6 +118,9 @@
 /
 
 &ADAPT_LST
+    align_mesh = .false.  ! Use BAMG for directional triangles; isotropic meshes use Delaunay
+    alignment_max_stretch = 10.0  ! Maximum requested stretch when aligned; 1 gives isotropic triangles
+    gradient_fields = 0  ! Physical IDs as in param_est; 0 selects Ti (7), Te (8) and neutral density (11) when present
     max_elements = 0                    ! Global adaptive triangle cap; 0 = unlimited
     projection_recovery_distance_ratio = 0.03 ! Nearest-point gap / shortest old corner edge (dimensionless)
                                         ! Omitted: 0.01 (legacy); 0 disables off-mesh recovery.

@@ -1331,6 +1331,7 @@ CONTAINS
     TYPE(solver_status_t) :: adaptation_status
     TYPE(mesh_transfer_t) :: transfer
     INTEGER :: field_frame
+    LOGICAL :: keep_donor
 
     IF (PRESENT(status)) status = solver_status_t()
     IF (PRESENT(accepted)) CALL accepted%capture_mesh()
@@ -1365,9 +1366,9 @@ CONTAINS
     Mesh_prec%X = Mesh_prec%X*phys%lscale
 
     ! Free elmat, mat, magnetic field, Jtor, puff (to save some memory for the adaptivity)
-    ! Unlimited runs retain the existing memory-release order. With a cap,
-    ! retain derived state until the candidate can be accepted or rejected.
-    IF (adapt%max_elements == 0) CALL free_before_adaptivity()
+    ! Keep derived state available when a candidate can be rejected.
+    keep_donor = adapt%max_elements>0 .OR. adapt%align_mesh
+    IF (.NOT.keep_donor) CALL free_before_adaptivity()
     CALL adaptively_refine_mesh(mesh_name,count_adapt,order,adaptation_status)
     IF (adaptation_status%outcome /= solve_success) THEN
        Mesh%X = Mesh%X/phys%lscale
@@ -1395,7 +1396,7 @@ CONTAINS
        ENDIF
        RETURN
     ENDIF
-    IF (adapt%max_elements > 0) CALL free_before_adaptivity()
+    IF (keep_donor) CALL free_before_adaptivity()
     CALL load_new_mesh_gmsh(order)
 
 

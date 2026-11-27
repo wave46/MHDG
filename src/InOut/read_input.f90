@@ -48,7 +48,9 @@ SUBROUTINE READ_input()
   INTEGER,ALLOCATABLE,DIMENSION(:) :: n_quant_ind,param_est
   INTEGER               :: num_param_est, num_n_quant_ind
   REAL*8                :: thr_ind, tol_est, osc_tol, osc_check
-  LOGICAL               :: velocity_local_sound, limit_transfer
+  REAL*8                :: alignment_max_stretch
+  INTEGER, ALLOCATABLE  :: gradient_fields(:)
+  LOGICAL               :: align_mesh, velocity_local_sound, limit_transfer
   LOGICAL               :: newton_positivity_backtracking
   REAL*8                :: newton_backtrack_min
   REAL*8                :: projection_recovery_distance_ratio
@@ -148,7 +150,8 @@ SUBROUTINE READ_input()
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, check_neutral_positivity, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
-       projection_recovery_distance_ratio, velocity_local_sound, limit_transfer
+       projection_recovery_distance_ratio, align_mesh, alignment_max_stretch, velocity_local_sound, limit_transfer, &
+       gradient_fields
   NAMELIST /GEOM_LST/ R0, q
   NAMELIST /MAGN_LST/ amp_rmp,nbCoils_rmp,torElongCoils_rmp,parite,nbRow,amp_ripple,nbCoils_ripple,triang,ellip ! RMP and Ripple
   NAMELIST /TIME_LST/ dt0, nts, tfi, tsw, tis, time_mode, time_units, t_start, t_final, &
@@ -183,10 +186,14 @@ SUBROUTINE READ_input()
   ! preallocate adaptivity arrays after specification statements
   ALLOCATE(param_est(1000))
   ALLOCATE(n_quant_ind(1000))
+  ALLOCATE(gradient_fields(SIZE(n_quant_ind)))
   param_est = -1
   n_quant_ind = -1
   max_divergence_refinements = 4
   max_elements = 0
+  gradient_fields = 0
+  align_mesh = .FALSE.
+  alignment_max_stretch = 10.d0
   velocity_local_sound = .FALSE.
   limit_transfer = .FALSE.
   newton_positivity_backtracking = .FALSE.
@@ -685,10 +692,23 @@ SUBROUTINE READ_input()
       projection_recovery_distance_ratio .LT. 0.d0) THEN
      ERROR STOP 'projection_recovery_distance_ratio must be finite and nonnegative'
   ENDIF
+  IF (align_mesh) THEN
+     IF (.NOT.ieee_is_finite(alignment_max_stretch) .OR. alignment_max_stretch<1.d0) &
+          ERROR STOP 'alignment_max_stretch must be finite and at least one'
+  ENDIF
+  adapt%align_mesh = align_mesh .AND. alignment_max_stretch>1.d0
 #if !defined(TEMPERATURE) || defined(TOR3D)
   IF (velocity_local_sound) ERROR STOP 'velocity_local_sound requires a 2D temperature model'
   IF (limit_transfer) ERROR STOP 'limit_transfer requires a 2D temperature model'
 #endif
+  IF (ALLOCATED(adapt%gradient_fields)) DEALLOCATE(adapt%gradient_fields)
+  IF (adapt%align_mesh) THEN
+#if !defined(TEMPERATURE) || defined(TOR3D)
+     ERROR STOP 'Gradient adaptivity requires a 2D temperature model'
+#endif
+     adapt%gradient_fields = PACK(gradient_fields,gradient_fields/=0)
+  ENDIF
+  adapt%alignment_max_stretch = alignment_max_stretch
   adapt%velocity_local_sound = velocity_local_sound
   adapt%limit_transfer = limit_transfer
   adapt%projection_recovery_distance_ratio = projection_recovery_distance_ratio
