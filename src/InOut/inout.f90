@@ -1272,6 +1272,10 @@ CONTAINS
       CALL HDF5_logical_saving(group_id2, adapt%check_neutral_positivity, 'check_neutral_positivity')
       CALL HDF5_logical_saving(group_id2, adapt%align_mesh, 'align_mesh')
       CALL HDF5_real_saving(group_id2, adapt%alignment_max_stretch, 'alignment_max_stretch')
+      CALL HDF5_integer_saving(group_id2, adapt%evaluator, 'evaluator')
+      CALL HDF5_real_saving(group_id2, adapt%mesh_size_min, 'mesh_size_min')
+      CALL HDF5_real_saving(group_id2, adapt%mesh_size_max, 'mesh_size_max')
+      CALL HDF5_real_saving(group_id2, adapt%gradient_spacing_ratio, 'gradient_spacing_ratio')
       IF (ALLOCATED(adapt%gradient_fields)) CALL HDF5_array1D_saving_int(group_id2,adapt%gradient_fields, &
            SIZE(adapt%gradient_fields),'gradient_fields')
       CALL HDF5_logical_saving(group_id2, adapt%velocity_local_sound, 'velocity_local_sound')

@@ -1,5 +1,5 @@
 MODULE adaptivity_general_module
-    USE globals, ONLY: adapt, Mesh
+    USE globals, ONLY: adapt, Mesh, evaluator_gradient_length
     USE adaptivity_common_module, ONLY: adaptivity_console_output, calculate_h_map_elements, &
          combine_h_target_ind_est, gmsh_create_from_h_target, save_copy_new_mesh
     USE adaptivity_alignment_module, ONLY: checkpoint_vertex_shapes
@@ -10,7 +10,7 @@ MODULE adaptivity_general_module
     IMPLICIT NONE
     PRIVATE
 
-    PUBLIC :: adaptively_refine_mesh
+    PUBLIC :: adaptively_refine_mesh, calculate_mesh_targets
 
 CONTAINS
 
@@ -25,8 +25,7 @@ CONTAINS
         INTEGER, INTENT(IN) :: count_adapt
         INTEGER, INTENT(IN) :: order
         TYPE(solver_status_t), INTENT(OUT) :: status
-        REAL*8, ALLOCATABLE :: shape(:,:)
-        REAL*8 :: h_map_elements(SIZE(Mesh%T, 1))
+        REAL*8, ALLOCATABLE :: shape(:,:), gradient_width(:)
         REAL*8 :: h_target_elements(SIZE(Mesh%T, 1))
 #ifdef PARALL
         INTEGER :: ierr
@@ -37,36 +36,24 @@ CONTAINS
 #endif
         status = solver_status_t()
         CALL adaptivity_console_output()
-        IF (adapt%align_mesh) THEN
-            IF (Mesh%elemType/=0) THEN
-                status = solver_status_t(solve_retry,0,'Gradient alignment requires triangular donor elements')
-                RETURN
-            ENDIF
-            CALL checkpoint_vertex_shapes(shape)
+        IF ((adapt%align_mesh .OR. adapt%evaluator==evaluator_gradient_length) .AND. Mesh%elemType/=0) THEN
+            status = solver_status_t(solve_retry,0,'Gradient adaptivity requires triangular donor elements')
+            RETURN
         ENDIF
-#ifdef PARALL
-        IF (ALLOCATED(shape)) THEN
-            CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),h_map_elements,shape(:,Mesh%loc2glob_nodes))
-        ELSE
-            CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),h_map_elements)
-        ENDIF
-#else
-        CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),h_map_elements,shape)
-#endif
-        CALL evaluate_adaptivity(h_map_elements, order, h_target_elements)
+        CALL calculate_mesh_targets(order,h_target_elements,shape,gradient_width)
 
 #ifdef PARALL
         CALL gather_mesh(Mesh,T_global,X_global)
         CALL gather_elemental_values(Mesh, h_target_elements, h_target_elements_global,allgather=.false.)
         IF (MPIvar%glob_id .EQ. 0) THEN
-            CALL gmsh_create_from_h_target(h_target_elements_global,X_global, T_global(:,:3), order, status, shape)
+            CALL gmsh_create_from_h_target(h_target_elements_global,X_global, T_global(:,:3), order, status, shape, gradient_width)
 #else
-            CALL gmsh_create_from_h_target(h_target_elements,Mesh%X, Mesh%T(:,:3), order, status, shape)
+            CALL gmsh_create_from_h_target(h_target_elements,Mesh%X, Mesh%T(:,:3), order, status, shape, gradient_width)
 #endif
             IF (status%outcome == solve_success) CALL save_copy_new_mesh(mesh_name, count_adapt)
 #ifdef PARALL
         ENDIF
-        IF (adapt%max_elements>0 .OR. adapt%align_mesh) CALL agree_solver_status(status)
+        IF (adapt%max_elements>0 .OR. ALLOCATED(shape) .OR. ALLOCATED(gradient_width)) CALL agree_solver_status(status)
         CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
 #endif
 
@@ -85,6 +72,49 @@ CONTAINS
         ENDIF
 #endif
     ENDSUBROUTINE adaptively_refine_mesh
+
+    ! Element targets are either the existing sizes or upper bounds on gradient widths.
+    SUBROUTINE calculate_mesh_targets(order,element_targets,shape,gradient_width)
+        INTEGER, INTENT(IN) :: order
+        REAL*8, INTENT(OUT) :: element_targets(:)
+        REAL*8, ALLOCATABLE, INTENT(OUT) :: shape(:,:), gradient_width(:)
+        REAL*8, ALLOCATABLE :: inverse_length(:)
+        REAL*8 :: current_length(Mesh%Nelems)
+
+        IF (adapt%evaluator==evaluator_gradient_length) THEN
+            CALL checkpoint_vertex_shapes(shape,inverse_length)
+            ALLOCATE(gradient_width(SIZE(inverse_length)),source=adapt%mesh_size_max)
+            WHERE (inverse_length>0.d0) gradient_width = order*adapt%gradient_spacing_ratio/inverse_length
+            IF (.NOT.adapt%align_mesh) DEALLOCATE(shape)
+            ! Unmarked cells impose no upper bound on the gradient width.
+            element_targets = adapt%mesh_size_max
+            IF (adapt%shockcp_adapt==0) RETURN
+        ELSEIF (adapt%align_mesh) THEN
+            CALL checkpoint_vertex_shapes(shape)
+        ENDIF
+
+        CALL measure_donor_elements(current_length,shape)
+        IF (ALLOCATED(gradient_width)) THEN
+            CALL apply_indicator(current_length,element_targets)
+            WHERE (element_targets>=current_length) element_targets = adapt%mesh_size_max
+        ELSE
+            CALL evaluate_adaptivity(current_length,order,element_targets)
+        ENDIF
+    END SUBROUTINE calculate_mesh_targets
+
+    SUBROUTINE measure_donor_elements(length,shape)
+        REAL*8, INTENT(OUT) :: length(:)
+        REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:)
+#ifdef PARALL
+        IF (PRESENT(shape)) THEN
+            CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),length,shape(:,Mesh%loc2glob_nodes))
+        ELSE
+            CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),length)
+        ENDIF
+#else
+        CALL calculate_h_map_elements(Mesh%X,Mesh%T(:,1:3),length,shape)
+#endif
+    END SUBROUTINE measure_donor_elements
 
     SUBROUTINE evaluate_adaptivity(h_map_elements, order, h_target_elements)
         REAL*8, INTENT(IN) :: h_map_elements(:)

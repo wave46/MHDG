@@ -31,15 +31,16 @@ PROGRAM test_adaptive_element_limit
   CALL MPI_COMM_RANK(MPI_COMM_WORLD,MPIvar%glob_id,ierr)
   CALL MPI_COMM_SIZE(MPI_COMM_WORLD,MPIvar%glob_size,ierr)
   CALL get_command_argument(1,mode)
+  adapt%evaluator = 1
   SELECT CASE (mode)
-  CASE ('aligned','native','cap1','off')
+  CASE ('aligned','native','cap1','off','gradient_aligned','gradient_cap1','gradient_off')
      CALL read_input()
      CALL init_sim(nts,dt)
      IF (mode=='aligned') THEN
         IF (SIZE(adapt%gradient_fields)/=3) ERROR STOP 'default field count for neutral model'
         IF (ANY(adapt%gradient_fields/=[7,8,11])) ERROR STOP 'default temperature and neutral fields'
      ENDIF
-     IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native')) ERROR STOP 'wrong mesh mode from ADAPT_LST'
+     IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native' .OR. mode=='gradient_aligned')) ERROR STOP 'wrong mesh mode from ADAPT_LST'
      IF (mode=='native' .AND. adapt%alignment_max_stretch/=10.d0) ERROR STOP 'default stretch'
      DEALLOCATE(adapt%n_quant_ind)
   END SELECT
@@ -86,7 +87,6 @@ PROGRAM test_adaptive_element_limit
   sol%u_conv = sol%u
   sol%q_conv = sol%q
   adapt%adaptivity = .TRUE.
-  adapt%evaluator = 1
   adapt%shockcp_adapt = 1
   adapt%quant_ind = 1
   adapt%thr_ind = 1.d-8
@@ -119,6 +119,15 @@ PROGRAM test_adaptive_element_limit
      ENDIF
   ELSEIF (mode == 'native') THEN
      CALL check_native_alignment()
+  ELSEIF (INDEX(mode,'gradient_')==1) THEN
+     phys%lscale = 1.d0
+     sol%q_conv(7::10) = 480.d0
+     sol%q_conv(8::10) = -480.d0
+     CALL adaptively_refine_mesh(mesh_name,1,8,status)
+     IF (status%outcome/=solve_success) ERROR STOP 'gradient-length remesh from input'
+     sol%q_conv = 0.d0
+     CALL adaptively_refine_mesh(mesh_name,2,8,status)
+     IF (status%outcome/=solve_success) ERROR STOP 'uniform-field remesh from input'
   ELSEIF (mode=='off' .OR. mode=='cap1') THEN
      CALL adaptively_refine_mesh(mesh_name,1,8,status)
      IF (status%outcome/=solve_success) ERROR STOP 'isotropic remesh from input'

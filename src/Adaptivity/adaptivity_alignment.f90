@@ -9,19 +9,23 @@ MODULE adaptivity_alignment_module
 CONTAINS
 
   ! One shape per vertex, obtained from the mean tensor of the adjacent triangles.
-  SUBROUTINE checkpoint_vertex_shapes(shape)
+  SUBROUTINE checkpoint_vertex_shapes(shape,inverse_length_at_vertex)
     USE globals, ONLY: adapt, sol
     REAL*8, ALLOCATABLE, INTENT(OUT) :: shape(:,:)
+    REAL*8, ALLOCATABLE, OPTIONAL, INTENT(OUT) :: inverse_length_at_vertex(:)
     REAL*8, ALLOCATABLE :: vertex_sums(:,:)
-    REAL*8 :: mean_tensor(3)
+    REAL*8 :: mean_tensor(3), inverse_length, stretch
     INTEGER :: vertex
 
     CALL sum_tensors_at_vertices(sol%u_conv,sol%q_conv,vertex_sums)
     ALLOCATE(shape(3,SIZE(vertex_sums,2)))
+    IF (PRESENT(inverse_length_at_vertex)) ALLOCATE(inverse_length_at_vertex(SIZE(shape,2)))
+    stretch = MERGE(adapt%alignment_max_stretch,1.d0,adapt%align_mesh)
     DO vertex=1,SIZE(shape,2)
        ! High-order nodes that are not triangle corners have no contributions.
        mean_tensor = vertex_sums(1:3,vertex)/MAX(1.d0,vertex_sums(4,vertex))
-       CALL gradient_shape(mean_tensor,adapt%alignment_max_stretch,shape(:,vertex))
+       CALL gradient_shape(mean_tensor,stretch,shape(:,vertex),inverse_length)
+       IF (PRESENT(inverse_length_at_vertex)) inverse_length_at_vertex(vertex) = inverse_length
     END DO
   END SUBROUTINE checkpoint_vertex_shapes
 

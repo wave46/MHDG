@@ -6,6 +6,7 @@
 
 MODULE Main_utils
 
+  USE globals, ONLY: evaluator_gradient_length
   USE solver_status, ONLY: solver_status_t, solve_success, solve_retry, finite_solver_values, &
        agree_solver_status, stop_on_solver_failure
   USE hdg_first_equation_module, ONLY: HDG_precalculatedfirstequation
@@ -1367,7 +1368,7 @@ CONTAINS
 
     ! Free elmat, mat, magnetic field, Jtor, puff (to save some memory for the adaptivity)
     ! Keep derived state available when a candidate can be rejected.
-    keep_donor = adapt%max_elements>0 .OR. adapt%align_mesh
+    keep_donor = adapt%max_elements>0 .OR. adapt%align_mesh .OR. adapt%evaluator==evaluator_gradient_length
     IF (.NOT.keep_donor) CALL free_before_adaptivity()
     CALL adaptively_refine_mesh(mesh_name,count_adapt,order,adaptation_status)
     IF (adaptation_status%outcome /= solve_success) THEN

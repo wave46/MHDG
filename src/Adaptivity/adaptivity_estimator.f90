@@ -12,7 +12,6 @@ MODULE adaptivity_estimator_module
   USE adaptivity_common_module
   USE MPI_OMP
   IMPLICIT NONE
-  REAL*8, PARAMETER :: max_estimator_length = 0.2d0 ! metres
 
 CONTAINS
 
@@ -22,7 +21,7 @@ CONTAINS
       REAL*8, INTENT(OUT) :: h_target_elements(:)
       REAL*8 :: factor(SIZE(h_map_elements))
       CALL estimator_size_factors(order,factor)
-      h_target_elements = MIN(max_estimator_length,h_map_elements*factor)
+      h_target_elements = MIN(adapt%mesh_size_max,h_map_elements*factor)
    END SUBROUTINE apply_estimator
 
    SUBROUTINE estimator_size_factors(order,factor)

@@ -3,6 +3,12 @@
 Mesh adaptivity is configured in `ADAPT_LST`. It controls spatial mesh
 resolution independently of numerical timestep selection.
 
+During remeshing, `mesh_size_min` and `mesh_size_max` in `ADAPT_LST`
+bound target lengths in metres for all four sizing modes. Their defaults
+are $5\times10^{-5}$ m and $0.20$ m. The solver applies these values to the
+background widths and sets both Gmsh global sizes after loading the geometry.
+CAD constraints and meshing can affect the lengths of individual edges.
+
 ## Directional triangles
 
 For 2D temperature models, set `align_mesh = .true.` to generate directional
@@ -27,6 +33,28 @@ With estimator or indicator sizing, the incoming triangle length is
 $h_K=\max_e\sqrt{e^T\bar S_K e}$ over its three corner edges.
 Here $\bar S_K$ averages the corner shapes. The existing sizing rule then
 sets the target width $h_\star$. BAMG receives $S/h_\star^2$ at each vertex.
+
+## Gradient-length and indicator sizing
+
+Set `evaluator=3` and a positive `gradient_spacing_ratio` ($\eta$) to size a mesh from the
+selected checkpoint gradients. The target along the steep direction is
+$h=p\,\eta/\sqrt{\lambda_{\max}}$, where $p$ is the requested polynomial
+degree and $\lambda_{\max}$ is the largest eigenvalue of the summed vertex
+tensor before normalization. For P8, $\eta=0.1$ requests $0.8L$ for
+a local gradient length $L$. `align_mesh` independently selects the shape.
+
+With `shockcp_adapt=1`, each cell marked on the current iterate also requests
+$h_K/2$ at its three corners. Each vertex takes the smaller of its gradient
+width and the smallest incident request. With `shockcp_adapt=2` this also applies to cells sharing a
+vertex with a marked cell. Other vertices can coarsen. With `shockcp_adapt=0`
+the gradient width acts alone. Modes 0 (mixed), 1 (indicator) and 2 (estimator)
+ignore the spacing ratio. The usual remesh triggers apply.
+
+At a vertex the gradient width reaches its maximum when the selected fields
+vary sufficiently slowly. In the exactly uniform case the averaged tensor
+has zero largest eigenvalue, so the gradients make no refinement request.
+There is no flatness threshold. Weaker relative gradients permit coarsening
+at the next remesh, subject to any incident indicator request.
 
 ## Positivity after mesh transfer
 

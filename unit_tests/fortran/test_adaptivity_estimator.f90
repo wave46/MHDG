@@ -30,7 +30,9 @@ PROGRAM test_adaptivity_estimator
   Mesh%Nnodesperelem = 15
   ALLOCATE(Mesh%X(15,2), Mesh%T(1,15))
 #ifdef PARALL
-  ALLOCATE(Mesh%ghostElems(1))
+  Mesh%Nno_glob = Mesh%Nnodes
+  ALLOCATE(Mesh%loc2glob_nodes(15),Mesh%ghostElems(1))
+  Mesh%loc2glob_nodes = [(i,i=1,15)]
   Mesh%ghostElems = 0
 #endif
   Mesh%T(1,:) = [(i,i=1,15)]
@@ -88,6 +90,7 @@ PROGRAM test_adaptivity_estimator
 #ifdef NEUTRAL
   CALL check_neutral_gradient_indicator()
   CALL check_relative_gradient_tensor()
+  CALL check_gradient_sizing()
 #endif
   switch%axisym = .TRUE.
   ALLOCATE(sol%u(n*5),sol%q(n*10),saved_gradient(n*10),adapt%param_est(4))
@@ -142,6 +145,86 @@ PROGRAM test_adaptivity_estimator
   CALL MPI_FINALIZE(ierr)
   WRITE(*,*) 'adaptivity estimator: equation layouts, length scales, physical fields, cap and mixed targets PASS'
 CONTAINS
+  SUBROUTINE check_gradient_sizing()
+    USE adaptivity_general_module, ONLY: calculate_mesh_targets
+    USE adaptivity_common_module, ONLY: vertex_target_widths
+    REAL*8, ALLOCATABLE :: shape(:,:), base_width(:)
+    REAL*8 :: cell_width(1), width(n), shared_width(4)
+    INTEGER :: corners(2,3)
+
+    ALLOCATE(sol%u_conv(5*n),sol%q_conv(10*n),sol%u(5*n),sol%q(10*n))
+    ! Te and neutral density have perpendicular relative gradients of 4/m and 2/m.
+    sol%u_conv = 1.d0
+    sol%u_conv(2::5) = 0.d0
+    phys%lscale = 0.025d0
+    sol%q_conv = 0.d0
+    sol%q_conv(7::10) = 4.d0*phys%lscale
+    sol%q_conv(10::10) = 2.d0*phys%lscale
+    sol%u = sol%u_conv
+    sol%q = 0.d0
+    adapt%gradient_fields = [8,11]
+    adapt%align_mesh = .TRUE.
+    adapt%alignment_max_stretch = 10.d0
+    adapt%gradient_spacing_ratio = 0.1d0
+    adapt%evaluator = 3
+    adapt%shockcp_adapt = 1
+    adapt%quant_ind = 1
+    adapt%n_quant_ind = [1]
+    adapt%thr_ind = 1.d-8
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (MAXVAL(ABS(width(:3)-0.1d0))>1.d-12) ERROR STOP 'unmarked triangle should coarsen to p*eta*L'
+    IF (MAXVAL(ABS(shape(:,:3)-SPREAD([1.d0,0.d0,0.25d0],2,3)))>1.d-12) ERROR STOP 'checkpoint gradient axes'
+
+    ! Mark only the live iterate. Each leg has length 0.08/sqrt(2) metres.
+    sol%u(5*(n-1)+1) = 8.d0
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (MAXVAL(ABS(width(:3)-0.04d0*SQRT(1.25d0/2.d0)))>1.d-12) ERROR STOP 'indicator halves metric length'
+    adapt%gradient_spacing_ratio = 0.01d0
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (MAXVAL(ABS(width(:3)-0.01d0))>1.d-12) ERROR STOP 'shorter gradient width must win'
+
+    adapt%gradient_spacing_ratio = 0.1d0
+    adapt%align_mesh = .FALSE.
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (ALLOCATED(shape) .OR. MAXVAL(ABS(width(:3)-0.04d0))>1.d-12) ERROR STOP 'isotropic half-width'
+    adapt%shockcp_adapt = 0
+    adapt%gradient_fields = [1]
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (ANY(width(:3)/=0.2d0)) ERROR STOP 'uniform checkpoint reaches the default maximum width'
+
+    ! With fixed density, halving the gradient doubles the requested width.
+    sol%q_conv(1::10) = 10.d0*phys%lscale
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (MAXVAL(ABS(width(:3)-0.04d0))>1.d-12) ERROR STOP 'steep gradient width'
+    sol%q_conv(1::10) = 5.d0*phys%lscale
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (MAXVAL(ABS(width(:3)-0.08d0))>1.d-12) ERROR STOP 'weaker gradient permits coarsening'
+    sol%q_conv(1::10) = phys%lscale
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (ANY(width(:3)/=0.2d0)) ERROR STOP 'weak finite gradient reaches the default maximum width'
+    sol%q_conv(1::10) = 1.d6*phys%lscale
+    CALL calculate_mesh_targets(4,cell_width,shape,base_width)
+    CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
+    IF (ANY(width(:3)/=5.d-5)) ERROR STOP 'steep gradient reaches the default minimum width'
+
+    ! A marked cell limits its shared corners, leaving the far vertex free to coarsen.
+    corners(1,:) = [1,2,3]
+    corners(2,:) = [1,3,4]
+    CALL vertex_target_widths([0.04d0,0.2d0],corners,shared_width,[0.12d0,0.01d0,0.2d0,0.17d0])
+    IF (ANY(shared_width/=[0.04d0,0.01d0,0.04d0,0.17d0])) ERROR STOP 'shared vertex half-width'
+    DEALLOCATE(sol%u_conv,sol%q_conv,sol%u,sol%q,adapt%n_quant_ind,adapt%gradient_fields)
+    adapt%evaluator = 0
+    adapt%gradient_spacing_ratio = 0.d0
+  END SUBROUTINE check_gradient_sizing
+
   SUBROUTINE check_relative_gradient_tensor()
     USE adaptivity_alignment_module, ONLY: relative_gradient_tensor, gradient_shape
     REAL*8 :: state(5*n), grad(10*n), tensor(3), shape(3), inverse_length

@@ -8,7 +8,7 @@
 MODULE adaptivity_common_module
   USE, INTRINSIC :: iso_c_binding, ONLY: c_double, c_int, c_size_t
   USE adaptivity_mesher_module, ONLY: generate_candidate
-  USE globals, ONLY: adapt, free_mesh, geom, Mesh, phys, refElPol, switch
+  USE globals, ONLY: adapt, evaluator_gradient_length, free_mesh, geom, Mesh, phys, refElPol, switch
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
   USE gmsh, ONLY: gmsh_t
@@ -19,6 +19,7 @@ MODULE adaptivity_common_module
 
   PUBLIC :: adaptivity_console_output
   PUBLIC :: calculate_h_map_elements
+  PUBLIC :: vertex_target_widths
   PUBLIC :: combine_h_target_ind_est
   PUBLIC :: gmsh_create_from_h_target
   PUBLIC :: load_new_mesh_gmsh
@@ -27,9 +28,6 @@ MODULE adaptivity_common_module
   PUBLIC :: set_order_mesh
   PUBLIC :: unique_1D
   PUBLIC :: unique_stable
-
-  REAL*8, PARAMETER :: minimum_mesh_size = 0.5d-4
-  REAL*8, PARAMETER :: size_quantum = 2.d-3*minimum_mesh_size
 
   TYPE :: gmsh_entity_mesh_data
      INTEGER :: dimension = -1
@@ -44,7 +42,10 @@ CONTAINS
    SUBROUTINE adaptivity_console_output()
       CHARACTER(1024) :: buffer
 
-      IF ((adapt%evaluator .EQ. 2)) THEN
+      IF (adapt%evaluator==evaluator_gradient_length) THEN
+         buffer = "            GRADIENT-LENGTH SIZING               "
+         IF (adapt%shockcp_adapt>0) buffer = "         GRADIENT-LENGTH + INDICATOR SIZING      "
+      ELSEIF ((adapt%evaluator .EQ. 2)) THEN
          buffer = "            ADAPTIVITY ESTIMATOR                 "
       ELSEIF ((adapt%evaluator .EQ. 1)) THEN
          buffer = "            ADAPTIVITY INDICATOR                 "
@@ -98,6 +99,29 @@ CONTAINS
          max_edge = MAX(max_edge,length)
       ENDDO
    END FUNCTION triangle_max_edge
+
+   SUBROUTINE vertex_target_widths(element_targets,triangles,width,gradient_width)
+      REAL*8, INTENT(IN) :: element_targets(:)
+      INTEGER, INTENT(IN) :: triangles(:,:)
+      REAL*8, INTENT(OUT) :: width(:)
+      REAL*8, OPTIONAL, INTENT(IN) :: gradient_width(:)
+      INTEGER :: cell, corners(3)
+      REAL*8 :: size_quantum
+
+      IF (PRESENT(gradient_width)) THEN
+         ! Each marked triangle constrains all three vertices of its linear Gmsh view.
+         width = gradient_width
+         DO cell=1,SIZE(triangles,1)
+            corners = triangles(cell,1:3)
+            width(corners) = MIN(width(corners),element_targets(cell))
+         END DO
+      ELSE
+         CALL average_element_targets_on_nodes(element_targets,triangles,width)
+         size_quantum = 2.d-3*adapt%mesh_size_min
+         WHERE (width>0.d0) width = size_quantum*ANINT(width/size_quantum)
+      ENDIF
+      width = MAX(adapt%mesh_size_min,MIN(width,adapt%mesh_size_max))
+   END SUBROUTINE vertex_target_widths
 
    SUBROUTINE average_element_targets_on_nodes(element_targets, connectivity, node_targets)
       REAL*8, INTENT(IN)  :: element_targets(:)
@@ -538,17 +562,16 @@ CONTAINS
   ENDSUBROUTINE unique_stable
 
 
-  SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates,connectivity,p_order,status,shape)
+  SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates,connectivity,p_order,status,shape,gradient_width)
       REAL*8, INTENT(IN) :: h_target_on_elements(:)
       REAL*8, INTENT(IN) :: vertices_coordinates(:,:)
       INTEGER, INTENT(IN) :: connectivity(:,:),p_order
-      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:)
+      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:), gradient_width(:)
       TYPE(solver_status_t), INTENT(OUT) :: status
       TYPE(gmsh_t) :: gm
       REAL*8 :: width(SIZE(vertices_coordinates,1))
 
-      CALL average_element_targets_on_nodes(h_target_on_elements,connectivity,width)
-      WHERE (width>0.d0) width = size_quantum*ANINT(width/size_quantum)
+      CALL vertex_target_widths(h_target_on_elements,connectivity,width,gradient_width)
       CALL gm%initialize(readConfigFiles=.NOT.PRESENT(shape))
       CALL gm%option%setNumber('General.Verbosity',2.d0)
       CALL gm%model%add('geo')
@@ -567,7 +590,8 @@ CONTAINS
       TYPE(gmsh_t), INTENT(IN) :: gm
       LOGICAL, INTENT(IN) :: aligned
       CALL gm%option%setNumber('General.NumThreads',1.d0)
-      CALL gm%option%setNumber('Mesh.MeshSizeMin',minimum_mesh_size)
+      CALL gm%option%setNumber('Mesh.MeshSizeMin',adapt%mesh_size_min)
+      CALL gm%option%setNumber('Mesh.MeshSizeMax',adapt%mesh_size_max)
       CALL gm%option%setNumber('Mesh.MeshSizeExtendFromBoundary',0.d0)
       CALL gm%option%setNumber('Mesh.MeshSizeFromPoints',0.d0)
       CALL gm%option%setNumber('Mesh.MeshSizeFromCurvature',0.d0)
@@ -606,7 +630,7 @@ CONTAINS
          IF (PRESENT(shape)) THEN
             DO corner=1,3
                node = triangles(cell,corner)
-               metric = shape(:,node)/MAX(width(node),size_quantum)**2
+               metric = shape(:,node)/width(node)**2
                data(offset+1:offset+9) = [metric(1),metric(2),0.d0,metric(2),metric(3),0.d0,0.d0,0.d0,1.d0]
                offset = offset+9
             ENDDO

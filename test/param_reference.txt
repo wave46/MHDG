@@ -121,17 +121,17 @@
     align_mesh = .false.  ! Use BAMG for directional triangles; isotropic meshes use Delaunay
     alignment_max_stretch = 10.0  ! Maximum requested stretch when aligned; 1 gives isotropic triangles
     gradient_fields = 0  ! Physical IDs as in param_est; 0 selects Ti (7), Te (8) and neutral density (11) when present
+    mesh_size_min = 5.0e-5            ! Minimum adaptive target length [m]
+    mesh_size_max = 0.20              ! Maximum adaptive target length [m]
     max_elements = 0                    ! Global adaptive triangle cap; 0 = unlimited
     projection_recovery_distance_ratio = 0.03 ! Nearest-point gap / shortest old corner edge (dimensionless)
                                         ! Omitted: 0.01 (legacy); 0 disables off-mesh recovery.
                                         ! Closest-point interpolation across small geometry gaps; not conservative remapping.
     adaptivity		= .true.	! Enable or disable adaptivity [0,1]
-    shockcp_adapt       = 2             ! Shock capturing option for adaptivity (2)
-                                        ! 0 - No shock capturing
-                                        ! 1 - Constant in each element
-                                        ! 2 - Linear interpolation between nodes
-                                        ! 3 - Linear interpolation between nodes+save parameter
-    evaluator		= 0		! Mixed, indicator, estimator [0,1,2]
+    shockcp_adapt       = 2             ! Oscillation sizing: 1 halve marked cells, 2 include vertex neighbours
+                                        ! In gradient mode (evaluator=3), 0 uses the gradient width alone
+    evaluator		= 0		! 0 estimator + indicator, 1 indicator, 2 estimator, 3 gradient length + indicator
+    gradient_spacing_ratio = 0.0  ! For evaluator=3 set eta > 0 for h_short = p*eta*L (e.g. 0.1)
     param_est = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10		! Specify all physical variables(gradients) to which you would like to apply estimator
     thr_ind		= 1e-20		! Catch oscillations if higher than this value (indicator)
     quant_ind		= 1		! 1,2,3 (physical variable(s), gradient of variable(s), both)

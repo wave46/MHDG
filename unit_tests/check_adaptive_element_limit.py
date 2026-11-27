@@ -43,16 +43,42 @@ def check_directional_edges(mesh, triangle_type=44, tangent=(1, 1)):
     return triangles
 
 
+def p8_triangle_count(mesh):
+    lines = mesh.read_text().splitlines()
+    elements = lines[lines.index("$Elements") + 2:lines.index("$EndElements")]
+    return sum(row.split()[1] == "44" for row in elements)
+
+
+def check_adaptive_size_bounds(scratch, command, environment, geometry_size):
+    # A 10 cm square at 25 mm spacing gives roughly 40 triangles. The
+    # steep checkpoint requests 3.5 mm; the uniform checkpoint requests no refinement.
+    (scratch / "square.geo").write_text(
+        GEOMETRY + f"Mesh.MeshSizeMin = {geometry_size};\nMesh.MeshSizeMax = {geometry_size};\n"
+    )
+    param = scratch / "param.txt"
+    param.write_text(re.sub(r"(?m)^( *mesh_size_(?:min|max) *=) [^!\n]*", r"\1 0.025 ", param.read_text()))
+    subprocess.run(command, cwd=scratch, env=environment, check=True,
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+    for candidate in ("cap_mesh_n1.msh", "cap_mesh_n2.msh"):
+        count = p8_triangle_count(scratch / "res" / candidate)
+        assert 24 <= count <= 60, f"{candidate}: expected 25 mm P8 triangles, found {count}"
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     repository = Path(__file__).resolve().parents[1]
     environment = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     template = (repository / "test/param_initial.txt").read_text()
-    template = re.sub(r"(?m)^ *(?:alignment_max_stretch|align_mesh|gradient_fields) *=[^\n]*\n", "", template)
+    template = re.sub(r"(?m)^ *(?:alignment_max_stretch|align_mesh|gradient_fields|gradient_spacing_ratio) *=[^\n]*\n", "", template)
     mesh_options = {"aligned": "align_mesh = .true.\n    alignment_max_stretch = 3",
                     "native": "align_mesh = .true.\n    gradient_fields = 6",
                     "cap1": "align_mesh = .true.\n    alignment_max_stretch = 1",
                     "off": "align_mesh = .false.\n    alignment_max_stretch = 6"}
+    gradient_sizing = "\n    gradient_spacing_ratio = 0.10\n    gradient_fields = 8"
+    mesh_options["gradient_aligned"] = "align_mesh = .true." + gradient_sizing
+    for mode in ("cap1", "off"):
+        mesh_options[f"gradient_{mode}"] = mesh_options[mode] + gradient_sizing
+    mesh_options["off"] += "\n    gradient_spacing_ratio = 0.10"  # Inactive in indicator mode.
     launchers = [[]]
     if sys.argv[2] == "parall":
         launchers.append([*shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")), "-n", "2"])
@@ -68,7 +94,9 @@ def main():
                     repository / "test/positionFeketeNodesTri2D.h5"
                 )
                 if mode in mesh_options:
-                    (scratch / "param.txt").write_text(template.replace("&ADAPT_LST",
+                    evaluator = 3 if mode.startswith("gradient_") else 1
+                    params = re.sub(r"(?m)^(\s*evaluator\s*=\s*)0", rf"\g<1>{evaluator}", template)
+                    (scratch / "param.txt").write_text(params.replace("&ADAPT_LST",
                                                        "&ADAPT_LST\n    " + mesh_options[mode], 1))
                 if mode in ("reject", "periodic"):
                     (scratch / "res/temp.msh").write_text("preserve previous candidate\n")
@@ -85,6 +113,19 @@ def main():
                     candidate = scratch / "res/temp.msh"
                     assert candidate.read_bytes() == (scratch / "res/cap_mesh_n1.msh").read_bytes()
                     check_directional_edges(candidate)
+                elif mode == "gradient_aligned":
+                    count = check_directional_edges(scratch / "res/cap_mesh_n1.msh")
+                    if index:
+                        assert count == gradient_single_rank_count
+                    else:
+                        gradient_single_rank_count = count
+                elif mode == "gradient_off":
+                    scalar = root / f"{index}-gradient_cap1/res/cap_mesh_n1.msh"
+                    result = (scratch / "res/cap_mesh_n1.msh").read_bytes()
+                    assert result == scalar.read_bytes()
+                    assert result != (root / f"{index}-off/res/temp.msh").read_bytes()
+                elif mode == "gradient_cap1":
+                    assert (scratch / "res/temp.msh").is_file()
                 elif mode in ("cap1", "off"):
                     scalar = root / f"{index}-generate/res/cap_mesh_n2.msh"
                     assert (scratch / "res/temp.msh").read_bytes() == scalar.read_bytes(), mode
@@ -104,6 +145,18 @@ def main():
                 else:
                     assert (scratch / "res/temp.msh").read_text() == "preserve previous candidate\n"
                     assert sorted(path.name for path in (scratch / "res").iterdir()) == ["temp.msh"]
+                if mode in ("gradient_aligned", "gradient_off"):
+                    steep = p8_triangle_count(scratch / "res/cap_mesh_n1.msh")
+                    flat = p8_triangle_count(scratch / "res/cap_mesh_n2.msh")
+                    assert flat < steep, f"{mode}: uniform checkpoint used {flat} triangles, steep used {steep}"
+                    geometry_size = 0.0125 if mode == "gradient_aligned" else 0.05
+                    check_adaptive_size_bounds(scratch, [*launcher, str(executable), mode], environment, geometry_size)
+                if mode == "gradient_off" and not index:
+                    (scratch / "param.txt").write_text(params)
+                    invalid = subprocess.run([str(executable), mode], cwd=scratch, env=environment,
+                                             capture_output=True, text=True, timeout=60)
+                    assert invalid.returncode != 0
+                    assert "requires a positive finite gradient_spacing_ratio" in invalid.stdout + invalid.stderr
         print("Adaptive element cap: unlimited/exact/oversized candidates, retained mesh/fields, "
               "Newton failure propagation and periodic stop PASS")
 

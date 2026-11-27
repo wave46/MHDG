@@ -48,7 +48,7 @@ SUBROUTINE READ_input()
   INTEGER,ALLOCATABLE,DIMENSION(:) :: n_quant_ind,param_est
   INTEGER               :: num_param_est, num_n_quant_ind
   REAL*8                :: thr_ind, tol_est, osc_tol, osc_check
-  REAL*8                :: alignment_max_stretch
+  REAL*8                :: alignment_max_stretch, gradient_spacing_ratio, mesh_size_min, mesh_size_max
   INTEGER, ALLOCATABLE  :: gradient_fields(:)
   LOGICAL               :: align_mesh, velocity_local_sound, limit_transfer
   LOGICAL               :: newton_positivity_backtracking
@@ -151,7 +151,7 @@ SUBROUTINE READ_input()
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, check_neutral_positivity, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
        projection_recovery_distance_ratio, align_mesh, alignment_max_stretch, velocity_local_sound, limit_transfer, &
-       gradient_fields
+       gradient_spacing_ratio, gradient_fields, mesh_size_min, mesh_size_max
   NAMELIST /GEOM_LST/ R0, q
   NAMELIST /MAGN_LST/ amp_rmp,nbCoils_rmp,torElongCoils_rmp,parite,nbRow,amp_ripple,nbCoils_ripple,triang,ellip ! RMP and Ripple
   NAMELIST /TIME_LST/ dt0, nts, tfi, tsw, tis, time_mode, time_units, t_start, t_final, &
@@ -191,6 +191,10 @@ SUBROUTINE READ_input()
   n_quant_ind = -1
   max_divergence_refinements = 4
   max_elements = 0
+  mesh_size_min = default_mesh_size_min
+  mesh_size_max = default_mesh_size_max
+  evaluator = 0
+  gradient_spacing_ratio = 0.d0
   gradient_fields = 0
   align_mesh = .FALSE.
   alignment_max_stretch = 10.d0
@@ -688,6 +692,11 @@ SUBROUTINE READ_input()
   adapt%adaptivity        = adaptivity
   IF (max_elements .LT. 0) ERROR STOP 'max_elements must be nonnegative (0 leaves mesh size unlimited)'
   adapt%max_elements      = max_elements
+  IF (.NOT.ieee_is_finite(mesh_size_min) .OR. .NOT.ieee_is_finite(mesh_size_max) .OR. &
+       mesh_size_min<=0.d0 .OR. mesh_size_max<mesh_size_min) &
+       ERROR STOP 'Adaptive mesh bounds require finite 0 < mesh_size_min <= mesh_size_max in metres'
+  adapt%mesh_size_min = mesh_size_min
+  adapt%mesh_size_max = mesh_size_max
   IF (.NOT. ieee_is_finite(projection_recovery_distance_ratio) .OR. &
       projection_recovery_distance_ratio .LT. 0.d0) THEN
      ERROR STOP 'projection_recovery_distance_ratio must be finite and nonnegative'
@@ -701,13 +710,20 @@ SUBROUTINE READ_input()
   IF (velocity_local_sound) ERROR STOP 'velocity_local_sound requires a 2D temperature model'
   IF (limit_transfer) ERROR STOP 'limit_transfer requires a 2D temperature model'
 #endif
+  IF (evaluator<0 .OR. evaluator>evaluator_gradient_length) ERROR STOP 'Unknown adaptivity evaluator'
+  IF (evaluator==evaluator_gradient_length) THEN
+     IF (.NOT.ieee_is_finite(gradient_spacing_ratio) .OR. gradient_spacing_ratio<=0.d0) &
+          ERROR STOP 'evaluator=3 requires a positive finite gradient_spacing_ratio'
+     IF (shockcp_adapt<0 .OR. shockcp_adapt>2) ERROR STOP 'evaluator=3 supports shockcp_adapt=0, 1 or 2'
+  ENDIF
   IF (ALLOCATED(adapt%gradient_fields)) DEALLOCATE(adapt%gradient_fields)
-  IF (adapt%align_mesh) THEN
+  IF (adapt%align_mesh .OR. evaluator==evaluator_gradient_length) THEN
 #if !defined(TEMPERATURE) || defined(TOR3D)
      ERROR STOP 'Gradient adaptivity requires a 2D temperature model'
 #endif
      adapt%gradient_fields = PACK(gradient_fields,gradient_fields/=0)
   ENDIF
+  adapt%gradient_spacing_ratio = gradient_spacing_ratio
   adapt%alignment_max_stretch = alignment_max_stretch
   adapt%velocity_local_sound = velocity_local_sound
   adapt%limit_transfer = limit_transfer

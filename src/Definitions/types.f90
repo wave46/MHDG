@@ -605,12 +605,15 @@ MODULE types
   !*******************************************************
   ! Adaptivity: parameters for the adaptivity procedures
   !*******************************************************
+  REAL*8, PARAMETER :: default_mesh_size_min = 5.d-5, default_mesh_size_max = 0.2d0 ! metres
+  INTEGER, PARAMETER :: evaluator_gradient_length = 3
   TYPE adaptivity_type
      LOGICAL             :: adaptivity ! Adaptivity enabled or not (1 or 0)
      INTEGER             :: max_elements = 0 ! Global adaptive triangle limit; 0 leaves mesh size unlimited
      REAL*8              :: projection_recovery_distance_ratio = 1.d-2 ! Nearest-point gap / shortest old corner edge
      INTEGER             :: shockcp_adapt
-     INTEGER             :: evaluator ! 1,2,3 (indicator, estimator, both)
+     INTEGER             :: evaluator = 0 ! 0 mixed, 1 indicator, 2 estimator, 3 gradient length + indicator
+     REAL*8              :: mesh_size_min = default_mesh_size_min, mesh_size_max = default_mesh_size_max
      REAL*8              :: thr_ind ! Threshold for the detection of oscillations (indicator)
      INTEGER             :: quant_ind ! 1,2,3 (physical variable(s), gradient of variable(s), both)
      INTEGER,ALLOCATABLE,DIMENSION(:):: n_quant_ind ! Indexes of physical variables (gradients) to which idicator is applied
@@ -630,7 +633,7 @@ MODULE types
      REAL*8              :: osc_tol ! refine if oscillations are higher than this threshold, only if osc_adapt = .true.
      REAL*8              :: osc_check ! save the solution as checkpoint if the maximum value of oscillations are lower than this threshold
      LOGICAL             :: align_mesh = .FALSE.
-     REAL*8              :: alignment_max_stretch = 10.d0
+     REAL*8              :: alignment_max_stretch = 10.d0, gradient_spacing_ratio = 0.d0
      INTEGER, ALLOCATABLE :: gradient_fields(:)
      LOGICAL             :: velocity_local_sound = .FALSE.
      LOGICAL             :: limit_transfer = .FALSE.
