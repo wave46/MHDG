@@ -2122,7 +2122,7 @@ ENDSUBROUTINE update_delta_te
       IF ((switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80)) THEN
          Mesh%X(:,1) = Mesh%X(:,1) - geom%R0
       END IF
-      IF (adapt%shockcp_adapt .GT. 0) THEN
+      IF (adapt%shockcp_adapt .GT. 0 .AND. MPIvar%glob_id == 0) THEN
          CALL copy_file(mesh_filename,"./res/temp.msh")
       ENDIF
        

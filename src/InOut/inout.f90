@@ -2536,50 +2536,30 @@ CONTAINS
   ENDSUBROUTINE HDF5_save_vector_int
 
 
-  ! Define subroutine copy_file
   SUBROUTINE copy_file(source_file, destination_file)
+    USE iso_fortran_env, ONLY: int64
+    CHARACTER(*), INTENT(IN) :: source_file, destination_file
+    CHARACTER(1000) :: buffer
+    INTEGER(int64) :: bytes_left
+    INTEGER :: source_unit, destination_unit, chunk_size
 
-    USE GMSH_io_module, ONLY: get_unit
-
-    CHARACTER ( len = * ), INTENT(IN) :: source_file
-    CHARACTER ( len = * ), INTENT(IN) :: destination_file
-    CHARACTER ( len = 255 ) :: temp_source_file
-    CHARACTER ( len = 255 ) :: temp_destination_file
-    CHARACTER ( len = 255 ) :: buffer
-    INTEGER :: unit_in, unit_out
-    INTEGER :: ios
-
-    temp_source_file = TRIM(ADJUSTL(source_file))
-    temp_destination_file = TRIM(ADJUSTL(destination_file))
-
-    CALL get_unit ( unit_in )
-    ! Open the source file for reading
-    OPEN(unit=unit_in, file=source_file, status='old', action='read', iostat=ios)
-    IF (ios /= 0) THEN
-       PRINT *, "Error opening source file:", source_file
-       STOP
+    OPEN(NEWUNIT=source_unit, FILE=source_file, STATUS='old', ACTION='read', ACCESS='stream', FORM='unformatted')
+    INQUIRE(FILE=destination_file, NUMBER=destination_unit)
+    IF (destination_unit == source_unit) THEN
+       CLOSE(source_unit)
        RETURN
     END IF
 
-    CALL get_unit ( unit_out )
-    ! Open the destination file for writing
-    OPEN(unit=unit_out, file=destination_file, status='replace', action='write', iostat=ios)
-    IF (ios /= 0) THEN
-       PRINT *, "Error opening destination file:", destination_file
-       CLOSE(unit_in)
-       RETURN
-    END IF
-
-    ! Copy data from source to destination
-    DO
-       READ (unit_in, '(a)', iostat = ios ) buffer
-       IF (ios /= 0) EXIT ! Exit loop when end of file is reached
-       WRITE(unit_out, '(a)') buffer(1:100)
+    OPEN(NEWUNIT=destination_unit, FILE=destination_file, STATUS='replace', ACTION='write', ACCESS='stream', FORM='unformatted')
+    INQUIRE(UNIT=source_unit, SIZE=bytes_left)
+    DO WHILE (bytes_left > 0)
+       chunk_size = INT(MIN(bytes_left, INT(LEN(buffer), int64)))
+       READ(source_unit) buffer(:chunk_size)
+       WRITE(destination_unit) buffer(:chunk_size)
+       bytes_left = bytes_left - chunk_size
     END DO
-
-    ! Close the files
-    CLOSE(unit_in)
-    CLOSE(unit_out)
+    CLOSE(source_unit)
+    CLOSE(destination_unit)
   ENDSUBROUTINE copy_file
 
 END MODULE in_out

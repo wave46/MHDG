@@ -16,7 +16,7 @@ PROGRAM test_adaptive_element_limit
   TYPE(gmsh_t) :: mesh_reader
   INTEGER(c_size_t), ALLOCATABLE :: tags(:), nodes(:)
   REAL*8 :: coordinates(4,2), old_time
-  INTEGER :: ierr, e, node, candidate_count, old_it, old_ik, old_nt, candidate_unit
+  INTEGER :: ierr, e, node, candidate_count, old_it, old_ik, old_nt
   LOGICAL :: recovered
   CHARACTER(LEN=20) :: mode
 
@@ -94,19 +94,16 @@ PROGRAM test_adaptive_element_limit
      CALL MPI_BCAST(candidate_count,1,MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
      IF (candidate_count <= 1) ERROR STOP 'fixture must exceed one triangle'
      adapt%max_elements = candidate_count
-     CALL adaptively_refine_mesh(mesh_name,2,2,status)
+     CALL adaptively_refine_mesh(mesh_name,2,8,status)
      IF (status%outcome /= solve_success) ERROR STOP 'exact-cap high-order candidate rejected'
      IF (MPIvar%glob_id == 0) THEN
         CALL mesh_reader%initialize()
         CALL mesh_reader%option%setNumber('General.Verbosity',0.d0)
-        CALL mesh_reader%open('./res/temp.msh')
-        CALL mesh_reader%model%mesh%getElementsByType(9,tags,nodes)
+        CALL mesh_reader%open('./res/cap_mesh_n2.msh')
+        CALL mesh_reader%model%mesh%getElementsByType(mesh_reader%model%mesh%getElementType('Triangle',8),tags,nodes)
         IF (SIZE(tags) /= candidate_count) ERROR STOP 'cap counted boundary elements or high-order nodes'
         DEALLOCATE(tags,nodes)
         CALL mesh_reader%finalize()
-        OPEN(NEWUNIT=candidate_unit, FILE='./res/temp.msh', STATUS='replace', ACTION='write')
-        WRITE(candidate_unit,'(A)') 'preserve previous candidate'
-        CLOSE(candidate_unit)
      ENDIF
      adapt%max_elements = candidate_count-1
      CALL adaptively_refine_mesh(mesh_name,3,order,status)

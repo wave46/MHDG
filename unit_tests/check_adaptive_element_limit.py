@@ -51,9 +51,9 @@ def main():
                     raise SystemExit(f"FAIL: launcher={launcher} mode={mode}\n{output}")
                 if mode == "generate":
                     assert (scratch / "res/cap_mesh_n1.msh").is_file()
-                    assert (scratch / "res/cap_mesh_n2.msh").is_file()
+                    generated = (scratch / "res/temp.msh").read_bytes()
+                    assert (scratch / "res/cap_mesh_n2.msh").read_bytes() == generated
                     assert not (scratch / "res/cap_mesh_n3.msh").exists()
-                    assert (scratch / "res/temp.msh").read_text() == "preserve previous candidate\n"
                 else:
                     assert (scratch / "res/temp.msh").read_text() == "preserve previous candidate\n"
                     assert sorted(path.name for path in (scratch / "res").iterdir()) == ["temp.msh"]
