@@ -19,10 +19,8 @@ CONTAINS
       REAL*8, INTENT(IN)    :: h_map_elements(:)
       REAL*8, INTENT(INOUT)   :: h_target_elements(:)
       REAL*8                :: eps_element(SIZE(Mesh%T,1))
-      REAL*8                :: oscillations(SIZE(Mesh%T,1))
 
-      oscillations = 0.
-      CALL find_oscillations_elements(eps_element,oscillations)
+      CALL find_oscillations_elements(eps_element)
 
       CALL refine_h_map(h_map_elements,eps_element,h_target_elements)
       
@@ -131,7 +129,6 @@ CONTAINS
        DEALLOCATE(oscillations)
        ALLOCATE(oscillations(Mesh%Nelems))
     ENDIF
-    oscillations = -100.
 
     CALL check_oscillations(oscillations)
 
@@ -192,17 +189,17 @@ CONTAINS
   ENDSUBROUTINE check_oscillations
 
   SUBROUTINE find_coeff_shock_capturing_adapt(thresh, eps, invV, oscillations)
-    USE physics, ONLY: cons2phys
+    USE physics, ONLY: cons2phys, cons2phys_gradients
     REAL*8, INTENT(IN)            :: thresh
     REAL*8, INTENT(OUT)           :: eps(:)
     REAL*8, OPTIONAL, INTENT(OUT) :: oscillations(:)
     REAL*8, INTENT(IN)            :: invV(refElPol%Nnodes2D, refElPol%Nnodes2D)
-    INTEGER*4                     :: Ndim, Neq, Nel, Np, Npm1, i, j, counter1, counter2, start, ending
+    INTEGER*4                     :: Ndim, Neq, Nel, Np, Npm1, i, j, counter1, first_u, first_q, start, ending
     REAL*8                        :: se(Mesh%Nelems), s0
-    REAL*8, ALLOCATABLE           :: up(:, :),grad_mag(:, :), grad(:, :, :), udet(:)
+    REAL*8, ALLOCATABLE           :: up(:, :),grad_mag(:, :), udet(:)
     REAL*8, ALLOCATABLE           :: um(:, :), umho(:, :)
     REAL*8, PARAMETER             :: tol = 1e-12
-    REAL*8                        :: uc1, uc2, uc3, uc4
+    REAL*8                        :: grad(Mesh%ndim,phys%npv)
 
     Ndim = Mesh%ndim
     Neq = phys%Neq
@@ -210,10 +207,9 @@ CONTAINS
     Np = refElPol%Nnodes2D
 
     eps = 0
+    IF (PRESENT(oscillations)) oscillations = -100.d0
 
     ALLOCATE (up(Mesh%Nelems*refElPol%Nnodes2D, phys%npv))
-    ALLOCATE (grad(Mesh%Nelems*refElPol%Nnodes2D, phys%npv, Mesh%ndim))
-    ALLOCATE (grad_mag(Mesh%Nelems*refElPol%Nnodes2D, phys%npv))
     ALLOCATE (udet(Mesh%Nelems*refElPol%Nnodes2D))
     ALLOCATE (um(refElPol%Nnodes2D, Mesh%Nelems))
     ALLOCATE (umho(refElPol%Nnodes2D, Mesh%Nelems))
@@ -235,63 +231,18 @@ CONTAINS
     ENDIF
 
 
-    IF((adapt%quant_ind .EQ. 2) .OR. (adapt%quant_ind .EQ. 3)) THEN
-       DO i = 1, SIZE(up,1)
-          counter1 = (i-1)*phys%neq+1
-          counter2 = (i-1)*phys%neq*mesh%ndim+1
-
-          uc1 = sol%u(counter1)
-          uc2 = sol%u(counter1+1)
-          uc3 = sol%u(counter1+2)
-          uc4 = sol%u(counter1+3)
-
-          grad(i,1,1) = sol%q(counter2)
-          grad(i,1,2) = sol%q(counter2+1)
-          grad_mag(i,1) = NORM2(grad(i,1,:))
-
-          grad(i,2,1) = -uc2/uc1**2*grad(i,1,1) + 1/uc1*sol%q(counter2+2)
-          grad(i,2,2) = -uc2/uc1**2*grad(i,1,2) + 1/uc1*sol%q(counter2+3)
-          grad_mag(i,2) = NORM2(grad(i,2,:))
-
-          grad(i,3,1) = -uc3/uc1**2*grad(i,1,1) + 1/uc1*sol%q(counter2+4)
-          grad(i,3,2) = -uc3/uc1**2*grad(i,1,2) + 1/uc1*sol%q(counter2+5)
-          grad_mag(i,3) = NORM2(grad(i,3,:))
-
-          grad(i,4,1) = -uc4/uc1**2*grad(i,1,1) + 1/uc1*sol%q(counter2+6)
-          grad(i,4,2) = -uc4/uc1**2*grad(i,1,2) + 1/uc1*sol%q(counter2+7)
-          grad_mag(i,4) = NORM2(grad(i,4,:))
-
-          grad(i,5,1) = 2/(3*phys%Mref)*(sol%q(counter2+4)-0.5/uc1**2*(2*uc1*uc2*sol%q(counter2+2)-uc2**2*grad(i,1,1)))
-          grad(i,5,2) = 2/(3*phys%Mref)*(sol%q(counter2+5)-0.5/uc1**2*(2*uc1*uc2*sol%q(counter2+3)-uc2**2*grad(i,1,2)))
-          grad_mag(i,5) = NORM2(grad(i,5,:))
-
-          grad(i,6,1) = 2/(3*phys%Mref)*sol%q(counter2+6)
-          grad(i,6,2) = 2/(3*phys%Mref)*sol%q(counter2+7)
-          grad_mag(i,6) = NORM2(grad(i,6,:))
-
-          grad(i,7,1) = (uc1*sol%q(counter2+4)-uc3*sol%q(counter2))/uc1**2
-          grad(i,7,1) = grad(i,7,1) - uc2/uc1**3*(uc1*sol%q(counter2+2)-uc2*sol%q(counter2))
-          grad(i,7,1) = grad(i,7,1)*2/(3*phys%Mref)
-          grad(i,7,2) = (uc1*sol%q(counter2+5)-uc3*sol%q(counter2+1))/uc1**2
-          grad(i,7,2) = grad(i,7,2) - uc2/uc1**3*(uc1*sol%q(counter2+3)-uc2*sol%q(counter2+1))
-          grad(i,7,2) = grad(i,7,2)*2/(3*phys%Mref)
-          grad_mag(i,7) = NORM2(grad(i,7,:))
-
-          grad(i,8,1) =  2/(3*phys%Mref)*(uc1*sol%q(counter2+6)-uc4*grad(i,1,1))/uc1**2
-          grad(i,8,2) =  2/(3*phys%Mref)*(uc1*sol%q(counter2+7)-uc4*grad(i,1,2))/uc1**2
-          grad_mag(i,8) = NORM2(grad(i,8,:))
-
-          grad(i,pv_sound_speed,1) = phys%Mref**(-0.5)*0.5*(up(i,7)+up(i,8))**(-0.5)*(grad(i,7,1)+grad(i,8,1))
-          grad(i,pv_sound_speed,2) = phys%Mref**(-0.5)*0.5*(up(i,7)+up(i,8))**(-0.5)*(grad(i,7,2)+grad(i,8,2))
-          grad_mag(i,pv_sound_speed) = NORM2(grad(i,pv_sound_speed,:))
-
-          grad(i,10,1) = 1/up(i,pv_sound_speed)*grad(i,2,1)-up(i,2)/up(i,pv_sound_speed)**2*grad(i,pv_sound_speed,1)
-          grad(i,10,2) = 1/up(i,pv_sound_speed)*grad(i,2,2)-up(i,2)/up(i,pv_sound_speed)**2*grad(i,pv_sound_speed,2)
-          grad_mag(i,10) = NORM2(grad(i,10,:))
-
-       ENDDO
-    ENDIF
-
+    IF (ending == 2) THEN
+       ALLOCATE(grad_mag(Nel*Np,SIZE(adapt%n_quant_ind)))
+       DO i=1,Nel*Np
+          first_u = (i-1)*Neq
+          first_q = first_u*Ndim
+          CALL cons2phys_gradients(sol%u(first_u+1:first_u+Neq),up(i,:), &
+               RESHAPE(sol%q(first_q+1:first_q+Ndim*Neq),[Ndim,Neq]),grad)
+          DO j=1,SIZE(adapt%n_quant_ind)
+             grad_mag(i,j) = NORM2(grad(:,adapt%n_quant_ind(j)))
+          END DO
+       END DO
+    END IF
 
     DO counter1 = start,ending
        DO j = 1, SIZE(adapt%n_quant_ind,1)
@@ -299,7 +250,7 @@ CONTAINS
           IF(counter1 .EQ. 1) THEN
              udet = up(:,adapt%n_quant_ind(j))
           ELSE
-             udet = grad_mag(:,adapt%n_quant_ind(j))
+             udet = grad_mag(:,j)
           ENDIF
 
 
@@ -333,7 +284,6 @@ CONTAINS
     ENDDO
 
     DEALLOCATE (up, udet, um, umho)
-    DEALLOCATE (grad_mag, grad)
   END SUBROUTINE find_coeff_shock_capturing_adapt
 
 ENDMODULE adaptivity_indicator_module

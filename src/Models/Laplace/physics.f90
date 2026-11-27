@@ -69,6 +69,14 @@ CONTAINS
 
   END SUBROUTINE cons2phys
 
+  ! At one point, up is cons2phys(u). Columns follow the variable numbering
+  ! of u and up; rows are spatial derivatives in the units supplied by q.
+  PURE SUBROUTINE cons2phys_gradients(u,up,q,grad)
+    REAL*8, INTENT(IN) :: u(:), up(:), q(:,:)
+    REAL*8, INTENT(OUT) :: grad(:,:)
+    grad(:,1) = q(:,1)
+  END SUBROUTINE cons2phys_gradients
+
   !*****************************************
   ! Jacobian matrices
   !****************************************

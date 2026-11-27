@@ -20,6 +20,7 @@ MODULE physics
        &apply_neutral_perpendicular_operator, evaluate_neutral_flux_limiter, &
        &neutral_tn_source_ti, neutral_tn_source_fixed
   IMPLICIT NONE
+  PRIVATE :: abs_gradient
   PRIVATE :: magnetic_equilibrium
   PRIVATE :: smoothstep01, smoothstep01_derivative
   PRIVATE :: exchange_collision_temperature, temperature_exchange_coefficient
@@ -37,6 +38,7 @@ MODULE physics
   REAL*8, PARAMETER :: eirene_rate_ti_max_phys = 3.d3
   REAL*8, PARAMETER :: eirene_rate_ne_min_phys = 1.d14
   REAL*8, PARAMETER :: eirene_rate_ne_max_phys = 1.d22
+  REAL*8, PARAMETER, PRIVATE :: physical_floor = 1.d-20 ! floor in cons2phys
   REAL*8, PARAMETER :: neutral_state_tol_default = 1.d-20
   REAL*8, PARAMETER :: neutral_te_floor_phys = 1.d-10
   REAL*8, PARAMETER :: neutral_ti_floor_phys = 1.d-10
@@ -755,7 +757,7 @@ CONTAINS
     REAL*8,  DIMENSION(SIZE(ua,1))       :: U1
     REAL*8,  DIMENSION(SIZE(ua,1))       :: Unn
 
-    U1 = max(ua(:,1),1e-20)
+    U1 = max(ua(:,1),physical_floor)
     Unn = 0.d0
 #ifdef NEUTRAL
     IF (phys%idx_rhon_eq > 0) Unn = ABS(ua(:,phys%idx_rhon_eq))
@@ -767,9 +769,9 @@ CONTAINS
     up(:, 4) = ua(:, 4)/U1                                            ! total energy of electrons
     up(:, 5) = (2./(3.*phys%Mref)*ion_internal_energy_density(U1, ua(:, 2), ua(:, 3))) ! pressure of ions
     up(:, 6) = (2./(3.*phys%Mref)*ua(:, 4))                              ! pressure of electrons
-    up(:, 7) = max(up(:, 5)/U1,1e-20)                                           ! temperature of ions
-    up(:, 8) = max(up(:, 6)/U1,1e-20)                                         ! temperature of electrons
-    up(:, pv_sound_speed) = SQRT(max((up(:, 5) + up(:, 6))/U1*phys%Mref,1e-20))                        ! sound speed
+    up(:, 7) = max(up(:, 5)/U1,physical_floor)                                           ! temperature of ions
+    up(:, 8) = max(up(:, 6)/U1,physical_floor)                                         ! temperature of electrons
+    up(:, pv_sound_speed) = SQRT(max((up(:, 5) + up(:, 6))/U1*phys%Mref,physical_floor))                        ! sound speed
     up(:, 10) = up(:, 2)/up(:, pv_sound_speed)                                           ! Mach
 #ifdef NEUTRAL
     IF (phys%idx_rhon_eq > 0 .AND. phys%idx_rhon_pv > 0) &
@@ -787,6 +789,50 @@ CONTAINS
 
 
   ENDSUBROUTINE cons2phys
+
+  ! At one point, up is cons2phys(u). Columns follow the variable numbering
+  ! of u and up; rows are spatial derivatives in the units supplied by q.
+  PURE SUBROUTINE cons2phys_gradients(u,up,q,grad)
+    REAL*8, INTENT(IN) :: u(:), up(:), q(:,:)
+    REAL*8, INTENT(OUT) :: grad(:,:)
+    REAL*8 :: density, velocity, pressure_factor, cs, cs_squared
+    INTEGER :: field
+
+    density = up(1)
+    velocity = up(2)
+    pressure_factor = 2.d0/(3.d0*phys%Mref)
+    grad(:,1) = MERGE(q(:,1),0.d0,u(1)>physical_floor)
+    DO field=2,4
+       grad(:,field) = (q(:,field)-up(field)*grad(:,1))/density
+    END DO
+
+    ! Temperatures are the two partial pressures divided by density.
+    grad(:,5) = pressure_factor*(q(:,3)-velocity*q(:,2)+0.5d0*velocity**2*grad(:,1))
+    grad(:,6) = pressure_factor*q(:,4)
+    DO field=7,8
+       grad(:,field) = 0.d0
+       IF (up(field)>physical_floor) grad(:,field) = (grad(:,field-2)-up(field)*grad(:,1))/density
+    END DO
+
+    cs = up(pv_sound_speed)
+    cs_squared = (up(5)+up(6))/density*phys%Mref
+    grad(:,pv_sound_speed) = 0.d0
+    IF (cs_squared>physical_floor) grad(:,pv_sound_speed) = &
+         (phys%Mref*(grad(:,5)+grad(:,6))-cs_squared*grad(:,1))/(2.d0*cs*density)
+    grad(:,10) = (grad(:,2)-up(10)*grad(:,pv_sound_speed))/cs
+
+    ! Optional fields use the active model layout. At the cusp of ABS take zero slope.
+    IF (phys%idx_rhon_pv>0) grad(:,phys%idx_rhon_pv) = abs_gradient(u(phys%idx_rhon_eq),q(:,phys%idx_rhon_eq))
+    IF (phys%idx_un_pv>0) grad(:,phys%idx_un_pv) = &
+         (q(:,phys%idx_gamman_eq)-up(phys%idx_un_pv)*grad(:,phys%idx_rhon_pv))/up(phys%idx_rhon_pv)
+    IF (phys%idx_k_pv>0) grad(:,phys%idx_k_pv) = abs_gradient(u(phys%idx_k_eq),q(:,phys%idx_k_eq))
+  END SUBROUTINE cons2phys_gradients
+
+  PURE FUNCTION abs_gradient(value,gradient) RESULT(slope)
+    REAL*8, INTENT(IN) :: value,gradient(:)
+    REAL*8 :: slope(SIZE(gradient))
+    slope = MERGE(SIGN(1.d0,value)*gradient,0.d0,value/=0.d0)
+  END FUNCTION abs_gradient
 
     ! ******************************
     ! Split diffusion terms

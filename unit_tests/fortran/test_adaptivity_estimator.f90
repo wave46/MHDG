@@ -85,6 +85,9 @@ PROGRAM test_adaptivity_estimator
   phys%Mref = 12.d0
   phys%idx_rhon_eq = 5
   phys%idx_rhon_pv = 11
+#ifdef NEUTRAL
+  CALL check_neutral_gradient_indicator()
+#endif
   switch%axisym = .TRUE.
   ALLOCATE(sol%u(n*5),sol%q(n*10),saved_gradient(n*10),adapt%param_est(4))
   adapt%param_est = [1,2,7,8]
@@ -138,6 +141,36 @@ PROGRAM test_adaptivity_estimator
   CALL MPI_FINALIZE(ierr)
   WRITE(*,*) 'adaptivity estimator: equation layouts, length scales, physical fields, cap and mixed targets PASS'
 CONTAINS
+  SUBROUTINE check_neutral_gradient_indicator()
+    USE adaptivity_indicator_module, ONLY: find_oscillations_elements
+    REAL*8 :: flagged(1), density_score(1), neutral_score(1)
+
+    ALLOCATE(sol%u(5*n),sol%q(10*n),adapt%n_quant_ind(1))
+    sol%u = 1.d0
+    sol%q = 0.d0
+    ! Give plasma density and the y gradient of neutral density the same nodal signal.
+    sol%u(5*(n-1)+1) = 8.d0
+    sol%q(10::10) = sol%u(1::5)
+    adapt%thr_ind = 1.d-8
+    adapt%quant_ind = 1
+    adapt%n_quant_ind = [1]
+    CALL find_oscillations_elements(flagged,density_score)
+    IF (flagged(1)/=1.d0 .OR. density_score(1)<=-100.d0) ERROR STOP 'reference density signal must flag the triangle'
+
+    adapt%quant_ind = 2
+    adapt%n_quant_ind = [phys%idx_rhon_pv]
+    CALL find_oscillations_elements(flagged,neutral_score)
+    IF (flagged(1)/=1.d0 .OR. .NOT.(ABS(neutral_score(1)-density_score(1))<1.d-13)) &
+         ERROR STOP 'neutral gradient must reproduce the density indicator'
+
+    ! Zero the neutral gradient while keeping the oscillating plasma density.
+    sol%q(10::10) = 0.d0
+    adapt%quant_ind = 3
+    CALL find_oscillations_elements(flagged,neutral_score)
+    IF (flagged(1)/=0.d0 .OR. neutral_score(1)/=-100.d0) ERROR STOP 'constant neutral field must remain unflagged'
+    DEALLOCATE(sol%u,sol%q,adapt%n_quant_ind)
+  END SUBROUTINE check_neutral_gradient_indicator
+
   SUBROUTINE check_triangle_lengths()
     REAL*8 :: x(3,2),shape(3,3),length(1)
     INTEGER :: triangle(1,3)

@@ -87,7 +87,7 @@ clean:
 	$(RM) neutral_gamma_transport_check
 	$(RM) heat_flux_limiter_check stabilization_values_check
 	$(RM) energy_conductivity_check neoclassical_heat_check
-	$(RM) temperature_exchange_check
+	$(RM) temperature_exchange_check physical_gradients_check
 	$(RM) exchange_domain_check
 	$(RM) ohmic_source_check
 	$(RM) initial_profile_check
@@ -153,6 +153,11 @@ check-neutral-flux-limiter : neutral_flux_limiter.o
 
 neutral_wall_physics_check.o : physics.o
 	$(FC) -c $(FCFLAGS) $(INC) -O0 -fno-fast-math -fcheck=all -ffunction-sections -fdata-sections physics.F -o $@
+
+.PHONY : check-physical-gradients
+check-physical-gradients : neutral_wall_physics_check.o globals.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_physical_gradients.f90 $^ -Wl,--gc-sections -o physical_gradients_check
+	./physical_gradients_check
 
 check-neutral-wall-flux : $(PHYSICS_CHECK_OBJECTS)
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all -ffpe-trap=invalid,zero,overflow ../unit_tests/fortran/test_neutral_wall_flux.f90 $(PHYSICS_CHECK_OBJECTS) -Wl,--gc-sections -o neutral_wall_flux_check

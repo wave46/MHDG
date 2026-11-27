@@ -130,6 +130,28 @@ CONTAINS
 #endif
   END SUBROUTINE cons2phys
 
+  ! At one point, up is cons2phys(u). Columns follow the variable numbering
+  ! of u and up; rows are spatial derivatives in the units supplied by q.
+  PURE SUBROUTINE cons2phys_gradients(u,up,q,grad)
+    REAL*8, INTENT(IN) :: u(:), up(:), q(:,:)
+    REAL*8, INTENT(OUT) :: grad(:,:)
+    REAL*8 :: density, grad_density(SIZE(q,1))
+
+    grad(:,1) = q(:,1)
+    IF (switch%logrho) grad(:,1) = up(1)*q(:,1)
+    density = up(1)
+    grad_density = grad(:,1)
+    IF (switch%thresh/=0) THEN
+       IF (density<=numer%thr) grad_density = 0.d0
+       density = MAX(density,numer%thr)
+    END IF
+    grad(:,2) = (q(:,2)-up(2)*grad_density)/density
+    grad(:,3) = grad(:,2)/SQRT(phys%a)
+#ifdef NEUTRAL
+    grad(:,4) = MERGE(SIGN(1.d0,u(3))*q(:,3),0.d0,u(3)/=0.d0)
+#endif
+  END SUBROUTINE cons2phys_gradients
+
   ! ******************************
   ! Split diffusion terms
   ! ******************************

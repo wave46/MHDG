@@ -105,6 +105,18 @@ CONTAINS
     up(:,5) = ua(:,2)/up(:, 1)/SQRT(phys%a)
   END SUBROUTINE cons2phys
 
+  ! At one point, up is cons2phys(u). Columns follow the variable numbering
+  ! of u and up; rows are spatial derivatives in the units supplied by q.
+  PURE SUBROUTINE cons2phys_gradients(u,up,q,grad)
+    REAL*8, INTENT(IN) :: u(:), up(:), q(:,:)
+    REAL*8, INTENT(OUT) :: grad(:,:)
+    grad(:,1) = q(:,1)
+    IF (switch%logrho) grad(:,1) = up(1)*q(:,1)
+    grad(:,2) = (q(:,2)-up(2)*grad(:,1))/up(1)
+    grad(:,3:4) = q(:,3:4)
+    grad(:,5) = grad(:,2)/SQRT(phys%a)
+  END SUBROUTINE cons2phys_gradients
+
   SUBROUTINE jacobianMatrices(U,A)
     REAL*8,INTENT(in)  :: U(:)
     REAL*8,INTENT(out) :: A(:,:)
