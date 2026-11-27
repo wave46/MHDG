@@ -242,8 +242,8 @@ density_chord_check : MHDG ../unit_tests/fortran/test_density_chord.f90
 	# Expand object filenames after the solver build, including on a clean tree.
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_density_chord.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(shell printf '%s ' *.o)) -o density_chord_check $(LIB)
 
-check-adaptivity-estimator : MHDG
-	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_adaptivity_estimator.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o adaptivity_estimator_check $(LIB)
+check-adaptivity-estimator : MHDG adaptivity_alignment.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_adaptivity_estimator.f90 adaptivity_alignment.o time_stepping.o newton_predictor.o $(filter-out adaptivity_alignment.o MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o adaptivity_estimator_check $(LIB)
 	python3 ../unit_tests/check_adaptivity_estimator.py ./adaptivity_estimator_check
 
 check-adaptive-transfer-limiter : MHDG
@@ -783,6 +783,12 @@ adaptivity_common.F : $(SDIR)/Adaptivity/adaptivity_common.f90
 
 adaptivity_common.o : adaptivity_common.F solver_status.o physics.o mod_splines.o globals.o gmsh.o reference_element.o LinearAlgebra.o gmsh_io.o inout.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
+
+adaptivity_alignment.F : $(SDIR)/Adaptivity/adaptivity_alignment.f90
+	$(CMP) -s $< $@ || $(CP) -f $< $@
+
+adaptivity_alignment.o : adaptivity_alignment.F globals.o reference_element.o physics.o
+	$(FC) -c $(FCFLAGS) $(INC) $< -o $@
 
 element_mapping.F : $(SDIR)/Adaptivity/element_mapping.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@

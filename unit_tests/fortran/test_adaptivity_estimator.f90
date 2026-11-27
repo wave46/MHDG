@@ -87,6 +87,7 @@ PROGRAM test_adaptivity_estimator
   phys%idx_rhon_pv = 11
 #ifdef NEUTRAL
   CALL check_neutral_gradient_indicator()
+  CALL check_relative_gradient_tensor()
 #endif
   switch%axisym = .TRUE.
   ALLOCATE(sol%u(n*5),sol%q(n*10),saved_gradient(n*10),adapt%param_est(4))
@@ -141,6 +142,57 @@ PROGRAM test_adaptivity_estimator
   CALL MPI_FINALIZE(ierr)
   WRITE(*,*) 'adaptivity estimator: equation layouts, length scales, physical fields, cap and mixed targets PASS'
 CONTAINS
+  SUBROUTINE check_relative_gradient_tensor()
+    USE adaptivity_alignment_module, ONLY: relative_gradient_tensor, gradient_shape
+    REAL*8 :: state(5*n), grad(10*n), tensor(3), shape(3), inverse_length
+    REAL*8, PARAMETER :: tol = 1.d-11
+    REAL*8, PARAMETER :: electron_tensor(3) = [9.d0,12.d0,16.d0]
+
+    ! Parallel flow is zero, both thermal energies per particle are 3, and cs^2 = 4.
+    phys%lscale = 0.025d0
+    state = 1.d0
+    state(2::5) = 0.d0
+    state(3::5) = 3.d0
+    state(4::5) = 3.d0
+    grad = 0.d0
+    grad(3::10) = 2.d0*phys%lscale
+    grad(7::10) = 9.d0*phys%lscale
+    grad(8::10) = 12.d0*phys%lscale
+    CALL relative_gradient_tensor(Mesh%X,state,grad,[2],tensor)
+    IF (MAXVAL(ABS(tensor-[1.d0,0.d0,0.d0]))>tol) ERROR STOP 'velocity tensor at zero flow'
+
+    ! Relative electron-temperature gradient (3,4) per metre gives a 0.2 m length.
+    CALL relative_gradient_tensor(Mesh%X,state,grad,[8],tensor)
+    IF (MAXVAL(ABS(tensor-electron_tensor))>tol) ERROR STOP 'electron-temperature tensor'
+    CALL gradient_shape(tensor,5.d0,shape,inverse_length)
+    IF (ABS(inverse_length-5.d0)>tol) ERROR STOP 'shortest gradient length'
+    IF (MAXVAL(ABS(shape-[0.3856d0,0.4608d0,0.6544d0]))>tol) ERROR STOP 'rotated 5:1 shape'
+
+    ! Electron pressure has a different field ID. Its relative tensor also
+    ! stays the same when its magnitude and gradient change by a common factor.
+    state(4::5) = 100.d0*state(4::5)
+    grad(7::10) = 100.d0*grad(7::10)
+    grad(8::10) = 100.d0*grad(8::10)
+    CALL relative_gradient_tensor(Mesh%X,state,grad,[6],tensor)
+    IF (MAXVAL(ABS(tensor-electron_tensor))>tol) ERROR STOP 'field scaling changed relative tensor'
+
+    grad(9::10) = -4.d0*phys%lscale
+    grad(10::10) = 3.d0*phys%lscale
+    CALL relative_gradient_tensor(Mesh%X,state,grad,[8,11],tensor)
+    IF (MAXVAL(ABS(tensor-[25.d0,0.d0,25.d0]))>tol) ERROR STOP 'crossing temperature and neutral gradients'
+    CALL gradient_shape(tensor,5.d0,shape,inverse_length)
+    IF (MAXVAL(ABS(shape-[1.d0,0.d0,1.d0]))>tol) ERROR STOP 'equal crossing gradients should be isotropic'
+
+    ! For neutral density 1 + barycentric coordinate, its triangle mean square is 11/6.
+    state(5::5) = 1.d0+0.5d0*(refElPol%coord2D(:,1)+1.d0)
+    CALL relative_gradient_tensor(Mesh%X,state,grad,[11],tensor)
+    IF (MAXVAL(ABS(tensor-[16.d0,-12.d0,9.d0]*6.d0/11.d0))>tol) ERROR STOP 'cell RMS normalization'
+
+    CALL relative_gradient_tensor(Mesh%X,state,grad,[1],tensor)
+    CALL gradient_shape(tensor,5.d0,shape,inverse_length)
+    IF (inverse_length/=0.d0 .OR. ANY(shape/=[1.d0,0.d0,1.d0])) ERROR STOP 'uniform density shape'
+  END SUBROUTINE check_relative_gradient_tensor
+
   SUBROUTINE check_neutral_gradient_indicator()
     USE adaptivity_indicator_module, ONLY: find_oscillations_elements
     REAL*8 :: flagged(1), density_score(1), neutral_score(1)
