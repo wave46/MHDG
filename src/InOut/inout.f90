@@ -1271,6 +1271,7 @@ CONTAINS
       CALL HDF5_group_create('adaptivity', group_id1, group_id2, ierr)
       CALL HDF5_logical_saving(group_id2, adapt%check_neutral_positivity, 'check_neutral_positivity')
       CALL HDF5_logical_saving(group_id2, adapt%velocity_local_sound, 'velocity_local_sound')
+      CALL HDF5_logical_saving(group_id2, adapt%limit_transfer, 'limit_transfer')
       CALL HDF5_real_saving(group_id2, adapt%projection_recovery_distance_ratio, &
            'projection_recovery_distance_ratio')
       CALL HDF5_group_close(group_id2, ierr)

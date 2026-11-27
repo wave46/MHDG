@@ -47,6 +47,7 @@ MODULE Main_utils
   USE residual_norm_module, ONLY: computeResidual
 #if defined(TEMPERATURE) && !defined(TOR3D)
   USE physics, ONLY: temperature_exchange_state_is_evaluable
+  USE adaptivity_transfer_limiter_module, ONLY: limit_transferred_state
 #endif
   USE hdg_residual_module, ONLY: hdg_residual_t,evaluate_hdg_residual,hdg_residual
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
@@ -1445,6 +1446,20 @@ CONTAINS
        WRITE(*,*) "Number of elements current mesh:  ", Mesh%Nel_glob
 #endif
     ENDIF
+
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    IF (adapt%limit_transfer) THEN
+       CALL limit_transferred_state(sol%u,sol%q,adaptation_status)
+       IF (adaptation_status%outcome /= solve_success) THEN
+          IF (PRESENT(status)) THEN
+             status = adaptation_status
+          ELSE
+             CALL stop_on_solver_failure(adaptation_status,'Adaptive transfer')
+          ENDIF
+          RETURN
+       ENDIF
+    ENDIF
+#endif
 
     ! Extract new trace solution
     CALL update_solution_arrays()

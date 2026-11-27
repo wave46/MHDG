@@ -739,6 +739,12 @@ CONTAINS
 
   ENDSUBROUTINE phys2cons
 
+  ! Thermal part of n_e E_i in solver units, for a positive density argument.
+  ELEMENTAL REAL*8 FUNCTION ion_internal_energy_density(density, parallel_flux, ion_energy_density)
+    REAL*8, INTENT(IN) :: density, parallel_flux, ion_energy_density
+    ion_internal_energy_density = ion_energy_density - 0.5d0*parallel_flux**2/density
+  END FUNCTION ion_internal_energy_density
+
   !*******************************************
   ! Convert conservative variable to physical
   ! variables
@@ -759,7 +765,7 @@ CONTAINS
     up(:, 2) = ua(:, 2)/U1                                            ! u parallel
     up(:, 3) = ua(:, 3)/U1                                            ! total energy of ions
     up(:, 4) = ua(:, 4)/U1                                            ! total energy of electrons
-    up(:, 5) = (2./(3.*phys%Mref)*(ua(:, 3) - 0.5*ua(:, 2)**2/U1)) ! pressure of ions
+    up(:, 5) = (2./(3.*phys%Mref)*ion_internal_energy_density(U1, ua(:, 2), ua(:, 3))) ! pressure of ions
     up(:, 6) = (2./(3.*phys%Mref)*ua(:, 4))                              ! pressure of electrons
     up(:, 7) = max(up(:, 5)/U1,1e-20)                                           ! temperature of ions
     up(:, 8) = max(up(:, 6)/U1,1e-20)                                         ! temperature of electrons

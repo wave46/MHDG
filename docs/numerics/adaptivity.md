@@ -3,6 +3,36 @@
 Mesh adaptivity is configured in `ADAPT_LST`. It controls spatial mesh
 resolution independently of numerical timestep selection.
 
+## Positivity after mesh transfer
+
+For 2D Ti/Te triangles, `limit_transfer = .true.` corrects undershoots after
+interpolation. The default is off. For a transferred field $U$ with cell mean
+$\bar U$, the correction is
+
+$$
+U_{\mathrm{new}} = \bar U + \theta (U-\bar U), \qquad 0 \le \theta \le 1.
+$$
+
+A factor of one keeps the field as projected. A smaller factor reduces its
+variation and scales its HDG gradient by the same amount. The transferred
+mean is preserved, with radius weighting in axisymmetry.
+
+The normalized plasma state is $(n_e,\Gamma_\parallel,n_e E_i,n_e E_e)$,
+with $\Gamma_\parallel=n_e u_\parallel$. To keep $n_e$ and $T_i$ positive,
+the first three fields share a factor. Throughout the triangle they must satisfy
+
+$$
+n_e>0, \qquad n_e E_i-\frac{\Gamma_\parallel^2}{2n_e}>0.
+$$
+
+Electron energy density has its own factor to keep $n_e E_e>0$ throughout
+the triangle. Both checks use Bernstein coefficients. The plasma state at every point
+is a weighted average of the control states with nonnegative weights summing
+to one. If a triangle's coefficients cannot certify positivity, the check
+subdivides it up to four times before reducing the corresponding factor.
+With `check_neutral_positivity`, neutral density is checked at solution nodes
+and volume and face quadrature points. An inadmissible cell mean rejects the transfer.
+
 ## Velocity estimator normalization
 
 In a 2D temperature model, set `velocity_local_sound = .true.` in

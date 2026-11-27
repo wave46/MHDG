@@ -136,6 +136,7 @@
     tol_est		= 1.e-1	! Difference between p+1 and p solution (estimator)
     difference		= 1		! Type of difference: relative, absolute [0,1]
     velocity_local_sound = .false.  ! Normalize the velocity estimator by element RMS sound speed
+    limit_transfer = .false.  ! Correct transfer undershoots while preserving element means
     time_adapt		= .true.	! Mesh refinement at timesteps; independent of timestep adaptation
     NR_adapt		= .false.	! Refine at NR steps (pseudo or not)
     freq_t_adapt	= 1		! Frequency of time refinement, only if time_adapt = .true.
