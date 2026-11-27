@@ -119,6 +119,7 @@
 
 &ADAPT_LST
     align_mesh = .false.  ! Use BAMG for directional triangles; isotropic meshes use Delaunay
+    max_boundary_repairs = 3  ! Aligned high-order mesh retries after the first candidate; 0 disables retries
     alignment_max_stretch = 10.0  ! Maximum requested stretch when aligned; 1 gives isotropic triangles
     gradient_fields = 0  ! Physical IDs as in param_est; 0 selects Ti (7), Te (8) and neutral density (11) when present
     mesh_size_min = 5.0e-5            ! Minimum adaptive target length [m]

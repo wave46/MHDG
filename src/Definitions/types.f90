@@ -606,9 +606,11 @@ MODULE types
   ! Adaptivity: parameters for the adaptivity procedures
   !*******************************************************
   REAL*8, PARAMETER :: default_mesh_size_min = 5.d-5, default_mesh_size_max = 0.2d0 ! metres
+  INTEGER, PARAMETER :: default_max_boundary_repairs = 3
   INTEGER, PARAMETER :: evaluator_gradient_length = 3
   TYPE adaptivity_type
      LOGICAL             :: adaptivity ! Adaptivity enabled or not (1 or 0)
+     INTEGER             :: max_boundary_repairs = default_max_boundary_repairs
      INTEGER             :: max_elements = 0 ! Global adaptive triangle limit; 0 leaves mesh size unlimited
      REAL*8              :: projection_recovery_distance_ratio = 1.d-2 ! Nearest-point gap / shortest old corner edge
      INTEGER             :: shockcp_adapt

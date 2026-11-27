@@ -1273,6 +1273,7 @@ CONTAINS
       CALL HDF5_logical_saving(group_id2, adapt%align_mesh, 'align_mesh')
       CALL HDF5_real_saving(group_id2, adapt%alignment_max_stretch, 'alignment_max_stretch')
       CALL HDF5_integer_saving(group_id2, adapt%evaluator, 'evaluator')
+      CALL HDF5_integer_saving(group_id2, adapt%max_boundary_repairs, 'max_boundary_repairs')
       CALL HDF5_real_saving(group_id2, adapt%mesh_size_min, 'mesh_size_min')
       CALL HDF5_real_saving(group_id2, adapt%mesh_size_max, 'mesh_size_max')
       CALL HDF5_real_saving(group_id2, adapt%gradient_spacing_ratio, 'gradient_spacing_ratio')

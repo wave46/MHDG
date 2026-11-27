@@ -44,7 +44,7 @@ SUBROUTINE READ_input()
   INTEGER               :: balance_diagnostics_mode_id
   INTEGER               :: nts, tsw, freqdisp, freqsave, shockcp, limrho
   INTEGER               :: shockcp_adapt, evaluator, difference, freq_t_adapt,freq_NR_adapt, quant_ind
-  INTEGER               :: max_divergence_refinements, max_oscillation_refinements, max_elements
+  INTEGER               :: max_divergence_refinements, max_oscillation_refinements, max_elements, max_boundary_repairs
   INTEGER,ALLOCATABLE,DIMENSION(:) :: n_quant_ind,param_est
   INTEGER               :: num_param_est, num_n_quant_ind
   REAL*8                :: thr_ind, tol_est, osc_tol, osc_check
@@ -151,7 +151,7 @@ SUBROUTINE READ_input()
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, check_neutral_positivity, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
        projection_recovery_distance_ratio, align_mesh, alignment_max_stretch, velocity_local_sound, limit_transfer, &
-       gradient_spacing_ratio, gradient_fields, mesh_size_min, mesh_size_max
+       gradient_spacing_ratio, gradient_fields, mesh_size_min, mesh_size_max, max_boundary_repairs
   NAMELIST /GEOM_LST/ R0, q
   NAMELIST /MAGN_LST/ amp_rmp,nbCoils_rmp,torElongCoils_rmp,parite,nbRow,amp_ripple,nbCoils_ripple,triang,ellip ! RMP and Ripple
   NAMELIST /TIME_LST/ dt0, nts, tfi, tsw, tis, time_mode, time_units, t_start, t_final, &
@@ -191,6 +191,7 @@ SUBROUTINE READ_input()
   n_quant_ind = -1
   max_divergence_refinements = 4
   max_elements = 0
+  max_boundary_repairs = default_max_boundary_repairs
   mesh_size_min = default_mesh_size_min
   mesh_size_max = default_mesh_size_max
   evaluator = 0
@@ -692,6 +693,8 @@ SUBROUTINE READ_input()
   adapt%adaptivity        = adaptivity
   IF (max_elements .LT. 0) ERROR STOP 'max_elements must be nonnegative (0 leaves mesh size unlimited)'
   adapt%max_elements      = max_elements
+  IF (max_boundary_repairs<0) ERROR STOP 'max_boundary_repairs must be nonnegative'
+  adapt%max_boundary_repairs = max_boundary_repairs
   IF (.NOT.ieee_is_finite(mesh_size_min) .OR. .NOT.ieee_is_finite(mesh_size_max) .OR. &
        mesh_size_min<=0.d0 .OR. mesh_size_max<mesh_size_min) &
        ERROR STOP 'Adaptive mesh bounds require finite 0 < mesh_size_min <= mesh_size_max in metres'

@@ -782,7 +782,7 @@ adaptivity_mesher.F : $(SDIR)/Adaptivity/adaptivity_mesher.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 adaptivity_mesher.o : adaptivity_mesher.F gmsh.o solver_status.o
-	$(FC) -c $(FCFLAGS) $(INC) $< -o $@
+	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
 adaptivity_common.F : $(SDIR)/Adaptivity/adaptivity_common.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@

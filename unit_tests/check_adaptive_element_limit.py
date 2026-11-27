@@ -21,6 +21,23 @@ Plane Surface(1) = {1};
 """
 
 
+def curved_wall(height):
+    # One coarse edge spans a quadratic wall that bends into the domain.
+    return f"""Point(1) = {{1, 0, 0}};
+Point(2) = {{1.1, 0, 0}};
+Point(3) = {{1.1, 0.05, 0}};
+Point(4) = {{1, 0.05, 0}};
+Point(5) = {{1.05, {height}, 0}};
+Bezier(1) = {{1,5,2}};
+Line(2) = {{2,3}};
+Line(3) = {{3,4}};
+Line(4) = {{4,1}};
+Curve Loop(1) = {{1,2,3,4}};
+Plane Surface(1) = {{1}};
+Transfinite Curve{{1}} = 2;
+"""
+
+
 def check_directional_edges(mesh, triangle_type=44, tangent=(1, 1)):
     """Check corner-edge elongation along the tangent and return the triangle count."""
     lines = mesh.read_text().splitlines()
@@ -69,8 +86,8 @@ def main():
     repository = Path(__file__).resolve().parents[1]
     environment = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     template = (repository / "test/param_initial.txt").read_text()
-    template = re.sub(r"(?m)^ *(?:alignment_max_stretch|align_mesh|gradient_fields|gradient_spacing_ratio) *=[^\n]*\n", "", template)
-    mesh_options = {"aligned": "align_mesh = .true.\n    alignment_max_stretch = 3",
+    template = re.sub(r"(?m)^ *(?:alignment_max_stretch|align_mesh|gradient_fields|gradient_spacing_ratio|max_boundary_repairs) *=[^\n]*\n", "", template)
+    mesh_options = {"aligned": "align_mesh = .true.\n    alignment_max_stretch = 3\n    max_boundary_repairs = 0",
                     "native": "align_mesh = .true.\n    gradient_fields = 6",
                     "cap1": "align_mesh = .true.\n    alignment_max_stretch = 1",
                     "off": "align_mesh = .false.\n    alignment_max_stretch = 6"}
@@ -79,6 +96,12 @@ def main():
     for mode in ("cap1", "off"):
         mesh_options[f"gradient_{mode}"] = mesh_options[mode] + gradient_sizing
     mesh_options["off"] += "\n    gradient_spacing_ratio = 0.10"  # Inactive in indicator mode.
+    curve_limits = {"curve_repair": None, "curve_cap": None, "curve_exhausted": None,
+                    "curve_disabled": 0, "curve_limited": 2, "curve_extended": 4}
+    for mode, limit in curve_limits.items():
+        mesh_options[mode] = "align_mesh = .true."
+        if limit is not None:
+            mesh_options[mode] += f"\n    max_boundary_repairs = {limit}"
     launchers = [[]]
     if sys.argv[2] == "parall":
         launchers.append([*shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")), "-n", "2"])
@@ -89,7 +112,10 @@ def main():
                 scratch = root / f"{index}-{mode}"
                 scratch.mkdir()
                 (scratch / "res").mkdir()
-                (scratch / "square.geo").write_text(GEOMETRY)
+                geometry = GEOMETRY
+                if mode.startswith("curve_"):
+                    geometry = curved_wall(0.098 if mode in ("curve_exhausted", "curve_extended") else 0.085)
+                (scratch / "square.geo").write_text(geometry)
                 (scratch / "positionFeketeNodesTri2D.h5").symlink_to(
                     repository / "test/positionFeketeNodesTri2D.h5"
                 )
@@ -98,7 +124,7 @@ def main():
                     params = re.sub(r"(?m)^(\s*evaluator\s*=\s*)0", rf"\g<1>{evaluator}", template)
                     (scratch / "param.txt").write_text(params.replace("&ADAPT_LST",
                                                        "&ADAPT_LST\n    " + mesh_options[mode], 1))
-                if mode in ("reject", "periodic"):
+                if mode in ("reject", "periodic", "curve_cap", "curve_exhausted", "curve_disabled", "curve_limited"):
                     (scratch / "res/temp.msh").write_text("preserve previous candidate\n")
                 run = subprocess.run([*launcher, str(executable), mode], cwd=scratch,
                                      env=environment, text=True, capture_output=True, timeout=60)
@@ -109,7 +135,11 @@ def main():
                     passed = run.returncode == 0 and "ADAPTIVE_ELEMENT_LIMIT_PASS" in output
                 if not passed:
                     raise SystemExit(f"FAIL: launcher={launcher} mode={mode}\n{output}")
-                if mode == "aligned":
+                if mode.startswith("curve_"):
+                    assert (scratch / "square.geo").read_text() == geometry
+                if mode in ("curve_repair", "curve_extended"):
+                    assert (scratch / "res/temp.msh").read_bytes() == (scratch / "res/cap_mesh_n1.msh").read_bytes()
+                elif mode == "aligned":
                     candidate = scratch / "res/temp.msh"
                     assert candidate.read_bytes() == (scratch / "res/cap_mesh_n1.msh").read_bytes()
                     check_directional_edges(candidate)

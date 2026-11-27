@@ -33,14 +33,16 @@ PROGRAM test_adaptive_element_limit
   CALL get_command_argument(1,mode)
   adapt%evaluator = 1
   SELECT CASE (mode)
-  CASE ('aligned','native','cap1','off','gradient_aligned','gradient_cap1','gradient_off')
+  CASE ('aligned','native','cap1','off','gradient_aligned','gradient_cap1','gradient_off', &
+        'curve_repair','curve_cap','curve_exhausted','curve_disabled','curve_limited','curve_extended')
      CALL read_input()
      CALL init_sim(nts,dt)
      IF (mode=='aligned') THEN
         IF (SIZE(adapt%gradient_fields)/=3) ERROR STOP 'default field count for neutral model'
         IF (ANY(adapt%gradient_fields/=[7,8,11])) ERROR STOP 'default temperature and neutral fields'
      ENDIF
-     IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native' .OR. mode=='gradient_aligned')) ERROR STOP 'wrong mesh mode from ADAPT_LST'
+     IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native' .OR. mode=='gradient_aligned' .OR. &
+          INDEX(mode,'curve_')==1)) ERROR STOP 'wrong mesh mode from ADAPT_LST'
      IF (mode=='native' .AND. adapt%alignment_max_stretch/=10.d0) ERROR STOP 'default stretch'
      DEALLOCATE(adapt%n_quant_ind)
   END SELECT
@@ -97,7 +99,9 @@ PROGRAM test_adaptive_element_limit
   order = 1
 
   ! Exercise real generation with unlimited, exact and oversized candidate limits.
-  IF (mode == 'aligned') THEN
+  IF (INDEX(mode,'curve_')==1) THEN
+     CALL check_boundary_repair()
+  ELSEIF (mode == 'aligned') THEN
      IF (MPIvar%glob_id==0) THEN
         ! The long axis is (1,1); the short width is 5 mm.
         IF (adapt%alignment_max_stretch/=3.d0) ERROR STOP 'explicit stretch'
@@ -229,6 +233,45 @@ PROGRAM test_adaptive_element_limit
   IF (MPIvar%glob_id == 0) WRITE(*,'(A)') 'ADAPTIVE_ELEMENT_LIMIT_PASS'
   CALL MPI_FINALIZE(ierr)
 CONTAINS
+  SUBROUTINE check_boundary_repair()
+    REAL*8, ALLOCATABLE :: quality(:)
+    INTEGER :: element_type
+
+    phys%lscale = 1.d0
+    adapt%gradient_fields = [8]
+    adapt%mesh_size_min = 0.04d0
+    adapt%mesh_size_max = 0.04d0
+    IF (mode=='curve_cap') adapt%max_elements = 20
+    CALL adaptively_refine_mesh(mesh_name,1,8,status)
+    SELECT CASE (mode)
+    CASE ('curve_repair','curve_extended')
+       IF (status%outcome/=solve_success) ERROR STOP 'repairable curved candidate rejected'
+       IF (MPIvar%glob_id/=0) RETURN
+       CALL mesh_reader%initialize(readConfigFiles=.FALSE.)
+       CALL mesh_reader%option%setNumber('General.Verbosity',0.d0)
+       CALL mesh_reader%open('./res/cap_mesh_n1.msh')
+       element_type = mesh_reader%model%mesh%getElementType('Triangle',8)
+       CALL mesh_reader%model%mesh%getElementsByType(element_type,tags,nodes)
+       CALL mesh_reader%model%mesh%getElementQualities(tags,quality,'minSJ')
+       IF (SIZE(tags)==0 .OR. .NOT.ALL(quality>0.d0)) ERROR STOP 'published a folded P8 candidate'
+       element_type = mesh_reader%model%mesh%getElementType('Line',8)
+       CALL mesh_reader%model%mesh%getElementsByType(element_type,tags,nodes,tag=1)
+       IF (SIZE(tags)/=MERGE(16,8,mode=='curve_extended')) ERROR STOP 'wrong number of repaired wall segments'
+       CALL mesh_reader%finalize()
+    CASE ('curve_cap')
+       CALL assert_cap_rejection(status)
+    CASE ('curve_disabled')
+       IF (status%outcome/=solve_retry .OR. INDEX(status%message,'after 0 boundary repairs')==0) &
+            ERROR STOP 'zero retries must still check the initial mesh'
+    CASE ('curve_limited')
+       IF (status%outcome/=solve_retry .OR. INDEX(status%message,'after 2 boundary repairs')==0) &
+            ERROR STOP 'configured two-repair budget exceeded'
+    CASE ('curve_exhausted')
+       IF (status%outcome/=solve_retry .OR. INDEX(status%message,'after 3 boundary repairs')==0) &
+            ERROR STOP 'folded candidate must stop after three repairs'
+    END SELECT
+  END SUBROUTINE check_boundary_repair
+
   SUBROUTINE check_native_alignment()
     REAL*8, ALLOCATABLE :: shape(:,:)
     REAL*8, POINTER :: saved_q(:,:,:,:), live_q(:,:,:,:)
