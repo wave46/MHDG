@@ -3,6 +3,18 @@
 Mesh adaptivity is configured in `ADAPT_LST`. It controls spatial mesh
 resolution independently of numerical timestep selection.
 
+## Velocity estimator normalization
+
+In a 2D temperature model, set `velocity_local_sound = .true.` in
+`ADAPT_LST` to scale the parallel-velocity reconstruction error (field 2)
+by the local RMS sound speed. On each element the estimator uses
+$\sqrt{\int_K (u_\parallel^*-u_\parallel)^2\,dA / \int_K c_s^2\,dA}$.
+The sound speed comes from the current conservative solution at volume
+quadrature points. Both integrals use geometric area in axisymmetric runs too.
+
+The default is `.false.`, so `difference` controls every selected field.
+Enabling this option overrides `difference` only for velocity in `param_est`.
+
 ## Element-count limit
 
 ```fortran

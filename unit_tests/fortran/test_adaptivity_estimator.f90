@@ -2,7 +2,8 @@ PROGRAM test_adaptivity_estimator
   USE globals
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
-  USE adaptivity_estimator_module, ONLY: hdg_post_process_matrix, hdg_postprocess_solution, apply_estimator
+  USE adaptivity_estimator_module, ONLY: hdg_post_process_matrix, hdg_postprocess_solution, apply_estimator, &
+       calculate_L2_error_two_sols_different_p_scalar_general
   USE adaptivity_common_module, ONLY: combine_h_target_ind_est
   USE mpi, ONLY: MPI_INIT, MPI_FINALIZE, MPI_COMM_RANK, MPI_COMM_SIZE, MPI_COMM_WORLD
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
@@ -122,6 +123,7 @@ PROGRAM test_adaptivity_estimator
       IF (ANY(sol%q /= saved_gradient)) ERROR STOP 'estimator changed stored solver gradients'
     END DO
   END DO
+  CALL check_velocity_normalization()
   CALL free_reference_element_pol(higher)
   CALL free_reference_element_pol(refElPol)
   ! Both active requests compete; an inactive indicator permits coarsening.
@@ -133,4 +135,51 @@ PROGRAM test_adaptivity_estimator
        ERROR STOP 'mixed targets must keep stronger refinement and inactive-indicator coarsening'
   CALL MPI_FINALIZE(ierr)
   WRITE(*,*) 'adaptivity estimator: equation layouts, length scales, physical fields, cap and mixed targets PASS'
+CONTAINS
+  SUBROUTINE check_velocity_normalization()
+    REAL*8 :: low(2*n,11), high(2*ns,11), error(2), global_error, energy, expected_density(2)
+    REAL*8 :: coordinates(2*n,2)
+    INTEGER :: cells(2,n), node, mode
+
+    ! Two equal-area cells. In the first, c_s^2 = 4 + 3*xi with mean 5
+    ! (xi is a barycentric coordinate). In the second, c_s^2 = 9.
+    cells(1,:) = Mesh%T(1,:)
+    cells(2,:) = cells(1,:)+n
+    DEALLOCATE(sol%u)
+    ALLOCATE(sol%u(2*n*phys%neq))
+#ifdef PARALL
+    DEALLOCATE(Mesh%ghostElems)
+    ALLOCATE(Mesh%ghostElems(2))
+    Mesh%ghostElems = 0
+#endif
+    DO node=1,n
+       energy = 3.d0 + 2.25d0*(refElPol%coord2D(node,1)+1.d0)/2.d0
+       sol%u(5*node-4:5*node) = [1.d0,0.d0,energy,energy,0.1d0]
+       sol%u(5*(n+node)-4:5*(n+node)) = [1.d0,0.d0,6.75d0,6.75d0,0.1d0]
+    END DO
+    coordinates(:n,:) = Mesh%X
+    coordinates(n+1:,:) = Mesh%X
+    coordinates(n+1:,1) = coordinates(n+1:,1)+1.d0
+    low = 0.d0
+    high = 0.d0
+    high(:,2) = 1.d0
+    low(:n,1) = 2.d0
+    low(n+1:,1) = 6.d0
+    high(:ns,1) = 4.d0
+    high(ns+1:,1) = 8.d0
+    DO mode=0,1
+       adapt%difference = mode
+       adapt%velocity_local_sound = .FALSE.
+       CALL calculate_L2_error_two_sols_different_p_scalar_general(coordinates,cells,2,low,high,error,global_error)
+       IF (MAXVAL(ABS(error-1.d0))>1.d-11) ERROR STOP 'default velocity norm'
+       adapt%velocity_local_sound = .TRUE.
+       CALL calculate_L2_error_two_sols_different_p_scalar_general(coordinates,cells,2,low,high,error,global_error)
+       IF (MAXVAL(ABS(error-1.d0/SQRT([5.d0,9.d0])))>1.d-11) ERROR STOP 'local RMS sound speed'
+       IF (ABS(global_error-1.d0)>1.d-11) ERROR STOP 'global RMS reconstruction error'
+       CALL calculate_L2_error_two_sols_different_p_scalar_general(coordinates,cells,1,low,high,error,global_error)
+       expected_density = [0.5d0,0.25d0]
+       IF (mode==1) expected_density = 2.d0/SQRT(40.d0)
+       IF (MAXVAL(ABS(error-expected_density))>1.d-11) ERROR STOP 'density follows difference'
+    END DO
+  END SUBROUTINE check_velocity_normalization
 END PROGRAM test_adaptivity_estimator

@@ -48,6 +48,7 @@ SUBROUTINE READ_input()
   INTEGER,ALLOCATABLE,DIMENSION(:) :: n_quant_ind,param_est
   INTEGER               :: num_param_est, num_n_quant_ind
   REAL*8                :: thr_ind, tol_est, osc_tol, osc_check
+  LOGICAL               :: velocity_local_sound
   LOGICAL               :: newton_positivity_backtracking
   REAL*8                :: newton_backtrack_min
   REAL*8                :: projection_recovery_distance_ratio
@@ -147,7 +148,7 @@ SUBROUTINE READ_input()
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, check_neutral_positivity, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
-       projection_recovery_distance_ratio
+       projection_recovery_distance_ratio, velocity_local_sound
   NAMELIST /GEOM_LST/ R0, q
   NAMELIST /MAGN_LST/ amp_rmp,nbCoils_rmp,torElongCoils_rmp,parite,nbRow,amp_ripple,nbCoils_ripple,triang,ellip ! RMP and Ripple
   NAMELIST /TIME_LST/ dt0, nts, tfi, tsw, tis, time_mode, time_units, t_start, t_final, &
@@ -186,6 +187,7 @@ SUBROUTINE READ_input()
   n_quant_ind = -1
   max_divergence_refinements = 4
   max_elements = 0
+  velocity_local_sound = .FALSE.
   newton_positivity_backtracking = .FALSE.
   newton_backtrack_min = 0.1d0
   projection_recovery_distance_ratio = 1.d-2 ! Preserve the historical limit when omitted.
@@ -682,6 +684,10 @@ SUBROUTINE READ_input()
       projection_recovery_distance_ratio .LT. 0.d0) THEN
      ERROR STOP 'projection_recovery_distance_ratio must be finite and nonnegative'
   ENDIF
+#if !defined(TEMPERATURE) || defined(TOR3D)
+  IF (velocity_local_sound) ERROR STOP 'velocity_local_sound requires a 2D temperature model'
+#endif
+  adapt%velocity_local_sound = velocity_local_sound
   adapt%projection_recovery_distance_ratio = projection_recovery_distance_ratio
   adapt%shockcp_adapt     = shockcp_adapt
   num_param_est        = COUNT(param_est /= -1)

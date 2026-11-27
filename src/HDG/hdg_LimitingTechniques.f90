@@ -613,7 +613,7 @@ CONTAINS
 #ifndef TEMPERATURE
       udet = up(:, 1)
 #else
-      udet = up(:, 9)
+      udet = up(:, pv_sound_speed)
 #endif
 
       ! Convert solution into modal expansion

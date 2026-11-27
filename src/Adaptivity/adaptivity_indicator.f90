@@ -281,12 +281,12 @@ CONTAINS
           grad(i,8,2) =  2/(3*phys%Mref)*(uc1*sol%q(counter2+7)-uc4*grad(i,1,2))/uc1**2
           grad_mag(i,8) = NORM2(grad(i,8,:))
 
-          grad(i,9,1) = phys%Mref**(-0.5)*0.5*(up(i,7)+up(i,8))**(-0.5)*(grad(i,7,1)+grad(i,8,1))
-          grad(i,9,2) = phys%Mref**(-0.5)*0.5*(up(i,7)+up(i,8))**(-0.5)*(grad(i,7,2)+grad(i,8,2))
-          grad_mag(i,9) = NORM2(grad(i,9,:))
+          grad(i,pv_sound_speed,1) = phys%Mref**(-0.5)*0.5*(up(i,7)+up(i,8))**(-0.5)*(grad(i,7,1)+grad(i,8,1))
+          grad(i,pv_sound_speed,2) = phys%Mref**(-0.5)*0.5*(up(i,7)+up(i,8))**(-0.5)*(grad(i,7,2)+grad(i,8,2))
+          grad_mag(i,pv_sound_speed) = NORM2(grad(i,pv_sound_speed,:))
 
-          grad(i,10,1) = 1/up(i,9)*grad(i,2,1)-up(i,2)/up(i,9)**2*grad(i,9,1)
-          grad(i,10,2) = 1/up(i,9)*grad(i,2,2)-up(i,2)/up(i,9)**2*grad(i,9,2)
+          grad(i,10,1) = 1/up(i,pv_sound_speed)*grad(i,2,1)-up(i,2)/up(i,pv_sound_speed)**2*grad(i,pv_sound_speed,1)
+          grad(i,10,2) = 1/up(i,pv_sound_speed)*grad(i,2,2)-up(i,2)/up(i,pv_sound_speed)**2*grad(i,pv_sound_speed,2)
           grad_mag(i,10) = NORM2(grad(i,10,:))
 
        ENDDO

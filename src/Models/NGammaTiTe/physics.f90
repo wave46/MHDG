@@ -255,7 +255,7 @@ CONTAINS
     phys%phyVarNam(6) = "pe"  ! pressure of electrons
     phys%phyVarNam(7) = "Ti"  ! temperature of ions
     phys%phyVarNam(8) = "Te"  ! temperature of electrons
-    phys%phyVarNam(9) = "Csi" ! sound speed
+    phys%phyVarNam(pv_sound_speed) = "Csi" ! sound speed
     phys%phyVarNam(10)= "M"   ! Mach
     IF (phys%idx_rhon_pv > 0) phys%phyVarNam(phys%idx_rhon_pv) = "rhon" ! neutral density
     IF (phys%idx_un_pv > 0) phys%phyVarNam(phys%idx_un_pv) = "un" ! neutral parallel velocity
@@ -288,7 +288,7 @@ CONTAINS
     simpar%physvar_refval(6) = simpar%refval_specpress
     simpar%physvar_refval(7) = simpar%refval_temperature
     simpar%physvar_refval(8) = simpar%refval_temperature
-    simpar%physvar_refval(9) = simpar%refval_speed
+    simpar%physvar_refval(pv_sound_speed) = simpar%refval_speed
     simpar%physvar_refval(10) = 1.
     IF (phys%idx_rhon_pv > 0) simpar%physvar_refval(phys%idx_rhon_pv) = simpar%refval_neutral
     IF (phys%idx_un_pv > 0) simpar%physvar_refval(phys%idx_un_pv) = simpar%refval_speed
@@ -763,8 +763,8 @@ CONTAINS
     up(:, 6) = (2./(3.*phys%Mref)*ua(:, 4))                              ! pressure of electrons
     up(:, 7) = max(up(:, 5)/U1,1e-20)                                           ! temperature of ions
     up(:, 8) = max(up(:, 6)/U1,1e-20)                                         ! temperature of electrons
-    up(:, 9) = SQRT(max((up(:, 5) + up(:, 6))/U1*phys%Mref,1e-20))                        ! sound speed
-    up(:, 10) = up(:, 2)/up(:, 9)                                           ! Mach
+    up(:, pv_sound_speed) = SQRT(max((up(:, 5) + up(:, 6))/U1*phys%Mref,1e-20))                        ! sound speed
+    up(:, 10) = up(:, 2)/up(:, pv_sound_speed)                                           ! Mach
 #ifdef NEUTRAL
     IF (phys%idx_rhon_eq > 0 .AND. phys%idx_rhon_pv > 0) &
       &up(:,phys%idx_rhon_pv) = ABS(ua(:,phys%idx_rhon_eq)) ! neutral density

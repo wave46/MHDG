@@ -135,6 +135,7 @@
     n_quant_ind = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10		! Specify all physical variables(gradients) to which you would like to apply indicator
     tol_est		= 5e-1		! Difference between p+1 and p solution (estimator)
     difference		= 1		! Type of difference: relative, absolute [0,1]
+    velocity_local_sound = .false.  ! Normalize the velocity estimator by element RMS sound speed
     time_adapt		= .true.	! Mesh refinement at timesteps; independent of timestep adaptation
     NR_adapt		= .false.	! Refine at NR steps (pseudo or not)
     freq_t_adapt	= 1		! Frequency of time refinement, only if time_adapt = .true.

@@ -356,6 +356,17 @@ CONTAINS
   !
   !****************************************************************************************
 
+  ! Poloidal area weight at each volume quadrature point, before any axisymmetric R factor.
+  PURE FUNCTION cell_area_weights(ref,x) RESULT(weights)
+    TYPE(Reference_element_type), INTENT(IN) :: ref
+    REAL*8, INTENT(IN) :: x(:,:)
+    REAL*8 :: weights(ref%NGauss2D), dxy_dxi(SIZE(weights),2), dxy_deta(SIZE(weights),2)
+
+    dxy_dxi = MATMUL(ref%Nxi2D,x)
+    dxy_deta = MATMUL(ref%Neta2D,x)
+    weights = ref%gauss_weights2D*(dxy_dxi(:,1)*dxy_deta(:,2)-dxy_dxi(:,2)*dxy_deta(:,1))
+  END FUNCTION
+
   SUBROUTINE compute_shape_functions(dimensions, refEl)
     TYPE(Reference_element_type), INTENT(INOUT) :: refEl
     INTEGER*4, INTENT(in) :: dimensions

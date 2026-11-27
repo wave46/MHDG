@@ -53,7 +53,8 @@ CONTAINS
 
     CALL create_reference_element(refElv_star,2,refElPol%Ndeg+1, verbose = 0)
     ! elemental error,global error, area elements
-    CALL calculate_L2_error_two_sols_different_p_scalar(X,T,u_sol(:,error_param),refElPol,X,T,u_star_sol(:,error_param),refElv_star,error_L2,eg_L2)
+    CALL calculate_L2_error_two_sols_different_p_scalar(X,T,u_sol(:,error_param),refElPol,X,T,u_star_sol(:,error_param),refElv_star,error_L2,eg_L2, &
+         local_sound=adapt%velocity_local_sound .AND. error_param==2)
     CALL free_reference_element_pol(refElv_star)
 
   ENDSUBROUTINE calculate_L2_error_two_sols_different_p_scalar_general
@@ -480,7 +481,9 @@ CONTAINS
   ENDSUBROUTINE hdg_postprocess_solution
 
   ! To simplify implementation we assume the order of refEl2 > order of refEl1
-  SUBROUTINE calculate_L2_error_two_sols_different_p_scalar(X1, T1, u1, refEl1, X2, T2, u2, refEl2, error, eg)
+  SUBROUTINE calculate_L2_error_two_sols_different_p_scalar(X1, T1, u1, refEl1, X2, T2, u2, refEl2, error, eg, local_sound)
+    LOGICAL, OPTIONAL, INTENT(IN) :: local_sound
+    LOGICAL :: use_sound
     TYPE(Reference_element_type), INTENT(IN)    :: refEl1, refEl2
     REAL*8, INTENT(IN)                          :: X1(:,:), X2(:,:)
     INTEGER, INTENT(IN)                         :: T1(:,:), T2(:,:)
@@ -500,6 +503,8 @@ CONTAINS
       INTEGER                                     :: ierr
 #endif
 
+    use_sound = .FALSE.
+    IF (PRESENT(local_sound)) use_sound = local_sound
     error2 = 0.
     sol_norm = 0.
     dom_area = 0.
@@ -531,6 +536,7 @@ CONTAINS
        CALL compute_elemental_error(ue_p2,ue_p1,refEl2,refEl1,Xe_p2,Xe_p1,shapeFunctions,refEl2%gauss_points2D, elem_error, elem_sol_norm, elem_area)
 
        dom_area(ielem) = elem_area
+       IF (use_sound) elem_sol_norm = integrated_sound_speed_squared(ielem, Xe_p1, refEl1)
        sol_norm(ielem) = elem_sol_norm
        error2(ielem) = elem_error
 
@@ -547,7 +553,7 @@ CONTAINS
     totals = (/SUM(error2), SUM(sol_norm), SUM(dom_area)/)
 #endif
 
-    IF(adapt%difference .EQ. 0) THEN
+    IF(use_sound .OR. adapt%difference .EQ. 0) THEN
        ! relative error
        error = SQRT(error2/sol_norm)
 
@@ -563,6 +569,21 @@ CONTAINS
 
   ENDSUBROUTINE calculate_L2_error_two_sols_different_p_scalar
 
+  FUNCTION integrated_sound_speed_squared(element, coordinates, ref) RESULT(integral)
+    USE physics, ONLY: cons2phys
+    INTEGER, INTENT(IN) :: element
+    REAL*8, INTENT(IN) :: coordinates(:,:)
+    TYPE(Reference_element_type), INTENT(IN) :: ref
+    REAL*8 :: integral, nodal(ref%Nnodes2D,phys%neq), physical(ref%NGauss2D,phys%npv)
+    INTEGER :: count, first
+
+    count = SIZE(nodal)
+    first = (element-1)*count
+    nodal = TRANSPOSE(RESHAPE(sol%u(first+1:first+count), [phys%neq,ref%Nnodes2D]))
+    CALL cons2phys(MATMUL(ref%N2D,nodal), physical)
+    integral = DOT_PRODUCT(cell_area_weights(ref,coordinates),physical(:,pv_sound_speed)**2)
+  END FUNCTION integrated_sound_speed_squared
+
   SUBROUTINE compute_elemental_error(ue_p2, ue_p1, refEl2, refEl1, Xe_p2, Xe_p1, n, coordGauss, elem_error, sol_norm, elem_area)
     TYPE(Reference_element_type), INTENT(IN)           :: refEl2, refEl1
     REAL*8, DIMENSION(:), INTENT(IN)                   :: ue_p2, ue_p1
@@ -571,16 +592,12 @@ CONTAINS
     REAL*8, DIMENSION(:, :), INTENT(IN)                :: coordGauss
     REAL*8, INTENT(OUT)                                :: elem_error, sol_norm, elem_area
 
-    REAL*8, DIMENSION(refEl2%NGauss2D,refEl2%Ndim)     :: xyg_xi, xyg_eta, xyg_p2, xyg_p1, xyg_err
+    REAL*8, DIMENSION(refEl2%NGauss2D,refEl2%Ndim)     :: xyg_p2, xyg_p1, xyg_err
     REAL*8, DIMENSION(refEl2%Ndim,refEl2%NGauss2D)     :: gxy0,gxy
-    REAL*8, DIMENSION(refEl2%NGauss2D)                 :: detJ, dvolu, ueg_p1, ueg_p2, err_gauss
+    REAL*8, DIMENSION(refEl2%NGauss2D)                 :: dvolu, ueg_p1, ueg_p2, err_gauss
     LOGICAL                                            :: convergence
 
-    xyg_xi = MATMUL(refEl2%Nxi2D, Xe_p2)
-    xyg_eta = MATMUL(refEl2%Neta2D, Xe_p2)
-
-    detJ = xyg_xi(:, 1) * xyg_eta(:, 2) - xyg_xi(:, 2) * xyg_eta(:, 1)
-    dvolu = detJ * refEl2%gauss_weights2D
+    dvolu = cell_area_weights(refEl2, Xe_p2)
 
     ! check gauss point position
     xyg_p2 = MATMUL(refEl2%N2D, Xe_p2)
