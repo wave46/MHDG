@@ -34,11 +34,12 @@ $h_K=\max_e\sqrt{e^T\bar S_K e}$ over its three corner edges.
 Here $\bar S_K$ averages the corner shapes. The existing sizing rule then
 sets the target width $h_\star$. BAMG receives $S/h_\star^2$ at each vertex.
 
-After raising aligned triangles to the requested polynomial order, the solver
-checks Gmsh's minimum scaled Jacobian (`minSJ`) before and after high-order
-optimization. A nonpositive or nonfinite value flags a folded triangle. If a
-flagged triangle shares an edge with a CAD boundary curve, the solver doubles
-the segment count on that curve in memory and regenerates the candidate.
+After raising aligned triangles to order two or higher, the solver checks
+Gmsh's minimum scaled Jacobian (`minSJ`) on each triangle. If every value is
+finite and positive, it accepts the curved mesh directly. A nonpositive or
+nonfinite value flags a folded triangle. For each CAD boundary curve sharing
+an edge with a folded triangle, the solver doubles the segment count in memory.
+It then regenerates the candidate and repeats the check.
 Set `max_boundary_repairs` in `ADAPT_LST` to choose the number of retries
 after the initial candidate (default 3). With zero retries the solver still
 checks the candidate and rejects it if folded. Each attempt checks `max_elements`.

@@ -27,15 +27,9 @@ CONTAINS
           RETURN
        ENDIF
 
-       ! Optimizing a folded high-order mesh can abort inside Gmsh.
        CALL folded_triangle_corners(gm,order,folded,status)
        IF (status%outcome/=solve_success) RETURN
-       IF (SIZE(folded,2)==0) THEN
-          CALL gm%model%mesh%optimize('HighOrder')
-          CALL folded_triangle_corners(gm,order,folded,status)
-          IF (status%outcome/=solve_success) RETURN
-          IF (SIZE(folded,2)==0) RETURN
-       ENDIF
+       IF (SIZE(folded,2)==0) RETURN
        IF (attempt==max_repairs) EXIT
        CALL split_folded_boundary_curves(gm,order,folded,status)
        IF (status%outcome/=solve_success) RETURN
