@@ -18,7 +18,6 @@ CONTAINS
     SUBROUTINE adaptively_refine_mesh(mesh_name, count_adapt, order, status)
 #ifdef PARALL
         USE Communications, only: gather_mesh, gather_elemental_values
-        USE mpi, ONLY: MPI_BARRIER, MPI_COMM_WORLD
         USE MPI_OMP, ONLY: MPIvar
 #endif
         CHARACTER(1024), INTENT(IN) :: mesh_name
@@ -28,7 +27,6 @@ CONTAINS
         REAL*8, ALLOCATABLE :: shape(:,:), gradient_width(:)
         REAL*8 :: h_target_elements(SIZE(Mesh%T, 1))
 #ifdef PARALL
-        INTEGER :: ierr
         INTEGER, POINTER :: T_global(:, :)
         REAL*8, POINTER :: X_global(:,:)
         REAL*8, POINTER :: h_target_elements_global(:)
@@ -53,8 +51,7 @@ CONTAINS
             IF (status%outcome == solve_success) CALL save_copy_new_mesh(mesh_name, count_adapt)
 #ifdef PARALL
         ENDIF
-        IF (adapt%max_elements>0 .OR. ALLOCATED(shape) .OR. ALLOCATED(gradient_width)) CALL agree_solver_status(status)
-        CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
+        CALL agree_solver_status(status)
 #endif
 
 #ifdef PARALL

@@ -578,7 +578,7 @@ CONTAINS
       CALL gm%merge(adapt%geometry_path)
       CALL set_meshing_options(gm,PRESENT(shape))
       CALL set_background_view(gm,vertices_coordinates,connectivity,width,shape)
-      CALL generate_candidate(gm,p_order,adapt%max_elements,PRESENT(shape),adapt%max_boundary_repairs,status)
+      CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status)
       IF (status%outcome==solve_success) THEN
          CALL gm%option%setNumber('Mesh.MshFileVersion',2.2d0)
          CALL gm%write('./res/temp.msh')

@@ -34,7 +34,8 @@ $h_K=\max_e\sqrt{e^T\bar S_K e}$ over its three corner edges.
 Here $\bar S_K$ averages the corner shapes. The existing sizing rule then
 sets the target width $h_\star$. BAMG receives $S/h_\star^2$ at each vertex.
 
-After raising aligned triangles to order two or higher, the solver checks
+Both meshers generate linear triangles first. For order two or higher,
+the solver curves the triangles to the requested order and checks
 Gmsh's minimum scaled Jacobian (`minSJ`) on each triangle. If every value is
 finite and positive, it accepts the curved mesh directly. A nonpositive or
 nonfinite value flags a folded triangle. For each CAD boundary curve sharing

@@ -34,7 +34,8 @@ PROGRAM test_adaptive_element_limit
   adapt%evaluator = 1
   SELECT CASE (mode)
   CASE ('aligned','native','cap1','off','gradient_aligned','gradient_cap1','gradient_off', &
-        'curve_repair','curve_cap','curve_exhausted','curve_disabled','curve_limited','curve_extended')
+        'curve_repair','curve_cap','curve_exhausted','curve_disabled','curve_limited','curve_extended', &
+        'curve_iso','curve_iso_disabled')
      CALL read_input()
      CALL init_sim(nts,dt)
      IF (mode=='aligned') THEN
@@ -42,7 +43,7 @@ PROGRAM test_adaptive_element_limit
         IF (ANY(adapt%gradient_fields/=[7,8,11])) ERROR STOP 'default temperature and neutral fields'
      ENDIF
      IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native' .OR. mode=='gradient_aligned' .OR. &
-          INDEX(mode,'curve_')==1)) ERROR STOP 'wrong mesh mode from ADAPT_LST'
+          (INDEX(mode,'curve_')==1 .AND. INDEX(mode,'curve_iso')/=1))) ERROR STOP 'wrong mesh mode from ADAPT_LST'
      IF (mode=='native' .AND. adapt%alignment_max_stretch/=10.d0) ERROR STOP 'default stretch'
      DEALLOCATE(adapt%n_quant_ind)
   END SELECT
@@ -244,7 +245,7 @@ CONTAINS
     IF (mode=='curve_cap') adapt%max_elements = 20
     CALL adaptively_refine_mesh(mesh_name,1,8,status)
     SELECT CASE (mode)
-    CASE ('curve_repair','curve_extended')
+    CASE ('curve_repair','curve_extended','curve_iso')
        IF (status%outcome/=solve_success) ERROR STOP 'repairable curved candidate rejected'
        IF (MPIvar%glob_id/=0) RETURN
        CALL mesh_reader%initialize(readConfigFiles=.FALSE.)
@@ -256,11 +257,13 @@ CONTAINS
        IF (SIZE(tags)==0 .OR. .NOT.ALL(quality>0.d0)) ERROR STOP 'published a folded P8 candidate'
        element_type = mesh_reader%model%mesh%getElementType('Line',8)
        CALL mesh_reader%model%mesh%getElementsByType(element_type,tags,nodes,tag=1)
-       IF (SIZE(tags)/=MERGE(16,8,mode=='curve_extended')) ERROR STOP 'wrong number of repaired wall segments'
+       IF (SIZE(tags)<=1) ERROR STOP 'folded wall edge was not split'
+       IF (mode/='curve_iso' .AND. SIZE(tags)/=MERGE(16,8,mode=='curve_extended')) &
+            ERROR STOP 'wrong number of repaired wall segments'
        CALL mesh_reader%finalize()
     CASE ('curve_cap')
        CALL assert_cap_rejection(status)
-    CASE ('curve_disabled')
+    CASE ('curve_disabled','curve_iso_disabled')
        IF (status%outcome/=solve_retry .OR. INDEX(status%message,'after 0 boundary repairs')==0) &
             ERROR STOP 'zero retries must still check the initial mesh'
     CASE ('curve_limited')

@@ -102,6 +102,8 @@ def main():
         mesh_options[mode] = "align_mesh = .true."
         if limit is not None:
             mesh_options[mode] += f"\n    max_boundary_repairs = {limit}"
+    mesh_options["curve_iso"] = "align_mesh = .false."
+    mesh_options["curve_iso_disabled"] = "align_mesh = .false.\n    max_boundary_repairs = 0"
     launchers = [[]]
     if sys.argv[2] == "parall":
         launchers.append([*shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")), "-n", "2"])
@@ -124,7 +126,7 @@ def main():
                     params = re.sub(r"(?m)^(\s*evaluator\s*=\s*)0", rf"\g<1>{evaluator}", template)
                     (scratch / "param.txt").write_text(params.replace("&ADAPT_LST",
                                                        "&ADAPT_LST\n    " + mesh_options[mode], 1))
-                if mode in ("reject", "periodic", "curve_cap", "curve_exhausted", "curve_disabled", "curve_limited"):
+                if mode in ("reject", "periodic", "curve_cap", "curve_exhausted", "curve_disabled", "curve_limited", "curve_iso_disabled"):
                     (scratch / "res/temp.msh").write_text("preserve previous candidate\n")
                 run = subprocess.run([*launcher, str(executable), mode], cwd=scratch,
                                      env=environment, text=True, capture_output=True, timeout=60)
@@ -137,7 +139,7 @@ def main():
                     raise SystemExit(f"FAIL: launcher={launcher} mode={mode}\n{output}")
                 if mode.startswith("curve_"):
                     assert (scratch / "square.geo").read_text() == geometry
-                if mode in ("curve_repair", "curve_extended"):
+                if mode in ("curve_repair", "curve_extended", "curve_iso"):
                     assert (scratch / "res/temp.msh").read_bytes() == (scratch / "res/cap_mesh_n1.msh").read_bytes()
                 elif mode == "aligned":
                     candidate = scratch / "res/temp.msh"

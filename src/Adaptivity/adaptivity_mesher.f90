@@ -7,25 +7,21 @@ MODULE adaptivity_mesher_module
   PRIVATE
   PUBLIC :: generate_candidate
 CONTAINS
-  SUBROUTINE generate_candidate(gm,order,limit,aligned,max_repairs,status)
+  SUBROUTINE generate_candidate(gm,order,limit,max_repairs,status)
     TYPE(gmsh_t), INTENT(IN) :: gm
     INTEGER, INTENT(IN) :: order,limit,max_repairs
-    LOGICAL, INTENT(IN) :: aligned
     TYPE(solver_status_t), INTENT(OUT) :: status
     INTEGER :: attempt
     INTEGER(c_size_t), ALLOCATABLE :: folded(:,:)
 
     status = solver_status_t()
-    IF (aligned) CALL gm%option%setNumber('Mesh.ElementOrder',1.d0)
+    CALL gm%option%setNumber('Mesh.ElementOrder',1.d0)
     DO attempt=0,max_repairs
        CALL gm%model%mesh%generate(2)
        CALL check_cell_limit(gm,limit,status)
        IF (status%outcome/=solve_success) RETURN
+       IF (order==1) RETURN
        CALL gm%model%mesh%setOrder(order)
-       IF (.NOT.aligned .OR. order==1) THEN
-          CALL gm%model%mesh%optimize('HighOrder')
-          RETURN
-       ENDIF
 
        CALL folded_triangle_corners(gm,order,folded,status)
        IF (status%outcome/=solve_success) RETURN
@@ -70,7 +66,7 @@ CONTAINS
     triangle_type = gm%model%mesh%getElementType('Triangle',order)
     CALL gm%model%mesh%getElementsByType(triangle_type,tags,nodes)
     IF (SIZE(tags)==0) THEN
-       status = solver_status_t(solve_retry,0,'BAMG candidate contains no triangles of the requested order')
+       status = solver_status_t(solve_retry,0,'Adaptive mesh contains no triangles of the requested order')
        RETURN
     ENDIF
     CALL gm%model%mesh%getElementQualities(tags,quality,'minSJ')
