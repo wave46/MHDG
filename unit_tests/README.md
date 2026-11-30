@@ -25,6 +25,7 @@ contributions are extracted from production assembly. With PaStiX, it also
 assembles and solves a small trace system with prescribed faces. The MPI
 executable can run with `mpirun.openmpi -np 2 ./strong_dirichlet_check` to check
 ghost metadata, remote owner indices, prescribed ghost faces and trace exchange.
+With three ranks it checks direct trace exchange when two ghost copies share one owner.
 It uses generated algebraic fixtures and needs no external case data.
 
 `python3 unit_tests/check_bohm_momentum.py` checks the smooth 2D Bohm blend

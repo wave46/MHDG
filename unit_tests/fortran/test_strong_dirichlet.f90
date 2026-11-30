@@ -4,10 +4,13 @@ PROGRAM test_strong_dirichlet
   USE globals
   USE preprocess, ONLY: Bc_preprocess, Bc_preprocess_serial, CreateFaceConnectivity
   USE LinearAlgebra, ONLY: col, tensorProduct
+#ifdef TEMPERATURE
+  USE physics, ONLY: parallel_heat_conduction_flux
+#endif
   USE MPI_OMP, ONLY: init_MPI_OMP, MPIvar
   USE solver_status, ONLY: solver_status_t, solve_success
 #ifdef PARALL
-  USE Communications, ONLY: init_Com
+  USE Communications, ONLY: init_Com, exchangeSol
 #endif
 #ifdef WITH_PASTIX
   USE solve_pastix, ONLY: terminate_mat_PASTIX
@@ -39,8 +42,13 @@ PROGRAM test_strong_dirichlet
   ENDDO
   CALL check_stabilization()
 #ifdef WITH_PASTIX
-  CALL check_partitioned_solve(.TRUE.)
-  CALL check_partitioned_solve(.FALSE.)
+  IF (MPIvar%glob_size <= 2) THEN
+     CALL check_partitioned_solve(.TRUE.)
+     CALL check_partitioned_solve(.FALSE.)
+  ENDIF
+#endif
+#ifdef PARALL
+  IF (MPIvar%glob_size==3) CALL check_shared_trace()
 #endif
   IF (MPIvar%glob_id == 0) WRITE(*,*) 'Strong Dirichlet checks: PASS'
   CALL MPI_FINALIZE(ierr)
@@ -84,6 +92,41 @@ CONTAINS
     IF (Mesh%ndir /= COUNT(flags==1) .OR. Mesh%ukf /= 4-COUNT(flags==1)) ERROR STOP 'prescribed face count'
     CALL free_mesh_loc(Mesh)
   END SUBROUTINE check_ordering
+
+#ifdef PARALL
+  SUBROUTINE check_shared_trace()
+    INTEGER :: shared_face, local_face, rank
+    rank = MPIvar%glob_id
+    Mesh%Nfaces = 3
+    Mesh%Nfa_glob = 3
+    Mesh%Nintfaces = 0
+    Mesh%Nextfaces = 3
+    Mesh%nghostfaces = 2
+    Mesh%Nnodesperface = 2
+    refElPol%Nfacenodes = 2
+    phys%neq = 1
+    ALLOCATE(Mesh%boundaryFlag(3),Mesh%ghostfaces(3),Mesh%loc2glob_fa(3),Mesh%ghostpro(2),Mesh%ghostloc(2))
+    Mesh%boundaryFlag = 0
+    Mesh%loc2glob_fa = CSHIFT([1,2,3],rank)
+    Mesh%ghostfaces = [0,1,1]
+    ! Simulate a saved partition that points at another ghost copy.
+    Mesh%ghostpro = MOD(rank+1,3)+1
+    Mesh%ghostloc = 3
+    CALL Bc_preprocess()
+    CALL init_Com()
+    ALLOCATE(sol%u_tilde(6))
+    sol%u_tilde = -1.d0
+    sol%u_tilde(1:2) = [10*(rank+1)+1,10*(rank+1)+2]
+    CALL exchangeSol()
+    DO local_face=1,3
+       shared_face = Mesh%loc2glob_fa(local_face)
+       IF (ANY(sol%u_tilde(2*local_face-1:2*local_face)/=[10*shared_face+1,10*shared_face+2])) &
+            ERROR STOP 'ghost trace did not receive the current values from its owner'
+    ENDDO
+    DEALLOCATE(sol%u_tilde)
+    CALL free_mesh_loc(Mesh)
+  END SUBROUTINE check_shared_trace
+#endif
 
   SUBROUTINE check_stabilization()
 
@@ -175,6 +218,7 @@ CONTAINS
 #ifdef PARALL
     ALLOCATE(Mesh%ghostfaces(4),Mesh%loc2glob_fa(4))
     Mesh%loc2glob_fa = ids
+    Mesh%Nfa_glob = 4
     Mesh%ghostfaces = 0
     Mesh%nghostfaces = 0
     IF (MPIvar%glob_size == 2) THEN

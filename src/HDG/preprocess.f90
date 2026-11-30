@@ -790,7 +790,7 @@ CONTAINS
 
     IF (ndir > 0) CALL reorder_dirichlet_faces()
 #ifdef PARALL
-    CALL refresh_ghost_face_owners(ndir)
+    CALL set_ghost_face_owners()
 #endif
 
     CALL set_boundary_flag_names()
@@ -1026,11 +1026,9 @@ CONTAINS
           ghost_slot(ifa) = slot
        ENDDO
        IF (slot > 0) THEN
-          ! These arrays contain ghost faces only, in their local face order.
+          ! Flip flags are stored in local ghost-face order.
           ghost_permutation = PACK(ghost_slot(face_permutation),Mesh%ghostfaces(face_permutation)==1)
           Mesh%ghostflp = Mesh%ghostflp(ghost_permutation)
-          Mesh%ghostpro = Mesh%ghostpro(ghost_permutation)
-          Mesh%ghostloc = Mesh%ghostloc(ghost_permutation)
        ENDIF
        Mesh%ghostfaces = Mesh%ghostfaces(face_permutation)
        Mesh%loc2glob_fa = Mesh%loc2glob_fa(face_permutation)
@@ -1039,51 +1037,36 @@ CONTAINS
   END SUBROUTINE reorder_dirichlet_faces
 
 #ifdef PARALL
-  ! Local permutations also change the indices stored by neighboring ranks.
-  SUBROUTINE refresh_ghost_face_owners(ndir)
-    INTEGER, INTENT(IN) :: ndir
-    INTEGER :: total_dir, ierr, i, owner, slot, position
-    INTEGER :: counts_send(MPIvar%glob_size), counts_recv(MPIvar%glob_size)
-    INTEGER :: offsets_send(MPIvar%glob_size), offsets_recv(MPIvar%glob_size), cursor(MPIvar%glob_size)
-    INTEGER, ALLOCATABLE :: requests(:), received(:), slots(:), ghost_faces(:)
+  SUBROUTINE set_ghost_face_owners()
+    INTEGER, ALLOCATABLE :: owner(:,:)
+    INTEGER :: face, global_face, slot, comm, ierr
 
-    ! Every rank participates if any partition has prescribed faces.
-    CALL MPI_ALLREDUCE(ndir,total_dir,1,MPI_INTEGER,MPI_SUM,MPI_COMM_WORLD,ierr)
-    IF (total_dir == 0) RETURN
-    counts_send = 0
-    ghost_faces = PACK([(i,i=1,Mesh%Nfaces)],Mesh%ghostfaces==1)
-    DO slot = 1,Mesh%nghostfaces
-       owner = Mesh%ghostpro(slot)
-       counts_send(owner) = counts_send(owner)+1
+    ! A face can occur on several ranks. Only its owner publishes a trace location.
+    ALLOCATE(owner(2,Mesh%Nfa_glob),source=0)
+    DO face = 1,Mesh%Nfaces
+       IF (Mesh%ghostfaces(face)/=0) CYCLE
+       owner(:,Mesh%loc2glob_fa(face)) = [MPIvar%glob_id+1,face]
     ENDDO
-    CALL MPI_ALLTOALL(counts_send,1,MPI_INTEGER,counts_recv,1,MPI_INTEGER,MPI_COMM_WORLD,ierr)
-    offsets_send(1) = 0
-    offsets_recv(1) = 0
-    DO i = 2,MPIvar%glob_size
-       offsets_send(i) = offsets_send(i-1)+counts_send(i-1)
-       offsets_recv(i) = offsets_recv(i-1)+counts_recv(i-1)
+    comm = MPI_COMM_WORLD
+#ifdef TOR3D
+    ! Each toroidal slice has its own copy of the poloidal face IDs.
+    IF (MPIvar%ntor>1) CALL MPI_COMM_SPLIT(MPI_COMM_WORLD,MPIvar%itor,MPIvar%ipol,comm,ierr)
+#endif
+    CALL MPI_ALLREDUCE(MPI_IN_PLACE,owner,SIZE(owner),MPI_INTEGER,MPI_MAX,comm,ierr)
+#ifdef TOR3D
+    IF (MPIvar%ntor>1) CALL MPI_COMM_FREE(comm,ierr)
+#endif
+
+    slot = 0
+    DO face = 1,Mesh%Nfaces
+       IF (Mesh%ghostfaces(face)==0) CYCLE
+       slot = slot+1
+       global_face = Mesh%loc2glob_fa(face)
+       IF (owner(1,global_face)==0) ERROR STOP 'Partition has a ghost face with no owner'
+       Mesh%ghostpro(slot) = owner(1,global_face)
+       Mesh%ghostloc(slot) = owner(2,global_face)
     ENDDO
-    ALLOCATE(requests(SUM(counts_send)),slots(SUM(counts_send)),received(SUM(counts_recv)))
-    cursor = offsets_send
-    DO slot = 1,Mesh%nghostfaces
-       owner = Mesh%ghostpro(slot)
-       cursor(owner) = cursor(owner)+1
-       position = cursor(owner)
-       requests(position) = Mesh%loc2glob_fa(ghost_faces(slot))
-       slots(position) = slot
-    ENDDO
-    ! Global face IDs survive local reordering; owners return their new local IDs.
-    CALL MPI_ALLTOALLV(requests,counts_send,offsets_send,MPI_INTEGER, &
-         received,counts_recv,offsets_recv,MPI_INTEGER,MPI_COMM_WORLD,ierr)
-    DO i = 1,SIZE(received)
-       position = FINDLOC(Mesh%loc2glob_fa,received(i),DIM=1)
-       IF (position == 0) ERROR STOP 'Cannot locate owner of reordered boundary face'
-       received(i) = position
-    ENDDO
-    CALL MPI_ALLTOALLV(received,counts_recv,offsets_recv,MPI_INTEGER, &
-         requests,counts_send,offsets_send,MPI_INTEGER,MPI_COMM_WORLD,ierr)
-    Mesh%ghostloc(slots) = requests
-  END SUBROUTINE refresh_ghost_face_owners
+  END SUBROUTINE set_ghost_face_owners
 #endif
 
   SUBROUTINE CreateFaceConnectivity_serial
