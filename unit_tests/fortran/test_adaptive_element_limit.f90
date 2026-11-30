@@ -63,11 +63,20 @@ PROGRAM test_adaptive_element_limit
   coordinates(:,1) = [1.d0,1.1d0,1.1d0,1.d0]
   coordinates(:,2) = [0.d0,0.d0,0.1d0,0.1d0]
   Mesh%X = coordinates
+  ALLOCATE(Mesh%Tb(4,2))
+  Mesh%Tb(:,1) = [1,2,3,4]
+  Mesh%Tb(:,2) = [2,3,4,1]
   Mesh%T(1,:) = [1,2,3]
   Mesh%T(2,:) = [1,3,4]
 #ifdef PARALL
   Mesh%Nel_glob = 2
   Mesh%Nno_glob = 4
+  Mesh%Nintfaces_glob = 1
+  Mesh%Nextfaces_glob = 4
+  ALLOCATE(Mesh%ghostFaces(5),Mesh%loc2glob_fa(5))
+  Mesh%loc2glob_fa = [1,2,3,4,5]
+  Mesh%ghostFaces(1:3) = MERGE(0,1,MPIvar%glob_id==0)
+  Mesh%ghostFaces(4:5) = MERGE(0,1,MPIvar%glob_id==MOD(1,MPIvar%glob_size))
   ALLOCATE(Mesh%ghostElems(2),Mesh%loc2glob_el(2),Mesh%loc2glob_nodes(4))
   ! Each rank also holds the other triangle as a ghost.
   DO e=1,2
@@ -108,7 +117,7 @@ PROGRAM test_adaptive_element_limit
         IF (adapt%alignment_max_stretch/=3.d0) ERROR STOP 'explicit stretch'
         samples = SPREAD([5.d0,-4.d0,5.d0]/9.d0,2,4)
         adapt%max_elements = 5000
-        CALL gmsh_create_from_h_target([.005d0,.005d0],coordinates,Mesh%T,8,status,samples)
+        CALL gmsh_create_from_h_target([.005d0,.005d0],coordinates,Mesh%T,Mesh%Tb,8,status,samples)
         IF (status%outcome/=solve_success) ERROR STOP 'directional P8 candidate rejected'
         CALL mesh_reader%initialize()
         CALL mesh_reader%option%setNumber('General.Verbosity',0.d0)
@@ -119,7 +128,7 @@ PROGRAM test_adaptive_element_limit
         IF (candidate_count<=1) ERROR STOP 'missing P8 triangles'
         CALL save_copy_new_mesh(mesh_name,1)
         adapt%max_elements = 1
-        CALL gmsh_create_from_h_target([.005d0,.005d0],coordinates,Mesh%T,8,status,samples)
+        CALL gmsh_create_from_h_target([.005d0,.005d0],coordinates,Mesh%T,Mesh%Tb,8,status,samples)
         CALL assert_cap_rejection(status)
      ENDIF
   ELSEIF (mode == 'native') THEN
@@ -258,8 +267,6 @@ CONTAINS
        element_type = mesh_reader%model%mesh%getElementType('Line',8)
        CALL mesh_reader%model%mesh%getElementsByType(element_type,tags,nodes,tag=1)
        IF (SIZE(tags)<=1) ERROR STOP 'folded wall edge was not split'
-       IF (mode/='curve_iso' .AND. SIZE(tags)/=MERGE(16,8,mode=='curve_extended')) &
-            ERROR STOP 'wrong number of repaired wall segments'
        CALL mesh_reader%finalize()
     CASE ('curve_cap')
        CALL assert_cap_rejection(status)
@@ -270,8 +277,8 @@ CONTAINS
        IF (status%outcome/=solve_retry .OR. INDEX(status%message,'after 2 boundary repairs')==0) &
             ERROR STOP 'configured two-repair budget exceeded'
     CASE ('curve_exhausted')
-       IF (status%outcome/=solve_retry .OR. INDEX(status%message,'after 3 boundary repairs')==0) &
-            ERROR STOP 'folded candidate must stop after three repairs'
+       IF (status%outcome/=solve_retry .OR. INDEX(status%message,'after 1 boundary repairs')==0) &
+            ERROR STOP 'folded candidate must stop after one repair'
     END SELECT
   END SUBROUTINE check_boundary_repair
 

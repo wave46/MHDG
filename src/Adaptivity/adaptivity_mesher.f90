@@ -8,18 +8,28 @@ MODULE adaptivity_mesher_module
   IMPLICIT NONE
   PRIVATE
   PUBLIC :: generate_candidate,positive_triangle_jacobian
+  TYPE :: curve_spacing
+     REAL*8, ALLOCATABLE :: u(:),length(:)
+  END TYPE
 CONTAINS
-  SUBROUTINE generate_candidate(gm,order,limit,max_repairs,status)
+  SUBROUTINE generate_candidate(gm,order,limit,max_repairs,status,x,faces)
     TYPE(gmsh_t), INTENT(IN) :: gm
     INTEGER, INTENT(IN) :: order,limit,max_repairs
     TYPE(solver_status_t), INTENT(OUT) :: status
-    INTEGER :: attempt
+    REAL*8, INTENT(IN) :: x(:,:)
+    INTEGER, INTENT(IN) :: faces(:,:)
+    TYPE(curve_spacing), ALLOCATABLE :: donor(:)
+    INTEGER :: attempt,ierr
     INTEGER(c_size_t), ALLOCATABLE :: folded(:,:)
 
     status = solver_status_t()
     CALL gm%option%setNumber('Mesh.ElementOrder',1.d0)
     DO attempt=0,max_repairs
-       CALL gm%model%mesh%generate(2)
+       CALL gm%model%mesh%generate(2,ierr=ierr)
+       IF (ierr/=0) THEN
+          status = solver_status_t(solve_retry,ierr,'Gmsh failed to generate the adaptive surface mesh')
+          RETURN
+       ENDIF
        CALL check_cell_limit(gm,limit,status)
        IF (status%outcome/=solve_success) RETURN
        IF (order==1) RETURN
@@ -29,7 +39,7 @@ CONTAINS
        IF (status%outcome/=solve_success) RETURN
        IF (SIZE(folded,2)==0) RETURN
        IF (attempt==max_repairs) EXIT
-       CALL split_folded_boundary_curves(gm,order,folded,status)
+       CALL split_folded_boundary_edges(gm,folded,x,faces,donor,status)
        IF (status%outcome/=solve_success) RETURN
     END DO
     status%outcome = solve_retry
@@ -138,39 +148,163 @@ CONTAINS
     positive = .TRUE.
   END FUNCTION positive_triangle_jacobian
 
-  SUBROUTINE split_folded_boundary_curves(gm,order,folded,status)
+  SUBROUTINE donor_boundary_spacing(gm,curves,x,faces,donor)
     TYPE(gmsh_t), INTENT(IN) :: gm
-    INTEGER, INTENT(IN) :: order
+    INTEGER, INTENT(IN) :: curves(:,:),faces(:,:)
+    REAL*8, INTENT(IN) :: x(:,:)
+    TYPE(curve_spacing), ALLOCATABLE, INTENT(OUT) :: donor(:)
+    REAL*8 :: mid(3,SIZE(faces,1)),closest(SIZE(faces,1)),distance(SIZE(faces,1)),length(SIZE(faces,1))
+    REAL*8 :: parameter(SIZE(faces,1))
+    REAL*8, ALLOCATABLE :: projected(:),u(:)
+    INTEGER :: owner(SIZE(faces,1)),face,curve,n
+
+    n = SIZE(faces,2)
+    mid(3,:) = 0.d0
+    DO face=1,SIZE(faces,1)
+       mid(1:2,face) = (x(faces(face,(n+1)/2),:)+x(faces(face,(n+2)/2),:))/2
+       length(face) = NORM2(x(faces(face,1),:)-x(faces(face,n),:))
+    ENDDO
+    ! Assign a donor face to one CAD curve, including near corners and narrow gaps.
+    closest = HUGE(1.d0)
+    DO curve=1,SIZE(curves,2)
+       CALL gm%model%getClosestPoint(1,curves(2,curve),RESHAPE(mid,[SIZE(mid)]),projected,u)
+       distance = NORM2(RESHAPE(projected,SHAPE(mid))-mid,DIM=1)
+       WHERE (distance<closest)
+          closest = distance
+          owner = curve
+          parameter = u
+       END WHERE
+    ENDDO
+    ALLOCATE(donor(SIZE(curves,2)))
+    DO curve=1,SIZE(donor)
+       donor(curve)%u = PACK(parameter,owner==curve)
+       donor(curve)%length = PACK(length,owner==curve)
+    ENDDO
+  END SUBROUTINE donor_boundary_spacing
+
+  SUBROUTINE split_folded_boundary_edges(gm,folded,x,faces,donor,status)
+    TYPE(gmsh_t), INTENT(IN) :: gm
     INTEGER(c_size_t), INTENT(IN) :: folded(:,:)
+    REAL*8, INTENT(IN) :: x(:,:)
+    INTEGER, INTENT(IN) :: faces(:,:)
+    TYPE(curve_spacing), ALLOCATABLE, INTENT(INOUT) :: donor(:)
     TYPE(solver_status_t), INTENT(INOUT) :: status
-    INTEGER, ALLOCATABLE :: surfaces(:,:),boundary(:,:),new_segments(:)
+    INTEGER, ALLOCATABLE :: surfaces(:,:),boundary(:,:),curves(:,:)
     INTEGER(c_size_t), ALLOCATABLE :: tags(:),nodes(:)
-    INTEGER :: line_type,curve,edge
+    INTEGER(c_size_t) :: next_node
+    INTEGER :: curve,tag,line,edge
+    REAL*8 :: renumber
+    LOGICAL :: repaired
+    LOGICAL, ALLOCATABLE :: split(:)
 
     CALL gm%model%getEntities(surfaces,2)
     CALL gm%model%getBoundary(surfaces,boundary,combined=.TRUE.,oriented=.FALSE.)
-    ALLOCATE(new_segments(SIZE(boundary,2)),source=0)
-    line_type = gm%model%mesh%getElementType('Line',order)
-    DO curve=1,SIZE(new_segments)
-       CALL gm%model%mesh%getElementsByType(line_type,tags,nodes,tag=boundary(2,curve))
-       DO edge=1,SIZE(nodes),order+1
-          IF (edge_on_folded_triangle(nodes(edge:edge+1),folded)) THEN
-             new_segments(curve) = 2*SIZE(tags)
-             EXIT
-          ENDIF
-       END DO
-    END DO
-    IF (ALL(new_segments==0)) THEN
-       status = solver_status_t(solve_retry,0,'Inverted triangle has no repairable boundary edge')
-       RETURN
+    IF (.NOT.ALLOCATED(donor)) THEN
+       CALL donor_boundary_spacing(gm,boundary,x,faces,donor)
+       ! All retained lines, including surface interfaces, already have their CAD orientation.
+       CALL gm%model%getEntities(curves,1)
+       DO curve=1,SIZE(curves,2)
+          CALL gm%model%mesh%setReverse(1,curves(2,curve),.FALSE.)
+       ENDDO
+    ENDIF
+    CALL gm%model%mesh%clear(dimTags=surfaces)
+    ! Keep the corner tags from the geometry check while discarding high-order nodes.
+    CALL gm%option%getNumber('Mesh.Renumber',renumber)
+    CALL gm%option%setNumber('Mesh.Renumber',0.d0)
+    CALL gm%model%mesh%setOrder(1)
+    CALL gm%option%setNumber('Mesh.Renumber',renumber)
+    CALL gm%model%mesh%getMaxNodeTag(next_node)
+    line = gm%model%mesh%getElementType('Line',1)
+    repaired = .FALSE.
+    DO curve=1,SIZE(boundary,2)
+       tag = boundary(2,curve)
+       CALL gm%model%mesh%getElementsByType(line,tags,nodes,tag=tag)
+       split = [(edge_on_folded_triangle(nodes(2*edge-1:2*edge),folded),edge=1,SIZE(tags))]
+       IF (.NOT.ANY(split)) CYCLE
+       CALL subdivide_curve(gm,tag,line,nodes,split,donor(curve),next_node)
+       repaired = .TRUE.
+    ENDDO
+    IF (.NOT.repaired) status = solver_status_t(solve_retry,0,'Inverted triangle has no repairable boundary edge')
+    CALL gm%option%setNumber('Mesh.MeshOnlyEmpty',1.d0)
+  END SUBROUTINE split_folded_boundary_edges
+
+  SUBROUTINE subdivide_curve(gm,tag,line,nodes,split,donor,next_node)
+    TYPE(gmsh_t), INTENT(IN) :: gm
+    INTEGER, INTENT(IN) :: tag,line
+    INTEGER(c_size_t), INTENT(IN) :: nodes(:)
+    LOGICAL, INTENT(IN) :: split(:)
+    TYPE(curve_spacing), INTENT(IN) :: donor
+    INTEGER(c_size_t), INTENT(INOUT) :: next_node
+    INTEGER(c_size_t), ALLOCATABLE :: old_tags(:)
+    REAL*8, ALLOCATABLE :: xyz(:),parameters(:),lo(:),hi(:)
+    INTEGER, ALLOCATABLE :: endpoints(:,:)
+    INTEGER(c_size_t) :: ends(2)
+    INTEGER :: edge
+
+    ! Rebuild the P1 lines on this curve. CAD endpoint nodes belong to vertices.
+    CALL gm%model%mesh%getNodes(old_tags,xyz,parameters,dim=1,tag=tag)
+    CALL gm%model%mesh%clear(dimTags=RESHAPE([1,tag],[2,1]))
+    CALL gm%model%mesh%addNodes(1,tag,old_tags,xyz,parameters)
+    CALL gm%model%getBoundary(RESHAPE([1,tag],[2,1]),endpoints,combined=.TRUE.,oriented=.TRUE.)
+    CALL gm%model%getParametrizationBounds(1,tag,lo,hi)
+    DO edge=1,SIZE(split)
+       ends = nodes(2*edge-1:2*edge)
+       IF (split(edge)) THEN
+          CALL subdivide_edge(gm,tag,line,ends,donor,lo(1),hi(1),SIZE(endpoints,2)==0,next_node)
+       ELSE
+          CALL gm%model%mesh%addElementsByType(tag,line,[INTEGER(c_size_t)::],ends)
+       ENDIF
+    ENDDO
+  END SUBROUTINE subdivide_curve
+
+  SUBROUTINE subdivide_edge(gm,tag,line,ends,donor,lo,hi,closed,next_node)
+    TYPE(gmsh_t), INTENT(IN) :: gm
+    INTEGER, INTENT(IN) :: tag,line
+    INTEGER(c_size_t), INTENT(IN) :: ends(2)
+    TYPE(curve_spacing), INTENT(IN) :: donor
+    REAL*8, INTENT(IN) :: lo,hi
+    LOGICAL, INTENT(IN) :: closed
+    INTEGER(c_size_t), INTENT(INOUT) :: next_node
+    INTEGER, PARAMETER :: max_segments = 4
+    INTEGER(c_size_t) :: chain(max_segments+1),segments(2*max_segments)
+    REAL*8, ALLOCATABLE :: point(:),u(:)
+    REAL*8 :: corners(3,2),mid,position,distance(SIZE(donor%u))
+    INTEGER :: i,dim,entity,count,nearest
+
+    DO i=1,2
+       CALL gm%model%mesh%getNode(INT(ends(i)),point,u,dim,entity)
+       corners(:,i) = point
+    ENDDO
+    CALL gm%model%getParametrization(1,tag,RESHAPE(corners,[6]),u)
+    ! Unwrap the interval across the seam of a closed curve.
+    IF (closed .AND. ABS(u(2)-u(1))>(hi-lo)/2) THEN
+       i = MINLOC(u,DIM=1)
+       u(i) = u(i)+hi-lo
+    ENDIF
+    count = 2
+    IF (SIZE(donor%u)>0) THEN
+       mid = SUM(u)/2
+       IF (closed) mid = lo+MODULO(mid-lo,hi-lo)
+       distance = ABS(donor%u-mid)
+       IF (closed) distance = MIN(distance,hi-lo-distance)
+       nearest = MINLOC(distance,DIM=1)
+       count = MAX(2,CEILING(MIN(DBLE(max_segments),NORM2(corners(:,1)-corners(:,2))/donor%length(nearest))))
     ENDIF
 
-    CALL gm%model%mesh%clear()
-    DO curve=1,SIZE(new_segments)
-       ! Gmsh prescribes the number of points, including both endpoints.
-       IF (new_segments(curve)>0) CALL gm%model%mesh%setTransfiniteCurve(boundary(2,curve),new_segments(curve)+1)
-    END DO
-  END SUBROUTINE split_folded_boundary_curves
+    chain(1) = ends(1)
+    chain(count+1) = ends(2)
+    DO i=1,count-1
+       position = u(1)+(u(2)-u(1))*i/count
+       IF (closed) position = lo+MODULO(position-lo,hi-lo)
+       CALL gm%model%getValue(1,tag,[position],point)
+       next_node = next_node+1
+       chain(i+1) = next_node
+       CALL gm%model%mesh%addNodes(1,tag,[next_node],point,[position])
+    ENDDO
+    segments(1:2*count:2) = chain(1:count)
+    segments(2:2*count:2) = chain(2:count+1)
+    CALL gm%model%mesh%addElementsByType(tag,line,[INTEGER(c_size_t)::],segments(:2*count))
+  END SUBROUTINE subdivide_edge
 
   PURE LOGICAL FUNCTION edge_on_folded_triangle(edge,folded)
     INTEGER(c_size_t), INTENT(IN) :: edge(2),folded(:,:)

@@ -41,9 +41,11 @@ finite and positive, it accepts the curved mesh directly. For a flagged
 triangle, the solver translates the nodes to a local origin and rechecks the
 curved map. It accepts the triangle if the Bernstein derivative
 controls establish a positive Jacobian throughout its interior and edges.
-For each CAD boundary curve sharing an edge with a triangle that still fails,
-the solver doubles the segment count in memory.
-It then regenerates the candidate and repeats the check.
+The solver splits each boundary edge shared with a triangle that still fails.
+It divides the edge chord length by the nearest donor edge length on the same
+CAD curve, rounds up, and inserts two to four segments. Other wall edges keep
+their spacing while the surface is regenerated. Each new remesh starts from
+the current size field.
 Set `max_boundary_repairs` in `ADAPT_LST` to choose the number of retries
 after the initial candidate (default 3). With zero retries the solver still
 checks the candidate and rejects it if folded. Each attempt checks `max_elements`.

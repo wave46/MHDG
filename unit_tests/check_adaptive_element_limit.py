@@ -38,6 +38,22 @@ Transfinite Curve{{1}} = 2;
 """
 
 
+def check_local_wall_spacing(mesh):
+    # For this Bezier wall, x is linear in the curve parameter. Local bisection
+    # retains a coarse wall segment while resolving the folded part more finely.
+    text = mesh.read_text()
+    nodes = text.split("$Nodes\n")[1].split("$EndNodes")[0].splitlines()[1:]
+    x = {int(tag): float(value) for tag, value, *_ in map(str.split, nodes)}
+    elements = text.split("$Elements\n")[1].split("$EndElements")[0].splitlines()[1:]
+    widths = []
+    for row in elements:
+        _, kind, ntags, *data = map(int, row.split())
+        if kind == 64 and data[1] == 1:  # P8 line on the Bezier wall
+            a, b = data[ntags:ntags+2]
+            widths.append(abs(x[a] - x[b]))
+    assert max(widths) > 1.5 * min(widths), "expected different local split depths on the curved wall"
+
+
 def check_directional_edges(mesh, triangle_type=44, tangent=(1, 1)):
     """Check corner-edge elongation along the tangent and return the triangle count."""
     lines = mesh.read_text().splitlines()
@@ -96,7 +112,7 @@ def main():
     for mode in ("cap1", "off"):
         mesh_options[f"gradient_{mode}"] = mesh_options[mode] + gradient_sizing
     mesh_options["off"] += "\n    gradient_spacing_ratio = 0.10"  # Inactive in indicator mode.
-    curve_limits = {"curve_repair": None, "curve_cap": None, "curve_exhausted": None,
+    curve_limits = {"curve_repair": None, "curve_cap": None, "curve_exhausted": 1,
                     "curve_disabled": 0, "curve_limited": 2, "curve_extended": 4}
     for mode, limit in curve_limits.items():
         mesh_options[mode] = "align_mesh = .true."
@@ -141,6 +157,8 @@ def main():
                     assert (scratch / "square.geo").read_text() == geometry
                 if mode in ("curve_repair", "curve_extended", "curve_iso"):
                     assert (scratch / "res/temp.msh").read_bytes() == (scratch / "res/cap_mesh_n1.msh").read_bytes()
+                    if mode == "curve_extended":
+                        check_local_wall_spacing(scratch / "res/temp.msh")
                 elif mode == "aligned":
                     candidate = scratch / "res/temp.msh"
                     assert candidate.read_bytes() == (scratch / "res/cap_mesh_n1.msh").read_bytes()

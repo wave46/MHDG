@@ -562,10 +562,10 @@ CONTAINS
   ENDSUBROUTINE unique_stable
 
 
-  SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates,connectivity,p_order,status,shape,gradient_width)
+  SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates,connectivity,boundary_faces,p_order,status,shape,gradient_width)
       REAL*8, INTENT(IN) :: h_target_on_elements(:)
       REAL*8, INTENT(IN) :: vertices_coordinates(:,:)
-      INTEGER, INTENT(IN) :: connectivity(:,:),p_order
+      INTEGER, INTENT(IN) :: connectivity(:,:),boundary_faces(:,:),p_order
       REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:), gradient_width(:)
       TYPE(solver_status_t), INTENT(OUT) :: status
       TYPE(gmsh_t) :: gm
@@ -578,7 +578,7 @@ CONTAINS
       CALL gm%merge(adapt%geometry_path)
       CALL set_meshing_options(gm,PRESENT(shape))
       CALL set_background_view(gm,vertices_coordinates,connectivity,width,shape)
-      CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status)
+      CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status,vertices_coordinates,boundary_faces)
       IF (status%outcome==solve_success) THEN
          CALL gm%option%setNumber('Mesh.MshFileVersion',2.2d0)
          CALL gm%write('./res/temp.msh')

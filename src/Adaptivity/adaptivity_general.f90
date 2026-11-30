@@ -27,7 +27,7 @@ CONTAINS
         REAL*8, ALLOCATABLE :: shape(:,:), gradient_width(:)
         REAL*8 :: h_target_elements(SIZE(Mesh%T, 1))
 #ifdef PARALL
-        INTEGER, POINTER :: T_global(:, :)
+        INTEGER, POINTER :: T_global(:, :), Tb_global(:,:)
         REAL*8, POINTER :: X_global(:,:)
         REAL*8, POINTER :: h_target_elements_global(:)
         NULLIFY(T_global, h_target_elements_global, X_global)
@@ -41,12 +41,14 @@ CONTAINS
         CALL calculate_mesh_targets(order,h_target_elements,shape,gradient_width)
 
 #ifdef PARALL
-        CALL gather_mesh(Mesh,T_global,X_global)
+        CALL gather_mesh(Mesh,T_global,X_global,Tb_global)
         CALL gather_elemental_values(Mesh, h_target_elements, h_target_elements_global,allgather=.false.)
         IF (MPIvar%glob_id .EQ. 0) THEN
-            CALL gmsh_create_from_h_target(h_target_elements_global,X_global, T_global(:,:3), order, status, shape, gradient_width)
+            CALL gmsh_create_from_h_target(h_target_elements_global,X_global, T_global(:,:3), Tb_global, &
+                 order, status, shape, gradient_width)
 #else
-            CALL gmsh_create_from_h_target(h_target_elements,Mesh%X, Mesh%T(:,:3), order, status, shape, gradient_width)
+            CALL gmsh_create_from_h_target(h_target_elements,Mesh%X, Mesh%T(:,:3), Mesh%Tb, &
+                 order, status, shape, gradient_width)
 #endif
             IF (status%outcome == solve_success) CALL save_copy_new_mesh(mesh_name, count_adapt)
 #ifdef PARALL
@@ -55,6 +57,7 @@ CONTAINS
 #endif
 
 #ifdef PARALL
+        DEALLOCATE(Tb_global)
         IF (ASSOCIATED(T_global)) THEN
             DEALLOCATE(T_global)
             NULLIFY(T_global)
