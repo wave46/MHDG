@@ -40,14 +40,14 @@ PROGRAM test_divergence_refinement
     WRITE(*,'(A,1X,I0)') 'DIV_REFINEMENT_LIMIT',adapt%max_divergence_refinements
     WRITE(*,'(A,1X,I0)') 'OSC_REFINEMENT_LIMIT',adapt%max_oscillation_refinements
     WRITE(*,'(A,1X,I0)') 'ADAPTIVE_ELEMENT_LIMIT',adapt%max_elements
-    WRITE(*,'(A,1X,L1)') 'CHECK_NEUTRAL_POSITIVITY',adapt%check_neutral_positivity
+    WRITE(*,'(A,1X,L1)') 'CHECK_NEUTRAL_POSITIVITY',numer%check_neutral_positivity
     CALL MPI_FINALIZE(ierr_test)
     STOP
   ENDIF
   IF (adapt%max_divergence_refinements /= 4) ERROR STOP 'default divergence refinement limit'
   IF (adapt%max_oscillation_refinements /= 10) ERROR STOP 'default oscillation refinement limit'
   IF (adapt%max_elements /= 0) ERROR STOP 'adaptive element limit must default to unlimited'
-  IF (.NOT. adapt%check_neutral_positivity) ERROR STOP 'default neutral positivity policy'
+  IF (.NOT. numer%check_neutral_positivity) ERROR STOP 'default neutral positivity policy'
   utils%printint = 0
   phys%neq = 2
   phys%idx_rhon_eq = -1
@@ -649,14 +649,14 @@ CONTAINS
     ! The relaxed policy must also allow a smooth iterate with negative raw
     ! neutrals to refresh the oscillation checkpoint, without changing its u.
     IF (MPIvar%glob_id == MPIvar%glob_size-1) sol%u(5) = -1.d-8
-    adapt%check_neutral_positivity = .FALSE.
+    numer%check_neutral_positivity = .FALSE.
     allowed = physical_solution_is_admissible(sol%u)
     IF (.NOT. allowed) ERROR STOP 'relaxed neutral policy rejected smooth checkpoint'
     CALL compute_error_oscillations(oscillations,minimum,maximum,n_osc,10,checkpoint_iteration, &
          checkpoint_mesh,checkpoint_allowed=allowed)
     IF (checkpoint_iteration /= 10 .OR. ANY(sol%u_conv /= sol%u)) &
          ERROR STOP 'relaxed oscillation checkpoint lost raw neutral values'
-    adapt%check_neutral_positivity = .TRUE.
+    numer%check_neutral_positivity = .TRUE.
     CALL free_mesh_loc(checkpoint_mesh)
     CALL free_reference_element_pol(refElPol)
     DEALLOCATE(oscillations,adapt%n_quant_ind,sol%u,sol%q,sol%u_conv,sol%q_conv)
@@ -810,14 +810,14 @@ CONTAINS
     IF (MPIvar%glob_id == bad_rank) accepted(5) = -1.d-8
     sol%u = accepted
     sol%q = 0.1d0
-    adapt%check_neutral_positivity = .TRUE.
+    numer%check_neutral_positivity = .TRUE.
     CALL reset_newton_refinements()
     IF (divergence_checkpoint_available) ERROR STOP 'strict policy seeded negative-neutral checkpoint'
     valid = physical_solution_is_admissible(sol%u)
     IF (.NOT. newton_refinement_required(0.5d0*numer%tNR,valid,1)) &
          ERROR STOP 'strict neutral convergence policy changed'
 
-    adapt%check_neutral_positivity = .FALSE.
+    numer%check_neutral_positivity = .FALSE.
     ! This is also the post-projection reseeding path that formerly lost the
     ! fallback solely because neutrals were negative on one rank.
     CALL seed_divergence_checkpoint()
@@ -857,7 +857,7 @@ CONTAINS
          ERROR STOP 'relaxed next-timestep checkpoint unavailable'
     IF (.NOT. prepare_divergence_refinement()) ERROR STOP 'relaxed next-timestep recovery unavailable'
     IF (ANY(sol%u /= accepted)) ERROR STOP 'next-timestep recovery changed raw neutrals'
-    adapt%check_neutral_positivity = .TRUE.
+    numer%check_neutral_positivity = .TRUE.
     DEALLOCATE(sol%u,sol%q,sol%u_conv,sol%q_conv,uiter_best,qiter_best,refElPol%N2D)
     NULLIFY(uiter_best,qiter_best)
 #ifdef PARALL

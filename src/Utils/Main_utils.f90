@@ -591,9 +591,21 @@ CONTAINS
 
   LOGICAL FUNCTION newton_candidate_is_acceptable(admissible) RESULT(acceptable)
     LOGICAL, INTENT(IN) :: admissible
+#ifdef PARALL
+    INTEGER :: ierr_valid
+#endif
 
-    ! Source evaluability is checked separately, before either stopping test.
-    acceptable = admissible .OR. bootstrap_output_allowed()
+    IF (admissible) THEN
+       acceptable = .TRUE.
+       RETURN
+    ENDIF
+    ! Legacy runs may retain capped output, but a converged checkpoint must pass the neutral check.
+    acceptable = bootstrap_output_allowed()
+    IF (.NOT.acceptable .OR. checked_neutral_component()==0) RETURN
+    acceptable = local_neutrals_are_admissible(sol%u)
+#ifdef PARALL
+    CALL MPI_ALLREDUCE(MPI_IN_PLACE,acceptable,1,MPI_LOGICAL,MPI_LAND,MPI_COMM_WORLD,ierr_valid)
+#endif
   END FUNCTION newton_candidate_is_acceptable
 
   SUBROUTINE warn_inadmissible_bootstrap_output()
@@ -805,17 +817,18 @@ CONTAINS
     TYPE(solver_status_t), INTENT(OUT) :: status
     REAL*8 :: nodal(Mesh%Nnodesperelem,phys%neq), gauss(refElPol%Ngauss2d,phys%neq)
     REAL*8 :: scheduled, floor
-    INTEGER :: elem, g, offset, block
+    INTEGER :: elem, g, offset, element_dofs, neutral
 
     scheduled=alpha
     floor=MIN(scheduled,numer%newton_backtrack_min)
-    block=SIZE(nodal)
+    element_dofs=SIZE(nodal)
+    neutral=checked_neutral_component()
     DO
        status=solver_status_t()
        DO elem=1,Mesh%Nelems
-          offset=(elem-1)*block
-          nodal=TRANSPOSE(RESHAPE((1.d0-alpha)*previous(offset+1:offset+block)+ &
-               alpha*full(offset+1:offset+block),[phys%neq,Mesh%Nnodesperelem]))
+          offset=(elem-1)*element_dofs
+          nodal=TRANSPOSE(RESHAPE((1.d0-alpha)*previous(offset+1:offset+element_dofs)+ &
+               alpha*full(offset+1:offset+element_dofs),[phys%neq,Mesh%Nnodesperelem]))
           gauss=MATMUL(refElPol%N2D,nodal)
           DO g=1,SIZE(gauss,1)
              IF (.NOT.finite_solver_values(gauss(g,1:4)) .OR. gauss(g,1)<=0.d0 .OR. gauss(g,4)<=0.d0 .OR. &
@@ -825,6 +838,13 @@ CONTAINS
              ENDIF
           ENDDO
           IF (status%outcome/=solve_success) EXIT
+#ifdef PARALL
+          IF (Mesh%ghostElems(elem)/=0) CYCLE
+#endif
+          IF (neutral==0) CYCLE
+          IF (nonnegative_neutral_samples(nodal(:,neutral),gauss(:,neutral))) CYCLE
+          status=solver_status_t(solve_retry,0,'Neutral density failed positivity at solution nodes or volume quadrature')
+          EXIT
        ENDDO
        CALL agree_solver_status(status)
        IF (status%outcome==solve_success) THEN
@@ -1818,8 +1838,46 @@ CONTAINS
     qiter_best = q
   ENDSUBROUTINE update_uiter_qiter_best
 
+  INTEGER FUNCTION checked_neutral_component() RESULT(component)
+    component = 0
+    IF (numer%check_neutral_positivity .AND. phys%idx_rhon_eq>0 .AND. phys%idx_rhon_eq<=phys%neq) &
+         component = phys%idx_rhon_eq
+  END FUNCTION checked_neutral_component
+
+  LOGICAL FUNCTION nonnegative_neutral_samples(nodal,volume) RESULT(valid)
+    REAL*8, INTENT(IN) :: nodal(:),volume(:)
+    valid = finite_solver_values(nodal) .AND. finite_solver_values(volume)
+    IF (valid) valid = ALL(nodal>=0.d0) .AND. ALL(volume>=0.d0)
+  END FUNCTION nonnegative_neutral_samples
+
+  LOGICAL FUNCTION local_neutrals_are_admissible(u) RESULT(valid)
+    REAL*8, CONTIGUOUS, TARGET, INTENT(IN) :: u(:)
+    REAL*8, POINTER :: volume_shape(:,:), state(:,:,:), nodal(:)
+    INTEGER :: neutral, nodes, cells, cell
+
+    valid = .TRUE.
+    neutral = checked_neutral_component()
+    IF (neutral==0) RETURN
+#ifdef TOR3D
+    volume_shape => refElTor%N3D
+#else
+    volume_shape => refElPol%N2D
+#endif
+    nodes = SIZE(volume_shape,2)
+    cells = SIZE(u)/(phys%neq*nodes)
+    state(1:phys%neq,1:nodes,1:cells) => u
+    DO cell=1,cells
+#ifdef PARALL
+       IF (Mesh%ghostElems(MOD(cell-1,Mesh%Nelems)+1)/=0) CYCLE
+#endif
+       nodal => state(neutral,:,cell)
+       valid = nonnegative_neutral_samples(nodal,MATMUL(volume_shape,nodal))
+       IF (.NOT.valid) RETURN
+    ENDDO
+  END FUNCTION local_neutrals_are_admissible
+
   LOGICAL FUNCTION physical_solution_is_admissible(u) RESULT(valid)
-    REAL*8, INTENT(IN) :: u(:)
+    REAL*8, CONTIGUOUS, INTENT(IN) :: u(:)
     INTEGER :: point, offset, nodes_per_element
 #ifdef PARALL
     INTEGER :: element, ierr_valid
@@ -1863,15 +1921,8 @@ CONTAINS
           ENDIF
        ENDIF
 #endif
-#ifdef NEUTRAL
-       IF (adapt%check_neutral_positivity .AND. phys%idx_rhon_eq .GT. 0 .AND. phys%idx_rhon_eq .LE. phys%neq) THEN
-          IF (.NOT. (u(offset+phys%idx_rhon_eq) .GE. 0.d0)) THEN
-             valid = .FALSE.
-             EXIT
-          ENDIF
-       ENDIF
-#endif
     ENDDO
+    IF (valid) valid = local_neutrals_are_admissible(u)
 #ifdef PARALL
     ! Physical admissibility is local, unlike the already global NR error.
     CALL MPI_ALLREDUCE(MPI_IN_PLACE,valid,1,MPI_LOGICAL,MPI_LAND,MPI_COMM_WORLD,ierr_valid)

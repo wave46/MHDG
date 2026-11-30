@@ -27,7 +27,7 @@ PROGRAM test_adaptive_transfer_limiter
   phys%neq=5
   phys%idx_rhon_eq=5
   switch%axisym=.TRUE.
-  adapt%check_neutral_positivity=.FALSE.
+  numer%check_neutral_positivity=.FALSE.
   ALLOCATE(Mesh%X(n,2),Mesh%T(1,n),u(5*n),q(10*n),basis(n,1,3))
   Mesh%X(:,1)=2.d0+0.2d0*refElPol%coord2d(:,1)
   Mesh%X(:,2)=0.2d0*refElPol%coord2d(:,2)
@@ -55,7 +55,7 @@ PROGRAM test_adaptive_transfer_limiter
   IF (MPIvar%glob_id==MPIvar%glob_size-1) u(5::5)=-1.d0
   saved_u=u
   saved_q=q
-  adapt%check_neutral_positivity=.TRUE.
+  numer%check_neutral_positivity=.TRUE.
   CALL limit_transferred_state(u,q,status)
   IF (status%outcome/=solve_retry) ERROR STOP 'negative neutral mean accepted'
   IF (ANY(u/=saved_u) .OR. ANY(q/=saved_q)) ERROR STOP 'partial correction after rejected transfer'
@@ -75,6 +75,13 @@ PROGRAM test_adaptive_transfer_limiter
   saved_q=q
   CALL limit_transferred_state(u,q,status)
   IF (status%outcome/=solve_success .OR. ANY(u/=saved_u) .OR. ANY(q/=saved_q)) ERROR STOP 'admissible state changed'
+  ! Both scalar fields have a positive mean and vanish at the first vertex.
+  u(4::5) = 2.d0 + refElPol%coord2D(:,1) + refElPol%coord2D(:,2)
+  u(5::5) = u(4::5)
+  saved_u = u
+  CALL limit_transferred_state(u,q,status)
+  IF (status%outcome/=solve_success .OR. ANY(u/=saved_u) .OR. ANY(q/=saved_q)) ERROR STOP 'zero scalar bound was damped'
+  CALL check_neutral_interior_minimum()
   CALL check_neutral_face_minimum()
   CALL check_interior_ion_temperature()
   CALL check_coupled_ion_state()
@@ -82,6 +89,36 @@ PROGRAM test_adaptive_transfer_limiter
   CALL MPI_FINALIZE(ierr)
   PRINT *, 'Adaptive transfer limiter: P8 interior pocket, coupled ion energy, gradients and weighted means PASS'
 CONTAINS
+  SUBROUTINE check_neutral_interior_minimum()
+    INTEGER :: face
+    REAL*8 :: pocket(n)
+
+    ! The same polynomial in electron energy and neutral density.
+    pocket = (refElPol%coord2D(:,1)-point(1,1))**2 + (refElPol%coord2D(:,2)-point(1,2))**2 - 1.d-5
+    IF (MINVAL(pocket)<=0.d0 .OR. MINVAL(MATMUL(refElPol%N2D,pocket))<=0.d0) ERROR STOP 'sampled interior pocket'
+    DO face=1,3
+       IF (MINVAL(MATMUL(refElPol%N1D,pocket(refElPol%face_nodes(face,:))))<=0.d0) ERROR STOP 'sampled face pocket'
+    ENDDO
+    IF (DOT_PRODUCT(basis(:,1,1),pocket)>=0.d0) ERROR STOP 'missing interior undershoot'
+    u(4::5) = pocket
+    u(5::5) = pocket
+    q = 1.d0
+    before = means()
+    numer%check_neutral_positivity = .FALSE.
+    CALL limit_transferred_state(u,q,status)
+    IF (status%outcome/=solve_success .OR. ANY(u(5::5)/=pocket)) ERROR STOP 'neutral opt-out changed the pocket'
+    numer%check_neutral_positivity = .TRUE.
+    u(4::5) = pocket
+    q = 1.d0
+    CALL limit_transferred_state(u,q,status)
+    IF (status%outcome/=solve_success .OR. DOT_PRODUCT(basis(:,1,1),u(5::5))<0.d0) &
+         ERROR STOP 'negative neutral density survived between samples'
+    IF (ANY(u(5::5)/=u(4::5)) .OR. ANY(q(9::10)/=q(7::10)) .OR. ANY(q(10::10)/=q(8::10))) &
+         ERROR STOP 'electron and neutral pocket corrections differ'
+    IF (ANY(q(9::10)>=1.d0) .OR. MAXVAL(ABS(means()-before))>2.d-12) &
+         ERROR STOP 'neutral gradient or conserved mean incorrect'
+  END SUBROUTINE check_neutral_interior_minimum
+
   SUBROUTINE check_neutral_face_minimum()
     INTEGER :: side_nodes(refElPol%Nnodes1D)
     REAL*8 :: center(2),distance_sq(n),depth

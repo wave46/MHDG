@@ -60,7 +60,7 @@ def data(tmp_path):
         '&SWITCH_LST\n', '&SWITCH_LST\n target_variable = 1\n').replace(
         '&PHYS_LST\n', '&PHYS_LST\n puff = 5e20\n feedback_propotional_gain = 1\n'
         ' feedback_integral_gain = 0\n feedback_derivative_gain = 0\n').replace(
-        '&ADAPT_LST\n', '&ADAPT_LST\n check_neutral_positivity = .true.\n')
+        '&NUMER_LST\n', '&NUMER_LST\n check_neutral_positivity = .true.\n')
     (source / 'param.txt').write_text(parameters)
     (source / 'impurity_model.nml').write_text('&IMPURITY_RADIATION_LST\n/\n')
     (source / 'bootstrap.json').write_text(json.dumps(bootstrap_pin(limited_bundle, ROOT / 'cases')))

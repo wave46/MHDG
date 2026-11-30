@@ -86,6 +86,7 @@
 &NUMER_LST
   newton_formulation = 'absolute' ! absolute or incremental (2D temperature MHDG)
   newton_convergence = 'update' ! update, residual or both; admissibility is separate
+  check_neutral_positivity = .true.     ! Require nonnegative raw neutral density at nodes and volume quadrature
   residual_atol = 1.d-6, residual_rtol = 1.d-4
   residual_scales = 1,1,1,1,1,1,1 ! Fixed references in solver units
     tau(1)              = 1.E+0         ! Stabilization parameter 1st equation
@@ -146,7 +147,6 @@
     freq_t_adapt	= 1		! Frequency of time refinement, only if time_adapt = .true.
     freq_NR_adapt	= 5		! Frequency of NR refinement, only if NR_adapt = .true.
     div_adapt		= .false.	! Refine if NR diverges
-    check_neutral_positivity = .true.   ! .false. allows negative raw neutrals in convergence/recovery checkpoints
     max_divergence_refinements = 4       ! Maximum divergence refinements per timestep; 0 disables retries
     rest_adapt		= .true.	! Call adaptivity at the very beginning, only for restart simulations
     osc_adapt		= .true.	! Refine if oscillations are higher than threshold

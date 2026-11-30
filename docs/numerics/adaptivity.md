@@ -93,13 +93,16 @@ $$
 n_e>0, \qquad n_e E_i-\frac{\Gamma_\parallel^2}{2n_e}>0.
 $$
 
-Electron energy density has its own factor to keep $n_e E_e>0$ throughout
-the triangle. Both checks use Bernstein coefficients. The plasma state at every point
-is a weighted average of the control states with nonnegative weights summing
-to one. If a triangle's coefficients cannot certify positivity, the check
-subdivides it up to four times before reducing the corresponding factor.
-With `check_neutral_positivity`, neutral density is checked at solution nodes
-and volume and face quadrature points. An inadmissible cell mean rejects the transfer.
+The scalar transfer check requires $n_e E_e\geq 0$ and, with
+`check_neutral_positivity = .true.` in `NUMER_LST`, $n_n\geq 0$.
+Each field has its own factor. A zero lower bound passes without damping.
+The electron energy cell mean must be positive. Neutral density may be zero
+throughout a cell. Bernstein coefficients bound each field because the
+polynomial is a weighted average of them with nonnegative weights summing
+to one. When the bound is inconclusive, the
+limiter subdivides the triangle up to four times before
+reducing the variation about the cell mean. A negative neutral
+mean cannot be repaired by a mean-preserving correction.
 
 ## Velocity estimator normalization
 

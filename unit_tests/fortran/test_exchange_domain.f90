@@ -2,7 +2,7 @@ PROGRAM test_exchange_domain
   USE globals
   USE Main_utils, ONLY: limit_species_trial, update_dumpnr, ir, check_temperature_exchange_domain, check_newton_convergence, &
        newton_candidate_is_acceptable, handle_newton_result, newton_result_t, solve_nonlinear_system, &
-       physical_iterate_valid, seed_divergence_checkpoint, divergence_checkpoint_available, &
+       physical_iterate_valid, physical_solution_is_admissible, seed_divergence_checkpoint, divergence_checkpoint_available, &
        divergence_refinements, uiter, uiter_best, qiter_best, errNR, nb_args
   USE solver_status, ONLY: solver_status_t, solve_success, solve_retry
   USE MPI_OMP, ONLY: init_MPI_OMP, MPIvar
@@ -23,7 +23,7 @@ PROGRAM test_exchange_domain
   Mesh%ghostElems=0
 #endif
   sol%q=0.d0;sol%u_tilde=1.d0
-  adapt%check_neutral_positivity=.TRUE.
+  numer%check_neutral_positivity=.TRUE.
   numer%dumpnr=1.d0;numer%dumpnr_min=1.d0;numer%dumpnr_max=1.d0
   numer%dumpnr_n0=0.d0;numer%dumpnr_width=1.d0
   numer%nrp=2;numer%tNR=1.d-4;numer%div=1.d3
@@ -31,6 +31,7 @@ PROGRAM test_exchange_domain
   refElPol%N2D(1,:)=[.5d0,.5d0]
 
   CALL check_backtrack_floor()
+  CALL check_neutral_trials()
   CALL check_consecutive_backtracks()
   CALL check_single_species_undershoots()
   CALL check_invalid_states()
@@ -67,6 +68,49 @@ CONTAINS
     refElPol%N2D(1,:)=[.5d0,.5d0]
   END SUBROUTINE check_backtrack_floor
 
+  SUBROUTINE check_neutral_trials()
+    TYPE(solver_status_t) :: status
+    REAL*8 :: previous(10),trial(10),alpha
+    INTEGER :: sample
+    CALL set_uniform_state(state(1.d0,0.d0,1.d0,1.d0))
+    previous=sol%u
+    DO sample=1,2
+       trial=previous
+       IF (sample==1) THEN
+          ! Negative node with a positive volume value.
+          refElPol%N2D(1,:)=[.5d0,.5d0]
+          IF (MPIvar%glob_id==MPIvar%glob_size-1) trial(5)=-.05d0
+       ELSE
+          ! Positive nodes with a negative volume value.
+          refElPol%N2D(1,:)=[2.d0,-1.d0]
+          IF (MPIvar%glob_id==MPIvar%glob_size-1) trial(10)=.25d0
+       ENDIF
+       sol%u=trial
+       numer%check_neutral_positivity=.TRUE.
+       IF (physical_solution_is_admissible(trial)) ERROR STOP 'invalid neutral checkpoint accepted'
+       time%legacy_input=.TRUE.; switch%steady=.TRUE.
+       IF (newton_candidate_is_acceptable(.FALSE.)) ERROR STOP 'bootstrap bypassed strict neutrals'
+       alpha=1.d0
+       CALL limit_species_trial(previous,trial,alpha,status)
+       IF (status%outcome/=solve_success.OR.alpha/=.5d0) ERROR STOP 'invalid neutral trial accepted'
+       IF (.NOT.physical_solution_is_admissible(.5d0*(previous+trial))) ERROR STOP 'damped neutral checkpoint rejected'
+       numer%check_neutral_positivity=.FALSE.
+       IF (.NOT.physical_solution_is_admissible(trial)) ERROR STOP 'relaxed neutral checkpoint rejected'
+       alpha=1.d0
+       CALL limit_species_trial(previous,trial,alpha,status)
+       IF (status%outcome/=solve_success.OR.alpha/=1.d0) ERROR STOP 'relaxed neutral trial damped'
+    ENDDO
+    numer%check_neutral_positivity=.TRUE.
+    refElPol%N2D(1,:)=[.5d0,.5d0]
+    ! A neutral-only undershoot that needs less than the damping floor requests recovery.
+    trial=previous
+    IF (MPIvar%glob_id==MPIvar%glob_size-1) trial(5)=-2.d0
+    alpha=1.d0
+    CALL limit_species_trial(previous,trial,alpha,status)
+    IF (status%outcome/=solve_retry.OR.alpha/=numer%newton_backtrack_min) ERROR STOP 'neutral trial bypassed damping floor'
+    sol%u=previous
+  END SUBROUTINE check_neutral_trials
+
   SUBROUTINE check_consecutive_backtracks()
     TYPE(solver_status_t) :: status
     REAL*8 :: previous(10), trial(10), scheduled, expected
@@ -90,9 +134,6 @@ CONTAINS
           IF (MPIvar%glob_id==MPIvar%glob_size-1) &
                trial(2::5)=previous(2::5)+(1.6d0-previous(2::5))/scheduled
           expected=.5d0*scheduled
-       ELSE
-          ! Negative neutral density alone must allow the scheduled plasma trial.
-          trial(5::5)=-1.d0
        ENDIF
        CALL limit_species_trial(previous,trial,numer%dumpnr,status)
        IF (status%outcome/=solve_success .OR. ABS(numer%dumpnr-expected)>1.d-14) &
@@ -186,7 +227,21 @@ CONTAINS
     CALL handle_newton_result(result)
     IF(ANY(sol%u/=retained))ERROR STOP 'budget output changed raw state'
     IF(result%status%outcome/=solve_retry)ERROR STOP 'budget output relabelled as converged'
-    switch%psdtime=.FALSE.;switch%ME=.TRUE.;nb_args=1
+
+    ! A negative neutral on one rank blocks checkpoint acceptance but permits capped output.
+    CALL set_uniform_state(state(1.d0,0.d0,2.d0,1.d0))
+    IF (MPIvar%glob_id==MPIvar%glob_size-1) sol%u(5)=-.1d0
+    retained=sol%u
+    physical_iterate_valid=physical_solution_is_admissible(sol%u)
+    IF (physical_iterate_valid) ERROR STOP 'negative neutral accepted as a recovery checkpoint'
+    switch%psdtime=.FALSE.; nb_args=1
+    IF (newton_candidate_is_acceptable(physical_iterate_valid)) ERROR STOP 'time_init accepted neutral undershoot as converged'
+    CALL handle_newton_result(result)
+    nb_args=2; switch%steady=.TRUE.
+    IF (newton_candidate_is_acceptable(physical_iterate_valid)) ERROR STOP 'diffred accepted neutral undershoot as converged'
+    CALL handle_newton_result(result)
+    IF (ANY(sol%u/=retained) .OR. result%status%outcome/=solve_retry) ERROR STOP 'capped neutral state or outcome changed'
+    switch%steady=.FALSE.;switch%ME=.TRUE.;nb_args=1
     IF(newton_candidate_is_acceptable(.FALSE.))ERROR STOP 'moving equilibrium allowed bootstrap exception'
     time%legacy_input=.FALSE.;switch%steady=.TRUE.
     IF(newton_candidate_is_acceptable(.FALSE.))ERROR STOP 'physical timestep allowed bootstrap exception'

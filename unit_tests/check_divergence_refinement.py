@@ -49,8 +49,9 @@ def main():
             parameters = template
             if overrides:
                 assignments = "\n".join(f"    {key} = {value}" for key, value in overrides.items())
+                group = "NUMER_LST" if "check_neutral_positivity" in overrides else "ADAPT_LST"
                 parameters, count = re.subn(
-                    r"(?im)^(\s*div_adapt\s*=.*)$",
+                    rf"(?im)^(\s*&{group}\s*)$",
                     lambda match: f"{match[1]}\n{assignments}",
                     parameters,
                 )

@@ -148,8 +148,8 @@ SUBROUTINE READ_input()
        & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d
   NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
-       newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min
-  NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, check_neutral_positivity, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
+       newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
+  NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
        projection_recovery_distance_ratio, align_mesh, alignment_max_stretch, velocity_local_sound, limit_transfer, &
        gradient_spacing_ratio, gradient_fields, mesh_size_min, mesh_size_max, max_boundary_repairs
   NAMELIST /GEOM_LST/ R0, q
@@ -678,6 +678,7 @@ SUBROUTINE READ_input()
   IF (newton_positivity_backtracking) ERROR STOP 'Newton positivity backtracking requires 2D temperature equations'
 #endif
   numer%newton_positivity_backtracking = newton_positivity_backtracking
+  numer%check_neutral_positivity = check_neutral_positivity
   numer%newton_backtrack_min = newton_backtrack_min
   numer%dumpnr            = dumpnr_min
   numer%dumpnr_min        = dumpnr_min
@@ -748,7 +749,6 @@ SUBROUTINE READ_input()
   adapt%freq_t_adapt      = freq_t_adapt
   adapt%freq_NR_adapt     = freq_NR_adapt
   adapt%div_adapt         = div_adapt
-  adapt%check_neutral_positivity = check_neutral_positivity
   IF (max_divergence_refinements .LT. 0) THEN
      ERROR STOP 'max_divergence_refinements must be nonnegative (0 disables divergence retries)'
   ENDIF
@@ -1182,6 +1182,7 @@ SUBROUTINE READ_input()
      PRINT *, '                - tau(7):                                             ', numer%tau(7)
      PRINT *, '                - max number of N-R iterations:                       ', numer%nrp
      PRINT *, '                - tolerance for the N-R scheme:                       ', numer%tNR
+     PRINT *, '                - require nonnegative raw neutral density:           ', numer%check_neutral_positivity
      PRINT *, '                - Newton formulation:                                ', TRIM(numer%newton_formulation)
      PRINT *, '                - tolerance for the steady state achievement:         ', numer%tTM
      IF (switch%shockcp .GT. 0) THEN
@@ -1222,7 +1223,6 @@ SUBROUTINE READ_input()
         PRINT *, '                - frequence of time adaptivity:                        ', adapt%freq_t_adapt
         PRINT *, '                - frequence of NR adaptivity:                          ', adapt%freq_NR_adapt
         PRINT *, '                - NR divergence adaptivity:                            ', adapt%div_adapt
-        PRINT *, '                - require nonnegative raw neutrals for convergence/checkpoints: ', adapt%check_neutral_positivity
         PRINT *, '                - maximum divergence refinements per timestep:         ', adapt%max_divergence_refinements
         PRINT *, '                - restart adaptivity:                                  ', adapt%rest_adapt
         PRINT *, '                - oscillations on the solution adaptivity:             ', adapt%osc_adapt

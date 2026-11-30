@@ -100,14 +100,17 @@ The selected formulation is printed with numerical settings and saved as
 ## Backtracking for density and temperature positivity
 
 In 2D temperature models, set `newton_positivity_backtracking = .true.` in
-`NUMER_LST` to enable this check. It defaults to off. Each Newton iteration
+`NUMER_LST` to enable this check. Each Newton iteration
 tries its scheduled damping first. At every volume quadrature point, the trial
 must have finite plasma variables, positive plasma density, and positive ion
-and electron thermal energies. The trial positivity check excludes neutral
-variables. The separate `check_neutral_positivity` setting controls the nodal
-neutral-density check for convergence and checkpoint selection. If any MPI
+and electron thermal energies. With `check_neutral_positivity = .true.` in
+`NUMER_LST`, raw neutral density must also be finite and nonnegative at
+solution nodes and volume quadrature points of owned elements. The same
+neutral criterion applies to convergence and recovery checkpoints. If any MPI
 rank rejects the trial, all ranks halve the damping and retest the same
-Newton direction on the same mesh.
+Newton direction on the same mesh. At the Newton iteration limit, legacy
+`time_init` and `diffred` runs can still write the last finite iterate
+for inspection or continuation, even when its neutral density is negative.
 
 `newton_backtrack_min` sets the absolute damping floor and defaults to 0.10.
 It must be in (0, 1]. The solver tries the floor once if halving would cross

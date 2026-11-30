@@ -1,7 +1,7 @@
 #if defined(TEMPERATURE) && !defined(TOR3D)
 MODULE adaptivity_transfer_limiter_module
   USE ieee_arithmetic, ONLY: ieee_is_finite
-  USE globals, ONLY: refElPol,phys,Mesh,switch,adapt
+  USE globals, ONLY: refElPol,phys,Mesh,switch,numer
   USE physics, ONLY: ion_internal_energy_density
   USE LinearAlgebra, ONLY: invert_matrix
   USE reference_element, ONLY: cell_area_weights,bernstein_basis
@@ -97,10 +97,10 @@ CONTAINS
     REAL*8, INTENT(OUT) :: mean(:),factor(:)
     LOGICAL, INTENT(OUT) :: valid
     REAL*8 :: volume_state(refElPol%NGauss2D,SIZE(state,2))
-    REAL*8 :: controls(SIZE(state,1),4)
+    REAL*8 :: controls(SIZE(state,1),4), neutral_controls(SIZE(state,1),1)
     INTEGER :: neutral
 
-    neutral = MERGE(phys%idx_rhon_eq,0,adapt%check_neutral_positivity)
+    neutral = MERGE(phys%idx_rhon_eq,0,numer%check_neutral_positivity)
     valid = ALL(ieee_is_finite(state))
     IF (.NOT.valid) RETURN
     volume_state = MATMUL(refElPol%N2D,state)
@@ -111,7 +111,10 @@ CONTAINS
     factor = 1.d0
     factor(1:3) = bernstein_scaling_factor(controls(:,1:3),mean(1:3),children,max_subdivisions)
     factor(4)   = bernstein_scaling_factor(controls(:,4:4),mean(4:4),children,max_subdivisions)
-    IF (neutral>0) CALL neutral_scaling_factor(state(:,neutral),volume_state(:,neutral),mean(neutral),factor(neutral),valid)
+    IF (neutral>0) THEN
+       neutral_controls = MATMUL(to_bernstein,state(:,neutral:neutral))
+       factor(neutral) = bernstein_scaling_factor(neutral_controls,mean(neutral:neutral),children,max_subdivisions)
+    ENDIF
   END SUBROUTINE cell_scaling_factors
 
   ! A correction about the mean is possible only if the mean itself is physical.
@@ -133,31 +136,6 @@ CONTAINS
     IF (neutral>0) valid = valid .AND. mean(neutral)>=0.d0
   END SUBROUTINE check_cell_mean
 
-  SUBROUTINE neutral_scaling_factor(nodal,volume,mean,factor,valid)
-    REAL*8, INTENT(IN) :: nodal(:),volume(:),mean
-    REAL*8, INTENT(OUT) :: factor
-    LOGICAL, INTENT(OUT) :: valid
-    REAL*8 :: face_values(refElPol%NGauss1D,3),lower_bound
-    INTEGER :: face
-
-    DO face=1,3
-       face_values(:,face) = MATMUL(refElPol%N1D,nodal(refElPol%face_nodes(face,:)))
-    ENDDO
-    valid = ALL(ieee_is_finite(face_values))
-    IF (.NOT.valid) RETURN
-    lower_bound = MIN(MINVAL(nodal),MINVAL(volume),MINVAL(face_values))
-    factor = scalar_scaling_factor(mean,lower_bound,strictly_positive=.FALSE.)
-  END SUBROUTINE neutral_scaling_factor
-
-  PURE REAL*8 FUNCTION scalar_scaling_factor(mean,lower_bound,strictly_positive) RESULT(factor)
-    REAL*8, INTENT(IN) :: mean,lower_bound
-    LOGICAL, INTENT(IN) :: strictly_positive
-
-    factor = 1.d0
-    IF (lower_bound<0.d0 .OR. (strictly_positive .AND. lower_bound==0.d0)) &
-         factor = (1.d0-margin)*mean/(mean-lower_bound)
-  END FUNCTION scalar_scaling_factor
-
   ! A patch is admissible if every Bernstein control is admissible.
   ! Subdivide an inconclusive patch before damping the polynomial about its cell mean.
   PURE RECURSIVE FUNCTION bernstein_scaling_factor(coeff,mean,children,depth) RESULT(factor)
@@ -167,10 +145,10 @@ CONTAINS
     INTEGER :: child
 
     factor = 1.d0
-    IF (SIZE(mean)==1) THEN  ! Electron energy density
+    IF (SIZE(mean)==1) THEN  ! Electron energy density or neutral density
        lower_bound = MINVAL(coeff(:,1))
-       IF (lower_bound>0.d0) RETURN
-       IF (depth==0) factor = scalar_scaling_factor(mean(1),lower_bound,strictly_positive=.TRUE.)
+       IF (lower_bound>=0.d0) RETURN
+       IF (depth==0) factor = (1.d0-margin)*mean(1)/(mean(1)-lower_bound)
     ELSE  ! Coupled ion state: density, parallel flux and total ion energy density
        IF (ion_controls_are_positive(coeff,0.d0,0.d0)) RETURN
        IF (depth==0) factor = scale_ion_controls(coeff,mean)

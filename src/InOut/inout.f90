@@ -1269,7 +1269,7 @@ CONTAINS
 
       ! Record the convergence/recovery policy; restart inputs select the new run's policy.
       CALL HDF5_group_create('adaptivity', group_id1, group_id2, ierr)
-      CALL HDF5_logical_saving(group_id2, adapt%check_neutral_positivity, 'check_neutral_positivity')
+      CALL HDF5_logical_saving(group_id2, numer%check_neutral_positivity, 'check_neutral_positivity')
       CALL HDF5_logical_saving(group_id2, adapt%align_mesh, 'align_mesh')
       CALL HDF5_real_saving(group_id2, adapt%alignment_max_stretch, 'alignment_max_stretch')
       CALL HDF5_integer_saving(group_id2, adapt%evaluator, 'evaluator')
