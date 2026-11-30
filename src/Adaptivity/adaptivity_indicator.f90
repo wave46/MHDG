@@ -114,6 +114,7 @@ CONTAINS
     TYPE(Mesh_type), INTENT(INOUT)    :: Mesh_prec
     LOGICAL, OPTIONAL, INTENT(IN)    :: checkpoint_allowed
     LOGICAL                         :: allow_checkpoint
+    INTEGER                         :: cell
 #ifdef PARALL
     INTEGER                           :: ierr
 #endif
@@ -132,9 +133,17 @@ CONTAINS
 
     CALL check_oscillations(oscillations)
 
-    max_osc = MAXVAL(oscillations)
-    min_osc = MINVAL(oscillations)
-    n_osc = COUNT((oscillations .LT. 0.) .AND. (oscillations .GT. -100.))
+    max_osc = -HUGE(max_osc)
+    min_osc = HUGE(min_osc)
+    n_osc = 0
+    DO cell = 1, SIZE(oscillations)
+#ifdef PARALL
+       IF (Mesh%ghostElems(cell) /= 0) CYCLE
+#endif
+       max_osc = MAX(max_osc, oscillations(cell))
+       min_osc = MIN(min_osc, oscillations(cell))
+       IF (oscillations(cell) > -100.d0 .AND. oscillations(cell) < 0.d0) n_osc = n_osc + 1
+    END DO
 
 #ifdef PARALL
     CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
