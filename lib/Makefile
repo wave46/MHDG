@@ -781,7 +781,7 @@ adaptivity_transfer_limiter.o : adaptivity_transfer_limiter.F physics.o referenc
 adaptivity_mesher.F : $(SDIR)/Adaptivity/adaptivity_mesher.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-adaptivity_mesher.o : adaptivity_mesher.F gmsh.o solver_status.o
+adaptivity_mesher.o : adaptivity_mesher.F gmsh.o solver_status.o reference_element.o LinearAlgebra.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
 adaptivity_common.F : $(SDIR)/Adaptivity/adaptivity_common.f90

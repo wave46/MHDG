@@ -2028,4 +2028,23 @@ CONTAINS
 
   END SUBROUTINE compute_shape_functions_at_interp_points
 
+  PURE FUNCTION bernstein_basis(b,p) RESULT(basis)
+    REAL*8, INTENT(IN) :: b(:,:)
+    INTEGER, INTENT(IN) :: p
+    REAL*8 :: basis(SIZE(b,1),(p+1)*(p+2)/2),factorial(0:p)
+    INTEGER :: i,j,k,column
+    factorial(0) = 1.d0
+    DO i=1,p
+       factorial(i) = factorial(i-1)*i
+    ENDDO
+    column = 0
+    DO i=0,p
+       DO j=0,p-i
+          k = p-i-j
+          column = column+1
+          basis(:,column) = factorial(p)/(factorial(i)*factorial(j)*factorial(k))*b(:,1)**i*b(:,2)**j*b(:,3)**k
+       ENDDO
+    ENDDO
+  END FUNCTION bernstein_basis
+
 END MODULE reference_element

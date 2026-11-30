@@ -37,9 +37,12 @@ sets the target width $h_\star$. BAMG receives $S/h_\star^2$ at each vertex.
 Both meshers generate linear triangles first. For order two or higher,
 the solver curves the triangles to the requested order and checks
 Gmsh's minimum scaled Jacobian (`minSJ`) on each triangle. If every value is
-finite and positive, it accepts the curved mesh directly. A nonpositive or
-nonfinite value flags a folded triangle. For each CAD boundary curve sharing
-an edge with a folded triangle, the solver doubles the segment count in memory.
+finite and positive, it accepts the curved mesh directly. For a flagged
+triangle, the solver translates the nodes to a local origin and rechecks the
+curved map. It accepts the triangle if the Bernstein derivative
+controls establish a positive Jacobian throughout its interior and edges.
+For each CAD boundary curve sharing an edge with a triangle that still fails,
+the solver doubles the segment count in memory.
 It then regenerates the candidate and repeats the check.
 Set `max_boundary_repairs` in `ADAPT_LST` to choose the number of retries
 after the initial candidate (default 3). With zero retries the solver still

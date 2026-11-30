@@ -4,7 +4,7 @@ MODULE adaptivity_transfer_limiter_module
   USE globals, ONLY: refElPol,phys,Mesh,switch,adapt
   USE physics, ONLY: ion_internal_energy_density
   USE LinearAlgebra, ONLY: invert_matrix
-  USE reference_element, ONLY: cell_area_weights
+  USE reference_element, ONLY: cell_area_weights,bernstein_basis
   USE solver_status, ONLY: solver_status_t,solve_retry,solve_fatal,solve_success,agree_solver_status
   IMPLICIT NONE
   PRIVATE
@@ -235,23 +235,5 @@ CONTAINS
     ENDDO
   END SUBROUTINE build_bernstein_transforms
 
-  PURE FUNCTION bernstein_basis(b,p) RESULT(basis)
-    REAL*8, INTENT(IN) :: b(:,:)
-    INTEGER, INTENT(IN) :: p
-    REAL*8 :: basis(SIZE(b,1),(p+1)*(p+2)/2),factorial(0:p)
-    INTEGER :: i,j,k,column
-    factorial(0) = 1.d0
-    DO i=1,p
-       factorial(i) = factorial(i-1)*i
-    ENDDO
-    column = 0
-    DO i=0,p
-       DO j=0,p-i
-          k = p-i-j
-          column = column+1
-          basis(:,column) = factorial(p)/(factorial(i)*factorial(j)*factorial(k))*b(:,1)**i*b(:,2)**j*b(:,3)**k
-       ENDDO
-    ENDDO
-  END FUNCTION bernstein_basis
 END MODULE
 #endif

@@ -2,10 +2,12 @@ MODULE adaptivity_mesher_module
   USE iso_c_binding, ONLY: c_size_t
   USE ieee_arithmetic, ONLY: ieee_is_finite
   USE gmsh, ONLY: gmsh_t
+  USE reference_element, ONLY: bernstein_basis
+  USE LinearAlgebra, ONLY: invert_matrix
   USE solver_status, ONLY: solver_status_t,solve_retry,solve_success
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: generate_candidate
+  PUBLIC :: generate_candidate,positive_triangle_jacobian
 CONTAINS
   SUBROUTINE generate_candidate(gm,order,limit,max_repairs,status)
     TYPE(gmsh_t), INTENT(IN) :: gm
@@ -71,6 +73,7 @@ CONTAINS
     ENDIF
     CALL gm%model%mesh%getElementQualities(tags,quality,'minSJ')
     folded = .NOT.ieee_is_finite(quality) .OR. quality<=0.d0
+    IF (ANY(folded)) CALL recheck_flagged_triangles(gm,triangle_type,order,nodes,folded)
     ALLOCATE(corners(3,COUNT(folded)))
     IF (SIZE(corners,2)==0) RETURN
     nodes_per_triangle = SIZE(nodes)/SIZE(tags)
@@ -78,6 +81,62 @@ CONTAINS
        corners(i,:) = PACK(nodes(i::nodes_per_triangle),folded)
     END DO
   END SUBROUTINE folded_triangle_corners
+
+  SUBROUTINE recheck_flagged_triangles(gm,triangle_type,order,nodes,folded)
+    TYPE(gmsh_t), INTENT(IN) :: gm
+    INTEGER, INTENT(IN) :: triangle_type,order
+    INTEGER(c_size_t), INTENT(IN) :: nodes(:)
+    LOGICAL, INTENT(INOUT) :: folded(:)
+    CHARACTER(:), ALLOCATABLE :: name
+    REAL*8, ALLOCATABLE :: reference_nodes(:),barycentric(:,:),transform(:,:),xy(:,:),point(:),parametric(:)
+    INTEGER :: dim,degree,n,primary,cell,node,entity
+
+    CALL gm%model%mesh%getElementProperties(triangle_type,name,dim,degree,n,reference_nodes,primary)
+    ALLOCATE(barycentric(n,3),transform(n,n),xy(n,2))
+    barycentric(:,1:2) = TRANSPOSE(RESHAPE(reference_nodes,[2,n]))
+    barycentric(:,3) = 1.d0-SUM(barycentric(:,1:2),DIM=2)
+    CALL invert_matrix(bernstein_basis(barycentric,order),transform)
+
+    DO cell=1,SIZE(folded)
+       IF (.NOT.folded(cell)) CYCLE
+       DO node=1,n
+          CALL gm%model%mesh%getNode(INT(nodes((cell-1)*n+node)),point,parametric,dim,entity)
+          xy(node,:) = point(1:2)
+       ENDDO
+       folded(cell) = .NOT.positive_triangle_jacobian(order,transform,xy)
+    ENDDO
+  END SUBROUTINE recheck_flagged_triangles
+
+  ! Each Jacobian column is a convex combination of its Bernstein derivative
+  ! controls. Positive determinants for every pair certify the entire triangle.
+  PURE LOGICAL FUNCTION positive_triangle_jacobian(order,transform,xy) RESULT(positive)
+    INTEGER, INTENT(IN) :: order
+    REAL*8, INTENT(IN) :: transform(:,:),xy(:,:)
+    REAL*8 :: controls(SIZE(xy,1),2),dr(order*(order+1)/2,2),ds(order*(order+1)/2,2)
+    REAL*8 :: margin,local_xy(SIZE(xy,1),2)
+    INTEGER :: i,j,row,column
+
+    local_xy = xy-SPREAD(xy(1,:),1,SIZE(xy,1))
+    controls = MATMUL(transform,local_xy)
+    column = 0
+    row = 0
+    DO i=0,order-1
+       DO j=0,order-i-1
+          row = row+1
+          column = column+1
+          ! The common positive factor order cancels in the sign test.
+          dr(row,:) = controls(column+order-i+1,:)-controls(column,:)
+          ds(row,:) = controls(column+1,:)-controls(column,:)
+       ENDDO
+       column = column+1
+    ENDDO
+    margin = 64.d0*EPSILON(1.d0)*SIZE(xy,1)*MAXVAL(SUM(ABS(transform),DIM=2))*MAXVAL(ABS(local_xy))**2
+    positive = .FALSE.
+    DO row=1,SIZE(dr,1)
+       IF (.NOT.ALL(dr(row,1)*ds(:,2)-dr(row,2)*ds(:,1)>margin)) RETURN
+    ENDDO
+    positive = .TRUE.
+  END FUNCTION positive_triangle_jacobian
 
   SUBROUTINE split_folded_boundary_curves(gm,order,folded,status)
     TYPE(gmsh_t), INTENT(IN) :: gm

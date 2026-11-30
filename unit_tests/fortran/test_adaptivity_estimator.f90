@@ -18,6 +18,7 @@ PROGRAM test_adaptivity_estimator
   INTEGER :: neq, sizes(4), n, ns, i, j, case_id, axisym_case, scale_case, norm_case, ierr
 
   CALL check_triangle_lengths()
+  CALL check_curved_triangle_jacobian()
   CALL MPI_INIT(ierr)
   CALL MPI_COMM_RANK(MPI_COMM_WORLD, MPIvar%glob_id, ierr)
   CALL MPI_COMM_SIZE(MPI_COMM_WORLD, MPIvar%glob_size, ierr)
@@ -145,6 +146,30 @@ PROGRAM test_adaptivity_estimator
   CALL MPI_FINALIZE(ierr)
   WRITE(*,*) 'adaptivity estimator: equation layouts, length scales, physical fields, cap and mixed targets PASS'
 CONTAINS
+  SUBROUTINE check_curved_triangle_jacobian()
+    USE reference_element, ONLY: bernstein_basis
+    USE LinearAlgebra, ONLY: invert_matrix
+    USE adaptivity_mesher_module, ONLY: positive_triangle_jacobian
+    INTEGER, PARAMETER :: p=8,n=(p+1)*(p+2)/2
+    REAL*8 :: b(n,3),xy(n,2),transform(n,n)
+    INTEGER :: i,j,k
+
+    k=0
+    DO i=0,p
+       DO j=0,p-i
+          k=k+1
+          b(k,:)=REAL([i,j,p-i-j],8)/p
+       ENDDO
+    ENDDO
+    CALL invert_matrix(bernstein_basis(b,p),transform)
+    ! A thin curved triangle far from the origin, followed by a fold at r=0.
+    xy(:,1)=5.d0+1.d-3*b(:,1)
+    xy(:,2)=-2.d0+1.d-5*b(:,2)*(1.d0+0.3d0*b(:,1))
+    IF (.NOT.positive_triangle_jacobian(p,transform,xy)) ERROR STOP 'positive curved mapping rejected'
+    xy(:,2)=-2.d0+1.d-5*b(:,2)*(b(:,1)-0.02d0)
+    IF (positive_triangle_jacobian(p,transform,xy)) ERROR STOP 'fold near triangle edge certified'
+  END SUBROUTINE check_curved_triangle_jacobian
+
   SUBROUTINE check_gradient_sizing()
     USE adaptivity_general_module, ONLY: calculate_mesh_targets
     USE adaptivity_common_module, ONLY: vertex_target_widths
