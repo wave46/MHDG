@@ -187,6 +187,83 @@ trace values remain imposed. A factor of one accepts the full trial; failed
 linear solves or nonfinite trials restore the previous state. This changes
 the iteration path, not the boundary conditions or the converged equations.
 
+### Exploratory steady puff scans
+
+[puff_scan.py](../../tools/puff_scan.py) runs HDG one point at a time.
+Use a completed 2D steady checkpoint as the seed. The wrapper reads its
+puff in particles/s and starts two independent
+restart chains, one toward each bound. Each chain restarts from its last
+accepted solution and grows its step by 50% after a success. A normal
+finish with final HDF5 output is accepted both on convergence and at the
+Newton iteration limit, subject to the mesh cap. A failed Newton solve or
+mesh-cap rejection halves the attempted step. A direction finishes when
+it reaches its bound or rejects a step at the minimum. An unrecognized
+failure pauses the scan for log inspection.
+
+Create a Python virtual environment once and install `h5py` in it.
+On a cluster with environment modules, use the same Python module for
+setup and batch execution. Substitute your cluster's module name and
+storage paths for the examples below.
+
+```bash
+module load python/3.11.7  # Example module name.
+python3 -m venv "$WORK/venvs/hdg-scan"
+"$WORK/venvs/hdg-scan/bin/python" -m pip install --only-binary=:all: h5py
+"$WORK/venvs/hdg-scan/bin/python" -c 'import h5py; print(h5py.__version__)'
+```
+
+For Slurm runs, submit from `test/`. Keep the account, partition, task count, walltime,
+HDG modules and OpenMP settings from your working batch script. After
+loading the HDG modules, replace the single solver launch with the
+following. Set the seed path, scan directory and puff bounds for your case.
+
+```bash
+module load python/3.11.7 || exit 1
+cd "$SLURM_SUBMIT_DIR" || exit 1
+"$WORK/venvs/hdg-scan/bin/python" ../tools/puff_scan.py \
+    --exe ./MHDG-NGammaTiTeNeutral-parall-2D \
+    --param ./param.txt \
+    --seed /path/to/case/steady-seed.h5 \
+    --output "$SCRATCH/puff-scan" \
+    --lower 2.5e20 --upper 4e20 \
+    --min-step 1e18
+```
+
+- For a login-node check, run the Python command from `test/` with
+  `--dry-run`. It reads the seed and prints the next puff in each
+  direction without launching HDG or creating an attempt directory.
+- The default uses
+  `mpirun -np "$SLURM_NTASKS" --map-by slot:PE="$SLURM_CPUS_PER_TASK" --bind-to core`
+  with one CPU per task if `SLURM_CPUS_PER_TASK` is unset. Use
+  `--launcher` to supply a different launcher. On a local workstation,
+  pass an explicit launcher such as `--launcher 'mpirun -np 4'` or use
+  `--launcher env` to run a serial executable directly.
+- The example expects a seed puff between the given bounds. By default,
+  each direction starts with one eighth of its distance to its bound,
+  constrained by any explicit step limits. The default minimum and
+  maximum are one sixteenth and four times the initial step. The example
+  sets a minimum retry increment of `1e18` particles/s.
+- Optionally add `--max-attempts 2` to cap a trial invocation at two
+  launches in total. The default has no attempt limit.
+- Use your stationary steady template. The wrapper edits only `PHYS_LST/puff`
+  and `INPUT_LST/save_folder` in the copy. Use absolute paths for active
+  shared inputs, including paths in auxiliary namelists. The wrapper links
+  `positionFeketeNodesTri2D.h5` automatically from the launch directory if
+  it is there. It also checks beside the template and executable. Use
+  `--fekete` for another location.
+- For adaptive cases, use the embedded mesh with `readMeshFromSol=.true.`
+  and set `ADAPT_LST/max_elements` in the template. With a fixed external
+  mesh, supply `--mesh /path/to/mesh.msh`.
+- Each attempt directory contains its `param.txt`, `hdg.log` and `res/`.
+  `scan.json` records outcomes, input restart files and both branch
+  endpoints. Slurm enforces the batch walltime. To continue after an
+  interruption, submit the same scan command with the same output directory.
+  The wrapper retries the interrupted point in a fresh directory from the
+  last recorded accepted solution.
+
+The furthest accepted puff depends on the chosen seed, solver limits, mesh
+cap and step range. Physical stability needs its own assessment.
+
 ## Linear-solver selection
 
 The selected solver must be available in the executable's build. For PETSc
