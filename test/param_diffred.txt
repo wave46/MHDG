@@ -86,7 +86,9 @@
 &NUMER_LST
   newton_formulation = 'absolute' ! absolute or incremental (2D temperature MHDG)
   newton_convergence = 'update' ! update, residual or both; admissibility is separate
+  newton_positivity_backtracking = .true. ! Backtrack inadmissible Newton trials (2D temperature models)
   check_neutral_positivity = .true.     ! Require nonnegative raw neutral density at nodes and volume quadrature
+  newton_backtrack_min = 0.1             ! Damping floor when reducing the scheduled Newton step
   residual_atol = 1.d-6, residual_rtol = 1.d-4
   residual_scales = 1,1,1,1,1,1,1 ! Fixed references in solver units
     tau(1)              = 1.E+0         ! Stabilization parameter 1st equation
