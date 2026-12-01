@@ -4,7 +4,7 @@ Mesh adaptivity is configured in `ADAPT_LST`. It controls spatial mesh
 resolution independently of numerical timestep selection.
 
 During remeshing, `mesh_size_min` and `mesh_size_max` in `ADAPT_LST`
-bound target lengths in metres for all four sizing modes. Their defaults
+bound target lengths in metres for all sizing modes. Their defaults
 are $5\times10^{-5}$ m and $0.20$ m. The solver applies these values to the
 background widths and sets both Gmsh global sizes after loading the geometry.
 CAD constraints and meshing can affect the lengths of individual edges.
@@ -51,9 +51,9 @@ after the initial candidate (default 3). With zero retries the solver still
 checks the candidate and rejects it if folded. Each attempt checks `max_elements`.
 Only an accepted candidate is written to disk.
 
-## Gradient-length and indicator sizing
+## Gradient-length sizing
 
-Set `evaluator=3` and a positive `gradient_spacing_ratio` ($\eta$) to size a mesh from the
+Set `evaluator=3` or `4` and a positive `gradient_spacing_ratio` ($\eta$) to size a mesh from the
 selected checkpoint gradients. The target along the steep direction is
 $h=p\,\eta/\sqrt{\lambda_{\max}}$, where $p$ is the requested polynomial
 degree and $\lambda_{\max}$ is the largest eigenvalue of the summed vertex
@@ -64,8 +64,15 @@ With `shockcp_adapt=1`, each cell marked on the current iterate also requests
 $h_K/2$ at its three corners. Each vertex takes the smaller of its gradient
 width and the smallest incident request. With `shockcp_adapt=2` this also applies to cells sharing a
 vertex with a marked cell. Other vertices can coarsen. With `shockcp_adapt=0`
-the gradient width acts alone. Modes 0 (mixed), 1 (indicator) and 2 (estimator)
-ignore the spacing ratio. The usual remesh triggers apply.
+mode 3 uses the gradient width alone.
+
+Mode 4 also computes the reconstruction estimator using `param_est` and
+`tol_est`. At each vertex it takes the smallest of the gradient width, the
+average estimator width of the adjacent triangles, and any indicator cut.
+The three field lists (`gradient_fields`, `param_est`, and `n_quant_ind`)
+are independent. With `shockcp_adapt=0`, gradient and estimator widths
+still compete. Modes 0, 1 and 2 ignore the spacing ratio. The usual remesh
+triggers apply.
 
 At a vertex the gradient width reaches its maximum when the selected fields
 vary sufficiently slowly. In the exactly uniform case the averaged tensor

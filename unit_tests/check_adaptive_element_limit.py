@@ -112,6 +112,7 @@ def main():
                     "off": "align_mesh = .false.\n    alignment_max_stretch = 6"}
     gradient_sizing = "\n    gradient_spacing_ratio = 0.10\n    gradient_fields = 8"
     mesh_options["gradient_aligned"] = "align_mesh = .true." + gradient_sizing
+    mesh_options["combined"] = mesh_options["gradient_aligned"]
     for mode in ("cap1", "off"):
         mesh_options[f"gradient_{mode}"] = mesh_options[mode] + gradient_sizing
     mesh_options["off"] += "\n    gradient_spacing_ratio = 0.10"  # Inactive in indicator mode.
@@ -142,7 +143,12 @@ def main():
                 )
                 if mode in mesh_options:
                     evaluator = 3 if mode.startswith("gradient_") else 1
-                    params = re.sub(r"(?m)^(\s*evaluator\s*=\s*)0", rf"\g<1>{evaluator}", template)
+                    params = template
+                    if mode == "combined":
+                        evaluator = 4
+                        params = re.sub(r"(?m)^( *param_est\s*=).*", r"\1 1", params)
+                        params = re.sub(r"(?m)^( *tol_est\s*=).*", r"\1 1e-10", params)
+                    params = re.sub(r"(?m)^(\s*evaluator\s*=\s*)0", rf"\g<1>{evaluator}", params)
                     (scratch / "param.txt").write_text(params.replace("&ADAPT_LST",
                                                        "&ADAPT_LST\n    " + mesh_options[mode], 1))
                 if mode in ("reject", "periodic", "curve_cap", "curve_exhausted", "curve_disabled", "curve_limited", "curve_iso_disabled"):
@@ -167,11 +173,16 @@ def main():
                     assert candidate.read_bytes() == (scratch / "res/cap_mesh_n1.msh").read_bytes()
                     check_directional_edges(candidate)
                 elif mode == "gradient_aligned":
+                    flat_gradient_count = p8_triangle_count(scratch / "res/cap_mesh_n2.msh")
                     count = check_directional_edges(scratch / "res/cap_mesh_n1.msh")
                     if index:
                         assert count == gradient_single_rank_count
                     else:
                         gradient_single_rank_count = count
+                elif mode == "combined":
+                    check_directional_edges(scratch / "res/cap_mesh_n1.msh")
+                    refined = p8_triangle_count(scratch / "res/cap_mesh_n2.msh")
+                    assert refined > flat_gradient_count, "density estimator should refine a uniform checkpoint"
                 elif mode == "gradient_off":
                     scalar = root / f"{index}-gradient_cap1/res/cap_mesh_n1.msh"
                     result = (scratch / "res/cap_mesh_n1.msh").read_bytes()

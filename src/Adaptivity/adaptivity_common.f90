@@ -8,7 +8,7 @@
 MODULE adaptivity_common_module
   USE, INTRINSIC :: iso_c_binding, ONLY: c_double, c_int, c_size_t
   USE adaptivity_mesher_module, ONLY: generate_candidate
-  USE globals, ONLY: adapt, evaluator_gradient_length, free_mesh, geom, Mesh, phys, refElPol, switch
+  USE globals, ONLY: adapt, evaluator_gradient_length, evaluator_gradient_estimator, free_mesh, geom, Mesh, phys, refElPol, switch
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
   USE gmsh, ONLY: gmsh_t
@@ -42,7 +42,10 @@ CONTAINS
    SUBROUTINE adaptivity_console_output()
       CHARACTER(1024) :: buffer
 
-      IF (adapt%evaluator==evaluator_gradient_length) THEN
+      IF (adapt%evaluator==evaluator_gradient_estimator) THEN
+         buffer = "         GRADIENT-LENGTH + ESTIMATOR SIZING      "
+         IF (adapt%shockcp_adapt>0) buffer = "      GRADIENT-LENGTH + ESTIMATOR + INDICATOR    "
+      ELSEIF (adapt%evaluator==evaluator_gradient_length) THEN
          buffer = "            GRADIENT-LENGTH SIZING               "
          IF (adapt%shockcp_adapt>0) buffer = "         GRADIENT-LENGTH + INDICATOR SIZING      "
       ELSEIF ((adapt%evaluator .EQ. 2)) THEN
@@ -100,35 +103,37 @@ CONTAINS
       ENDDO
    END FUNCTION triangle_max_edge
 
-   SUBROUTINE vertex_target_widths(element_targets,triangles,width,gradient_width)
+   SUBROUTINE vertex_target_widths(element_targets,triangles,width,gradient_width,estimator_targets)
       REAL*8, INTENT(IN) :: element_targets(:)
       INTEGER, INTENT(IN) :: triangles(:,:)
       REAL*8, INTENT(OUT) :: width(:)
-      REAL*8, OPTIONAL, INTENT(IN) :: gradient_width(:)
+      REAL*8, OPTIONAL, INTENT(IN) :: gradient_width(:), estimator_targets(:)
       INTEGER :: cell, corners(3)
-      REAL*8 :: size_quantum
 
       IF (PRESENT(gradient_width)) THEN
          ! Each marked triangle constrains all three vertices of its linear Gmsh view.
          width = gradient_width
+         IF (PRESENT(estimator_targets)) THEN
+            CALL averaged_target_widths(estimator_targets,triangles,width)
+            width = MIN(width,gradient_width)
+         ENDIF
          DO cell=1,SIZE(triangles,1)
             corners = triangles(cell,1:3)
             width(corners) = MIN(width(corners),element_targets(cell))
          END DO
       ELSE
-         CALL average_element_targets_on_nodes(element_targets,triangles,width)
-         size_quantum = 2.d-3*adapt%mesh_size_min
-         WHERE (width>0.d0) width = size_quantum*ANINT(width/size_quantum)
+         CALL averaged_target_widths(element_targets,triangles,width)
       ENDIF
       width = MAX(adapt%mesh_size_min,MIN(width,adapt%mesh_size_max))
    END SUBROUTINE vertex_target_widths
 
-   SUBROUTINE average_element_targets_on_nodes(element_targets, connectivity, node_targets)
+   SUBROUTINE averaged_target_widths(element_targets, connectivity, node_targets)
       REAL*8, INTENT(IN)  :: element_targets(:)
       INTEGER, INTENT(IN) :: connectivity(:,:)
       REAL*8, INTENT(OUT) :: node_targets(:)
       INTEGER, ALLOCATABLE :: node_counts(:)
       INTEGER              :: i, j, node
+      REAL*8 :: size_quantum
 
       ALLOCATE(node_counts(SIZE(node_targets)))
       node_targets = 0.d0
@@ -145,8 +150,10 @@ CONTAINS
          IF (node_counts(node) .GT. 0) &
             node_targets(node) = node_targets(node)/REAL(node_counts(node), KIND=8)
       ENDDO
+      size_quantum = 2.d-3*adapt%mesh_size_min
+      WHERE (node_targets>0.d0) node_targets = size_quantum*ANINT(node_targets/size_quantum)
       DEALLOCATE(node_counts)
-   END SUBROUTINE average_element_targets_on_nodes
+   END SUBROUTINE averaged_target_widths
 
 
    SUBROUTINE load_new_mesh_gmsh(order)
@@ -562,11 +569,11 @@ CONTAINS
   ENDSUBROUTINE unique_stable
 
 
-  SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates,connectivity,boundary_faces,p_order,status,shape,gradient_width)
+  SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates,connectivity,boundary_faces,p_order,status,shape,gradient_width,estimator_targets)
       REAL*8, INTENT(IN) :: h_target_on_elements(:)
       REAL*8, TARGET, INTENT(IN) :: vertices_coordinates(:,:)
       INTEGER, INTENT(IN) :: connectivity(:,:),boundary_faces(:,:),p_order
-      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:), gradient_width(:)
+      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:), gradient_width(:), estimator_targets(:)
       TYPE(solver_status_t), INTENT(OUT) :: status
       TYPE(gmsh_t) :: gm
       REAL*8 :: width(SIZE(vertices_coordinates,1)),origin(2)
@@ -574,7 +581,7 @@ CONTAINS
       REAL*8, POINTER :: coordinates(:,:)
       LOGICAL :: use_bamg
 
-      CALL vertex_target_widths(h_target_on_elements,connectivity,width,gradient_width)
+      CALL vertex_target_widths(h_target_on_elements,connectivity,width,gradient_width,estimator_targets)
       use_bamg = PRESENT(shape)
       CALL open_remesh_geometry(gm,use_bamg,origin)
       coordinates => vertices_coordinates

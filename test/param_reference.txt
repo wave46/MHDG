@@ -133,9 +133,9 @@
                                         ! Closest-point interpolation across small geometry gaps; not conservative remapping.
     adaptivity		= .true.	! Enable or disable adaptivity [0,1]
     shockcp_adapt       = 2             ! Oscillation sizing: 1 halve marked cells, 2 include vertex neighbours
-                                        ! In gradient mode (evaluator=3), 0 uses the gradient width alone
-    evaluator		= 0		! 0 estimator + indicator, 1 indicator, 2 estimator, 3 gradient length + indicator
-    gradient_spacing_ratio = 0.0  ! For evaluator=3 set eta > 0 for h_short = p*eta*L (e.g. 0.1)
+                                        ! In modes 3 and 4, 0 disables the indicator size request
+    evaluator		= 0		! 0 estimator + indicator, 1 indicator, 2 estimator, 3 gradient + indicator, 4 gradient + estimator + indicator
+    gradient_spacing_ratio = 0.0  ! For evaluator=3 or 4 set eta > 0 for h_short = p*eta*L (e.g. 0.1)
     param_est = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10		! Specify all physical variables(gradients) to which you would like to apply estimator
     thr_ind		= 1e-20		! Catch oscillations if higher than this value (indicator)
     quant_ind		= 1		! 1,2,3 (physical variable(s), gradient of variable(s), both)

@@ -714,14 +714,14 @@ SUBROUTINE READ_input()
   IF (velocity_local_sound) ERROR STOP 'velocity_local_sound requires a 2D temperature model'
   IF (limit_transfer) ERROR STOP 'limit_transfer requires a 2D temperature model'
 #endif
-  IF (evaluator<0 .OR. evaluator>evaluator_gradient_length) ERROR STOP 'Unknown adaptivity evaluator'
-  IF (evaluator==evaluator_gradient_length) THEN
+  IF (evaluator<0 .OR. evaluator>evaluator_gradient_estimator) ERROR STOP 'Unknown adaptivity evaluator'
+  IF (uses_gradient_sizing(evaluator)) THEN
      IF (.NOT.ieee_is_finite(gradient_spacing_ratio) .OR. gradient_spacing_ratio<=0.d0) &
-          ERROR STOP 'evaluator=3 requires a positive finite gradient_spacing_ratio'
-     IF (shockcp_adapt<0 .OR. shockcp_adapt>2) ERROR STOP 'evaluator=3 supports shockcp_adapt=0, 1 or 2'
+          ERROR STOP 'Gradient sizing requires a positive finite gradient_spacing_ratio'
+     IF (shockcp_adapt<0 .OR. shockcp_adapt>2) ERROR STOP 'Gradient sizing supports shockcp_adapt=0, 1 or 2'
   ENDIF
   IF (ALLOCATED(adapt%gradient_fields)) DEALLOCATE(adapt%gradient_fields)
-  IF (adapt%align_mesh .OR. evaluator==evaluator_gradient_length) THEN
+  IF (adapt%align_mesh .OR. uses_gradient_sizing(evaluator)) THEN
 #if !defined(TEMPERATURE) || defined(TOR3D)
      ERROR STOP 'Gradient adaptivity requires a 2D temperature model'
 #endif

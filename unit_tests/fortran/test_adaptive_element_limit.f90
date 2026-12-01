@@ -33,7 +33,7 @@ PROGRAM test_adaptive_element_limit
   CALL get_command_argument(1,mode)
   adapt%evaluator = 1
   SELECT CASE (mode)
-  CASE ('aligned','native','cap1','off','gradient_aligned','gradient_cap1','gradient_off', &
+  CASE ('aligned','native','cap1','off','combined','gradient_aligned','gradient_cap1','gradient_off', &
         'curve_repair','curve_cap','curve_exhausted','curve_disabled','curve_limited','curve_extended', &
         'curve_iso','curve_iso_disabled')
      CALL read_input()
@@ -42,7 +42,7 @@ PROGRAM test_adaptive_element_limit
         IF (SIZE(adapt%gradient_fields)/=3) ERROR STOP 'default field count for neutral model'
         IF (ANY(adapt%gradient_fields/=[7,8,11])) ERROR STOP 'default temperature and neutral fields'
      ENDIF
-     IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native' .OR. mode=='gradient_aligned' .OR. &
+     IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native' .OR. mode=='combined' .OR. mode=='gradient_aligned' .OR. &
           (INDEX(mode,'curve_')==1 .AND. INDEX(mode,'curve_iso')/=1))) ERROR STOP 'wrong mesh mode from ADAPT_LST'
      IF (mode=='native' .AND. adapt%alignment_max_stretch/=10.d0) ERROR STOP 'default stretch'
      DEALLOCATE(adapt%n_quant_ind)
@@ -133,13 +133,15 @@ PROGRAM test_adaptive_element_limit
      ENDIF
   ELSEIF (mode == 'native') THEN
      CALL check_native_alignment()
-  ELSEIF (INDEX(mode,'gradient_')==1) THEN
+  ELSEIF (INDEX(mode,'gradient_')==1 .OR. mode=='combined') THEN
      phys%lscale = 1.d0
      sol%q_conv(7::10) = 480.d0
      sol%q_conv(8::10) = -480.d0
      CALL adaptively_refine_mesh(mesh_name,1,8,status)
      IF (status%outcome/=solve_success) ERROR STOP 'gradient-length remesh from input'
      sol%q_conv = 0.d0
+     ! Only the second donor triangle now has a density reconstruction error.
+     IF (mode=='combined') sol%q(31::10) = 20.d0
      CALL adaptively_refine_mesh(mesh_name,2,8,status)
      IF (status%outcome/=solve_success) ERROR STOP 'uniform-field remesh from input'
   ELSEIF (mode=='off' .OR. mode=='cap1') THEN
