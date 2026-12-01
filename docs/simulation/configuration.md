@@ -264,6 +264,28 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
 The furthest accepted puff depends on the chosen seed, solver limits, mesh
 cap and step range. Physical stability needs its own assessment.
 
+#### Collect scan checkpoints
+
+After the job ends, point [summarize_puff_scan.py](../../tools/summarize_puff_scan.py)
+at the scan directory. It gathers the initial seed and the accepted
+checkpoints in `accepted/` under names such as `3.00e20.h5`. The helper
+uses the same number of decimal places for every file, starting at two
+and increasing until all names are distinct. Refreshing the summary can
+update those names. The `summary.csv` records the full puff value,
+direction or seed, mesh element count, and finish reason. The helper uses
+hard links for the solutions and copies the seed if it is on another
+filesystem. Use `--seed /path/to/seed.h5` if the original seed was moved.
+
+```bash
+"$WORK/venvs/hdg-scan/bin/python" ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan"
+"$WORK/venvs/hdg-scan/bin/python" ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan" --prune --dry-run
+```
+
+Remove `--dry-run` from the second command to apply the cleanup. It removes
+rejected and interrupted attempt directories and extra files in accepted
+attempts' `res/` directories. It keeps the accepted final checkpoints,
+their logs and namelists, and `scan.json` for resume.
+
 ## Linear-solver selection
 
 The selected solver must be available in the executable's build. For PETSc
