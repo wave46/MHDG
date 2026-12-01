@@ -226,7 +226,7 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
     --seed /path/to/case/steady-seed.h5 \
     --output "$SCRATCH/puff-scan" \
     --lower 2.5e20 --upper 4e20 \
-    --min-step 1e18
+    --min-relative-step 0.01
 ```
 
 - For a login-node check, run the Python command from `test/` with
@@ -239,10 +239,13 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
   pass an explicit launcher such as `--launcher 'mpirun -np 4'` or use
   `--launcher env` to run a serial executable directly.
 - The example expects a seed puff between the given bounds. By default,
-  each direction starts with one eighth of its distance to its bound,
-  constrained by any explicit step limits. The default minimum and
-  maximum are one sixteenth and four times the initial step. The example
-  sets a minimum retry increment of `1e18` particles/s.
+  each direction starts with one eighth of its distance to its bound.
+  `--min-relative-step 0.01` sets the minimum to 1% of the last accepted
+  puff in that direction. At zero puff, the directional bound sets the
+  scale. The maximum step and the puff bounds still cap each trial. If
+  you omit both minimum options, the minimum is one sixteenth of the
+  initial step. Use `--min-step` for an absolute minimum in particles/s.
+  The default maximum is four times the initial step.
 - Optionally add `--max-attempts 2` to cap a trial invocation at two
   launches in total. The default has no attempt limit.
 - Use your stationary steady template. The wrapper edits only `PHYS_LST/puff`

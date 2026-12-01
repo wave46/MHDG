@@ -38,6 +38,8 @@ def scan(args, root, launcher):
                      fekete=str(args.fekete), lower=args.lower, upper=args.upper, step=args.step,
                      min_step=args.min_step, max_step=args.max_step,
                      template_sha256=hashlib.sha256(render_param("@PUFF@").encode()).hexdigest())
+    if args.min_relative_step is not None:
+        signature["min_relative_step"] = args.min_relative_step
     state_path = root / "scan.json"
     if state_path.exists():
         state = json.loads(state_path.read_text())
@@ -54,7 +56,8 @@ def scan(args, root, launcher):
             print(f"Fekete nodes {args.fekete}")
         for direction, branch in state["branches"].items():
             if branch["status"] == "pending":
-                print(f"{direction}: would try {next_puff(branch)[0]:g} from {branch['checkpoint']}")
+                puff, _, _ = next_puff(branch, args.min_relative_step)
+                print(f"{direction}: would try {puff:g} from {branch['checkpoint']}")
             else:
                 print(f"{direction}: {branch['status']}")
         return
@@ -74,7 +77,7 @@ def scan(args, root, launcher):
         if args.max_attempts is not None and len(attempts) - first_attempt >= args.max_attempts:
             print("Attempt limit reached for this invocation.")
             break
-        puff, distance = next_puff(branch)
+        puff, distance, minimum = next_puff(branch, args.min_relative_step)
         restart = branch["checkpoint"]
         if not Path(restart).is_file():
             raise ValueError(f"Missing accepted restart {restart}")
@@ -92,10 +95,10 @@ def scan(args, root, launcher):
         if status == "accepted":
             branch.update(puff=puff, checkpoint=solution, step=min(branch["maximum"], 1.5 * distance),
                           status="bound reached" if puff == branch["bound"] else "pending")
-        elif status == "rejected" and distance <= branch["minimum"]:
+        elif status == "rejected" and distance <= minimum:
             branch["status"] = "minimum step rejected"
         elif status == "rejected":
-            branch["step"] = max(branch["minimum"], distance / 2)
+            branch["step"] = max(minimum, distance / 2)
         if status != "error":
             state["next_direction"] = other
         save_state(state_path, state)
@@ -190,14 +193,19 @@ def start_state(args, signature, seed_puff):
     return dict(config=signature, next_direction="down", branches=branches, attempts=[])
 
 
-def next_puff(branch):
-    change = branch["bound"] - branch["puff"]
-    if abs(change) <= branch["step"]:
-        return branch["bound"], abs(change)
-    puff = branch["puff"] + math.copysign(branch["step"], change)
-    if puff == branch["puff"]:
+def next_puff(branch, min_relative_step):
+    current, bound = branch["puff"], branch["bound"]
+    minimum = branch["minimum"]
+    if min_relative_step is not None:
+        minimum = min_relative_step * (current or bound)
+    step = min(branch["maximum"], max(branch["step"], minimum))
+    change = bound - current
+    if abs(change) <= step:
+        return bound, abs(change), minimum
+    puff = current + math.copysign(step, change)
+    if puff == current:
         raise ValueError(f"Puff increment is below solver precision at {puff:g}")
-    return puff, branch["step"]
+    return puff, step, minimum
 
 
 def save_state(path, state):
@@ -280,7 +288,9 @@ def main():
     parser.add_argument("--lower", type=float, required=True, help="lower puff bound in particles/s")
     parser.add_argument("--upper", type=float, required=True, help="upper puff bound in particles/s")
     parser.add_argument("--step", type=float, help="initial step, default one eighth of each branch span")
-    parser.add_argument("--min-step", type=float, help="minimum step, default initial step / 16")
+    minimum = parser.add_mutually_exclusive_group()
+    minimum.add_argument("--min-step", type=float, help="absolute minimum step, default initial step / 16")
+    minimum.add_argument("--min-relative-step", type=float, help="minimum step as a fraction of the last accepted puff")
     parser.add_argument("--max-step", type=float, help="maximum step, default initial step * 4")
     parser.add_argument("--max-attempts", type=int, help="maximum launches this invocation (default unlimited)")
     parser.add_argument("--mesh", type=Path, help="mesh argument, defaults to seed when using its embedded mesh")
@@ -291,9 +301,11 @@ def main():
     try:
         if not args.dry_run and args.launcher is None and not os.environ.get("SLURM_JOB_ID"):
             raise ValueError("Run this wrapper inside an sbatch allocation or pass --launcher for a local run")
-        numbers = (args.lower, args.upper, args.step, args.min_step, args.max_step)
+        numbers = (args.lower, args.upper, args.step, args.min_step, args.min_relative_step, args.max_step)
         if any(number is not None and not math.isfinite(number) for number in numbers):
             raise ValueError("Scan bounds and step sizes must be finite")
+        if args.min_relative_step is not None and args.min_relative_step <= 0:
+            raise ValueError("--min-relative-step must be positive")
         if args.max_attempts is not None and args.max_attempts < 1:
             raise ValueError("--max-attempts must be positive")
         for name in ("exe", "param", "seed", "mesh", "fekete"):
