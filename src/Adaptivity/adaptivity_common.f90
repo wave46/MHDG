@@ -564,27 +564,69 @@ CONTAINS
 
   SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates,connectivity,boundary_faces,p_order,status,shape,gradient_width)
       REAL*8, INTENT(IN) :: h_target_on_elements(:)
-      REAL*8, INTENT(IN) :: vertices_coordinates(:,:)
+      REAL*8, TARGET, INTENT(IN) :: vertices_coordinates(:,:)
       INTEGER, INTENT(IN) :: connectivity(:,:),boundary_faces(:,:),p_order
       REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:), gradient_width(:)
       TYPE(solver_status_t), INTENT(OUT) :: status
       TYPE(gmsh_t) :: gm
-      REAL*8 :: width(SIZE(vertices_coordinates,1))
+      REAL*8 :: width(SIZE(vertices_coordinates,1)),origin(2)
+      REAL*8, ALLOCATABLE, TARGET :: local_xy(:,:)
+      REAL*8, POINTER :: coordinates(:,:)
+      LOGICAL :: use_bamg
 
       CALL vertex_target_widths(h_target_on_elements,connectivity,width,gradient_width)
-      CALL gm%initialize(readConfigFiles=.NOT.PRESENT(shape))
-      CALL gm%option%setNumber('General.Verbosity',2.d0)
-      CALL gm%model%add('geo')
-      CALL gm%merge(adapt%geometry_path)
-      CALL set_meshing_options(gm,PRESENT(shape))
-      CALL set_background_view(gm,vertices_coordinates,connectivity,width,shape)
-      CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status,vertices_coordinates,boundary_faces)
+      use_bamg = PRESENT(shape)
+      CALL open_remesh_geometry(gm,use_bamg,origin)
+      coordinates => vertices_coordinates
+      IF (ANY(origin/=0.d0)) THEN
+         ALLOCATE(local_xy(SIZE(vertices_coordinates,1),2))
+         local_xy(:,1) = vertices_coordinates(:,1)-origin(1)
+         local_xy(:,2) = vertices_coordinates(:,2)-origin(2)
+         coordinates => local_xy
+      ENDIF
+      CALL set_meshing_options(gm,use_bamg)
+      CALL set_background_view(gm,vertices_coordinates,connectivity,width,origin,shape)
+      CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status,coordinates,boundary_faces)
       IF (status%outcome==solve_success) THEN
+         IF (ANY(origin/=0.d0)) CALL gm%model%mesh%affineTransform( &
+              [1.d0,0.d0,0.d0,origin(1), 0.d0,1.d0,0.d0,origin(2), 0.d0,0.d0,1.d0,0.d0])
          CALL gm%option%setNumber('Mesh.MshFileVersion',2.2d0)
          CALL gm%write('./res/temp.msh')
       ENDIF
       CALL gm%finalize()
   END SUBROUTINE gmsh_create_from_h_target
+
+  SUBROUTINE open_remesh_geometry(gm,use_bamg,origin)
+      TYPE(gmsh_t), INTENT(IN) :: gm
+      LOGICAL, INTENT(IN) :: use_bamg
+      REAL*8, INTENT(OUT) :: origin(2)
+      REAL*8 :: lo(3),hi(3)
+      INTEGER, ALLOCATABLE :: entities(:,:)
+      INTEGER :: ierr
+
+      CALL gm%initialize(readConfigFiles=.NOT.use_bamg)
+      CALL gm%option%setNumber('General.Verbosity',2.d0)
+      CALL gm%model%add('geo')
+      CALL gm%merge(adapt%geometry_path)
+
+      origin = 0.d0
+      IF (.NOT.use_bamg) RETURN
+      IF (gm%model%geo%getMaxTag(2)<=0) RETURN
+      CALL gm%model%getBoundingBox(-1,-1,lo(1),lo(2),lo(3),hi(1),hi(2),hi(3))
+      origin = (lo(:2)+hi(:2))/2
+      IF (ALL(origin==0.d0)) RETURN
+      ! Include embedded curves and points in the same translation as the wall.
+      CALL gm%model%getEntities(entities)
+      CALL gm%model%geo%translate(entities,-origin(1),-origin(2),0.d0,ierr)
+      IF (ierr==0) THEN
+         CALL gm%model%geo%synchronize()
+      ELSE
+         ! A mixed-kernel model cannot be translated entirely by the built-in kernel.
+         CALL gm%clear()
+         CALL gm%open(adapt%geometry_path)
+         origin = 0.d0
+      ENDIF
+  END SUBROUTINE open_remesh_geometry
 
   SUBROUTINE set_meshing_options(gm,aligned)
       TYPE(gmsh_t), INTENT(IN) :: gm
@@ -605,9 +647,9 @@ CONTAINS
       ENDIF
   END SUBROUTINE set_meshing_options
 
-  SUBROUTINE set_background_view(gm,coordinates,triangles,width,shape)
+  SUBROUTINE set_background_view(gm,coordinates,triangles,width,origin,shape)
       TYPE(gmsh_t), INTENT(IN) :: gm
-      REAL*8, INTENT(IN) :: coordinates(:,:),width(:)
+      REAL*8, INTENT(IN) :: coordinates(:,:),width(:),origin(2)
       INTEGER, INTENT(IN) :: triangles(:,:)
       REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:) ! Sxx, Sxy, Syy at each vertex
       REAL*8, PARAMETER :: coordinate_quantum = 1.d-11
@@ -625,6 +667,8 @@ CONTAINS
       DO cell=1,ntri
          offset = (cell-1)*stride
          xy = coordinate_quantum*ANINT(coordinates(triangles(cell,1:3),1:2)/coordinate_quantum)
+         xy(:,1) = xy(:,1)-origin(1)
+         xy(:,2) = xy(:,2)-origin(2)
          data(offset+1:offset+9) = [xy(:,1),xy(:,2),0.d0,0.d0,0.d0]
          offset = offset+9
          IF (PRESENT(shape)) THEN

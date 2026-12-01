@@ -59,6 +59,9 @@ def check_directional_edges(mesh, triangle_type=44, tangent=(1, 1)):
     lines = mesh.read_text().splitlines()
     rows = lines[lines.index("$Nodes") + 2:lines.index("$EndNodes")]
     nodes = {int(i): (float(x), float(y)) for i, x, y, _ in (row.split() for row in rows)}
+    for axis, lower, upper in [(0, 1.0, 1.1), (1, 0.0, 0.1)]:
+        values = [point[axis] for point in nodes.values()]
+        assert abs(min(values) - lower) < 1e-10 and abs(max(values) - upper) < 1e-10, "exported square moved"
     tx, ty = tangent
     triangles = 0
     along = across = 0.0
