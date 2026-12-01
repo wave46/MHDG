@@ -1,7 +1,7 @@
 MODULE adaptivity_general_module
     USE globals, ONLY: adapt, Mesh, uses_gradient_sizing, evaluator_gradient_estimator
     USE adaptivity_common_module, ONLY: adaptivity_console_output, calculate_h_map_elements, &
-         combine_h_target_ind_est, gmsh_create_from_h_target, save_copy_new_mesh
+         combine_h_target_ind_est, vertex_target_widths, gmsh_create_from_widths, save_copy_new_mesh
     USE adaptivity_alignment_module, ONLY: checkpoint_vertex_shapes
     USE solver_status, ONLY: solver_status_t, solve_success, solve_retry, agree_solver_status
     USE adaptivity_indicator_module, ONLY: apply_indicator
@@ -17,64 +17,51 @@ CONTAINS
     ! Prepare a candidate file; the caller installs it only after successful generation.
     SUBROUTINE adaptively_refine_mesh(mesh_name, count_adapt, order, status)
 #ifdef PARALL
-        USE Communications, only: gather_mesh, gather_elemental_values
+        USE Communications, ONLY: gather_mesh, gather_elemental_values
         USE MPI_OMP, ONLY: MPIvar
 #endif
         CHARACTER(1024), INTENT(IN) :: mesh_name
-        INTEGER, INTENT(IN) :: count_adapt
-        INTEGER, INTENT(IN) :: order
+        INTEGER, INTENT(IN) :: count_adapt, order
         TYPE(solver_status_t), INTENT(OUT) :: status
+        REAL*8 :: cell_targets(Mesh%Nelems)
         REAL*8, ALLOCATABLE :: shape(:,:), gradient_width(:), estimator_targets(:)
-        REAL*8 :: h_target_elements(SIZE(Mesh%T, 1))
 #ifdef PARALL
-        INTEGER, POINTER :: T_global(:, :), Tb_global(:,:)
-        REAL*8, POINTER :: X_global(:,:)
-        REAL*8, POINTER :: h_target_elements_global(:), estimator_targets_global(:)
-        NULLIFY(T_global, h_target_elements_global, estimator_targets_global, X_global)
+        INTEGER, POINTER :: triangles(:,:), boundary(:,:)
+        REAL*8, POINTER :: nodes(:,:), global_targets(:), global_estimator(:)
 #endif
+
         status = solver_status_t()
         CALL adaptivity_console_output()
         IF ((adapt%align_mesh .OR. uses_gradient_sizing(adapt%evaluator)) .AND. Mesh%elemType/=0) THEN
             status = solver_status_t(solve_retry,0,'Gradient adaptivity requires triangular donor elements')
             RETURN
         ENDIF
-        CALL calculate_mesh_targets(order,h_target_elements,shape,gradient_width,estimator_targets)
-
+        CALL calculate_mesh_targets(order,cell_targets,shape,gradient_width,estimator_targets)
 #ifdef PARALL
-        CALL gather_mesh(Mesh,T_global,X_global,Tb_global)
-        CALL gather_elemental_values(Mesh, h_target_elements, h_target_elements_global,allgather=.false.)
+        CALL gather_mesh(Mesh,triangles,nodes,boundary)
+        CALL gather_elemental_values(Mesh,cell_targets,global_targets,allgather=.false.)
+        NULLIFY(global_estimator)
         IF (ALLOCATED(estimator_targets)) &
-            CALL gather_elemental_values(Mesh,estimator_targets,estimator_targets_global,allgather=.false.)
-        IF (MPIvar%glob_id .EQ. 0) THEN
-            CALL gmsh_create_from_h_target(h_target_elements_global,X_global, T_global(:,:3), Tb_global, &
-                 order, status, shape, gradient_width, estimator_targets_global)
-#else
-            CALL gmsh_create_from_h_target(h_target_elements,Mesh%X, Mesh%T(:,:3), Mesh%Tb, &
-                 order, status, shape, gradient_width, estimator_targets)
-#endif
-            IF (status%outcome == solve_success) CALL save_copy_new_mesh(mesh_name, count_adapt)
-#ifdef PARALL
-        ENDIF
+            CALL gather_elemental_values(Mesh,estimator_targets,global_estimator,allgather=.false.)
+        IF (MPIvar%glob_id==0) CALL write_candidate(nodes,triangles(:,1:3),boundary,global_targets,global_estimator)
+        DEALLOCATE(triangles,nodes,boundary,global_targets)
+        IF (ASSOCIATED(global_estimator)) DEALLOCATE(global_estimator)
         CALL agree_solver_status(status)
+#else
+        CALL write_candidate(Mesh%X,Mesh%T(:,1:3),Mesh%Tb,cell_targets,estimator_targets)
 #endif
+    CONTAINS
+        SUBROUTINE write_candidate(nodes,corners,boundary,targets,estimator)
+            REAL*8, INTENT(IN) :: nodes(:,:), targets(:)
+            INTEGER, INTENT(IN) :: corners(:,:), boundary(:,:)
+            REAL*8, OPTIONAL, INTENT(IN) :: estimator(:)
+            REAL*8 :: width(SIZE(nodes,1))
 
-#ifdef PARALL
-        IF (ASSOCIATED(estimator_targets_global)) DEALLOCATE(estimator_targets_global)
-        DEALLOCATE(Tb_global)
-        IF (ASSOCIATED(T_global)) THEN
-            DEALLOCATE(T_global)
-            NULLIFY(T_global)
-        ENDIF
-        IF (ASSOCIATED(h_target_elements_global)) THEN
-            DEALLOCATE(h_target_elements_global)
-            NULLIFY(h_target_elements_global)
-        ENDIF
-        IF (ASSOCIATED(X_global)) THEN
-            DEALLOCATE(X_global)
-            NULLIFY(X_global)
-        ENDIF
-#endif
-    ENDSUBROUTINE adaptively_refine_mesh
+            CALL vertex_target_widths(targets,corners,width,gradient_width,estimator)
+            CALL gmsh_create_from_widths(width,nodes,corners,boundary,order,status,shape)
+            IF (status%outcome==solve_success) CALL save_copy_new_mesh(mesh_name,count_adapt)
+        END SUBROUTINE write_candidate
+    END SUBROUTINE adaptively_refine_mesh
 
     ! Element targets are either the existing sizes or upper bounds on gradient widths.
     SUBROUTINE calculate_mesh_targets(order,element_targets,shape,gradient_width,estimator_targets)
@@ -84,30 +71,28 @@ CONTAINS
         REAL*8, ALLOCATABLE :: inverse_length(:)
         REAL*8 :: current_length(Mesh%Nelems)
 
-        IF (uses_gradient_sizing(adapt%evaluator)) THEN
-            CALL checkpoint_vertex_shapes(shape,inverse_length)
-            ALLOCATE(gradient_width(SIZE(inverse_length)),source=adapt%mesh_size_max)
-            WHERE (inverse_length>0.d0) gradient_width = order*adapt%gradient_spacing_ratio/inverse_length
-            IF (.NOT.adapt%align_mesh) DEALLOCATE(shape)
-            ! Unmarked cells impose no upper bound on the gradient width.
-            element_targets = adapt%mesh_size_max
-            IF (adapt%shockcp_adapt==0 .AND. adapt%evaluator/=evaluator_gradient_estimator) RETURN
-        ELSEIF (adapt%align_mesh) THEN
-            CALL checkpoint_vertex_shapes(shape)
+        IF (.NOT.uses_gradient_sizing(adapt%evaluator)) THEN
+            IF (adapt%align_mesh) CALL checkpoint_vertex_shapes(shape)
+            CALL measure_donor_elements(current_length,shape)
+            CALL evaluate_adaptivity(current_length,order,element_targets)
+            RETURN
         ENDIF
 
+        CALL checkpoint_vertex_shapes(shape,inverse_length)
+        IF (.NOT.adapt%align_mesh) DEALLOCATE(shape)
+        ALLOCATE(gradient_width(SIZE(inverse_length)),source=adapt%mesh_size_max)
+        WHERE (inverse_length>0.d0) gradient_width = order*adapt%gradient_spacing_ratio/inverse_length
+        element_targets = adapt%mesh_size_max
+        IF (adapt%shockcp_adapt==0 .AND. adapt%evaluator/=evaluator_gradient_estimator) RETURN
+
         CALL measure_donor_elements(current_length,shape)
-        IF (ALLOCATED(gradient_width)) THEN
-            IF (adapt%evaluator==evaluator_gradient_estimator) THEN
-                ALLOCATE(estimator_targets(Mesh%Nelems))
-                CALL apply_estimator(current_length,order,estimator_targets)
-            ENDIF
-            IF (adapt%shockcp_adapt>0) THEN
-                CALL apply_indicator(current_length,element_targets)
-                WHERE (element_targets>=current_length) element_targets = adapt%mesh_size_max
-            ENDIF
-        ELSE
-            CALL evaluate_adaptivity(current_length,order,element_targets)
+        IF (adapt%evaluator==evaluator_gradient_estimator) THEN
+            ALLOCATE(estimator_targets(Mesh%Nelems))
+            CALL apply_estimator(current_length,order,estimator_targets)
+        ENDIF
+        IF (adapt%shockcp_adapt>0) THEN
+            CALL apply_indicator(current_length,element_targets)
+            WHERE (element_targets>=current_length) element_targets = adapt%mesh_size_max
         ENDIF
     END SUBROUTINE calculate_mesh_targets
 

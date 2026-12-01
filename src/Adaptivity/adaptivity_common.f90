@@ -21,7 +21,7 @@ MODULE adaptivity_common_module
   PUBLIC :: calculate_h_map_elements
   PUBLIC :: vertex_target_widths
   PUBLIC :: combine_h_target_ind_est
-  PUBLIC :: gmsh_create_from_h_target
+  PUBLIC :: gmsh_create_from_widths
   PUBLIC :: load_new_mesh_gmsh
   PUBLIC :: quicksort_int
   PUBLIC :: save_copy_new_mesh
@@ -111,12 +111,13 @@ CONTAINS
       INTEGER :: cell, corners(3)
 
       IF (PRESENT(gradient_width)) THEN
-         ! Each marked triangle constrains all three vertices of its linear Gmsh view.
-         width = gradient_width
          IF (PRESENT(estimator_targets)) THEN
             CALL averaged_target_widths(estimator_targets,triangles,width)
             width = MIN(width,gradient_width)
+         ELSE
+            width = gradient_width
          ENDIF
+         ! A marked triangle caps the width at each of its corners.
          DO cell=1,SIZE(triangles,1)
             corners = triangles(cell,1:3)
             width(corners) = MIN(width(corners),element_targets(cell))
@@ -569,19 +570,18 @@ CONTAINS
   ENDSUBROUTINE unique_stable
 
 
-  SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates,connectivity,boundary_faces,p_order,status,shape,gradient_width,estimator_targets)
-      REAL*8, INTENT(IN) :: h_target_on_elements(:)
+  SUBROUTINE gmsh_create_from_widths(width,vertices_coordinates,connectivity,boundary_faces,p_order,status,shape)
+      REAL*8, INTENT(IN) :: width(:)
       REAL*8, TARGET, INTENT(IN) :: vertices_coordinates(:,:)
       INTEGER, INTENT(IN) :: connectivity(:,:),boundary_faces(:,:),p_order
-      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:), gradient_width(:), estimator_targets(:)
+      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:)
       TYPE(solver_status_t), INTENT(OUT) :: status
       TYPE(gmsh_t) :: gm
-      REAL*8 :: width(SIZE(vertices_coordinates,1)),origin(2)
+      REAL*8 :: origin(2)
       REAL*8, ALLOCATABLE, TARGET :: local_xy(:,:)
       REAL*8, POINTER :: coordinates(:,:)
       LOGICAL :: use_bamg
 
-      CALL vertex_target_widths(h_target_on_elements,connectivity,width,gradient_width,estimator_targets)
       use_bamg = PRESENT(shape)
       CALL open_remesh_geometry(gm,use_bamg,origin)
       coordinates => vertices_coordinates
@@ -601,7 +601,7 @@ CONTAINS
          CALL gm%write('./res/temp.msh')
       ENDIF
       CALL gm%finalize()
-  END SUBROUTINE gmsh_create_from_h_target
+  END SUBROUTINE gmsh_create_from_widths
 
   SUBROUTINE open_remesh_geometry(gm,use_bamg,origin)
       TYPE(gmsh_t), INTENT(IN) :: gm

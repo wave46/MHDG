@@ -7,7 +7,7 @@ PROGRAM test_adaptive_element_limit
   USE iso_c_binding, ONLY: c_size_t
   USE gmsh, ONLY: gmsh_t
   USE reference_element, ONLY: create_reference_element
-  USE adaptivity_common_module, ONLY: gmsh_create_from_h_target, save_copy_new_mesh
+  USE adaptivity_common_module, ONLY: gmsh_create_from_widths, save_copy_new_mesh
   USE adaptivity_alignment_module, ONLY: checkpoint_vertex_shapes
   USE adaptivity_general_module, ONLY: adaptively_refine_mesh
   USE Main_utils, ONLY: adaptivity, mesh_name, order, count_adapt, restart_adapt, ir, Mesh_prec, &
@@ -117,7 +117,7 @@ PROGRAM test_adaptive_element_limit
         IF (adapt%alignment_max_stretch/=3.d0) ERROR STOP 'explicit stretch'
         samples = SPREAD([5.d0,-4.d0,5.d0]/9.d0,2,4)
         adapt%max_elements = 5000
-        CALL gmsh_create_from_h_target([.005d0,.005d0],coordinates,Mesh%T,Mesh%Tb,8,status,samples)
+        CALL gmsh_create_from_widths([.005d0,.005d0,.005d0,.005d0],coordinates,Mesh%T,Mesh%Tb,8,status,samples)
         IF (status%outcome/=solve_success) ERROR STOP 'directional P8 candidate rejected'
         CALL mesh_reader%initialize()
         CALL mesh_reader%option%setNumber('General.Verbosity',0.d0)
@@ -128,7 +128,7 @@ PROGRAM test_adaptive_element_limit
         IF (candidate_count<=1) ERROR STOP 'missing P8 triangles'
         CALL save_copy_new_mesh(mesh_name,1)
         adapt%max_elements = 1
-        CALL gmsh_create_from_h_target([.005d0,.005d0],coordinates,Mesh%T,Mesh%Tb,8,status,samples)
+        CALL gmsh_create_from_widths([.005d0,.005d0,.005d0,.005d0],coordinates,Mesh%T,Mesh%Tb,8,status,samples)
         CALL assert_cap_rejection(status)
      ENDIF
   ELSEIF (mode == 'native') THEN
