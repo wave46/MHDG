@@ -198,8 +198,8 @@ supplies the magnetic/current trajectory and control templates. Its checks are:
 - `moving_equilibrium_parallel`: retain the short puff-feedback MPI1/OMP1 versus
   MPI4/OMP1 comparison, without another golden reference.
 
-All other ME workflows use MPI4/OMP4. Newton solution files are disabled
-(`saveNR=false`); accepted timestep files remain available. The 80 ms and short
+All other ME workflows use MPI4/OMP4. With both `saveNR` and `saveNR_debug`
+off, these workflows write accepted timestep files only. The 80 ms and short
 controller recipes retain legacy stepping with temporal reduction/growth and
 prediction explicitly disabled. The 80 ms recipe keeps seven constant steps to
 0.56 s; the canonical data explicitly holds the 0.50 s equilibrium through

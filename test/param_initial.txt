@@ -49,7 +49,8 @@
                                         ! 3 - Threshold with filtering (substitute with numer%thr or numer%thrpre)
     filter              = .false.       ! Filter solution to avoid oscillation in empty zones
     ckeramp             = .false.       ! check the error amplification in the linear system solution (for very ill-conditioned matrices)
-    saveNR              = .true.        ! save each N-R iterations
+    saveNR              = .true.        ! Save Newton snapshots by NR iteration
+    saveNR_debug        = .false.       ! Keep each Newton snapshot by timestep, refinement and NR iteration
     gmsh2h5		= .false.	! convert the gmsh read in input to hdf5 format
     !***** N-Gamma-Vorticity model
     fixdPotLim          = .false.       ! Fix potential at the floating potential on the limiter

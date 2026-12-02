@@ -4,9 +4,9 @@ PROGRAM test_me_restart
   USE time_stepping, ONLY: next_physical_time, ensure_time_history_capacity
   USE time_stepping, ONLY: schedule_half_step, remove_reached_target, update_timestep_growth, reset_timestep_growth
   USE in_out, ONLY: HDF5_load_solution, HDF5_load_mesh_from_solution, save_feedback_state, load_feedback_state
-  USE in_out, ONLY: save_time_step_state
+  USE in_out, ONLY: save_time_step_state, create_solution_file
   USE GMSH_io_module, ONLY: load_gmsh_mesh
-  USE Main_utils, ONLY: check_input_arguments, mesh_name, mesh_input_name, save_name, setSolName
+  USE Main_utils, ONLY: check_input_arguments, mesh_name, mesh_input_name, save_name, setSolName, count_adapt
   USE Main_utils, ONLY: prepare_time_step, initialize_solu0_uiter_uconv, update_time_dependent_inputs
   USE Main_utils, ONLY: accepted_step_state_t
   USE Main_utils, ONLY: apply_newton_prediction, measure_predictor_rate_change, restart_adapt
@@ -280,7 +280,9 @@ PROGRAM test_me_restart
 CONTAINS
   SUBROUTINE check_output_names()
     CHARACTER(LEN=1024) :: base, name, previous
-    INTEGER :: saved_frequency
+    CHARACTER(:), ALLOCATABLE :: filename
+    INTEGER(HID_T) :: snapshot
+    INTEGER :: saved_frequency, saved_step, saved_refinements, repeat
     LOGICAL :: saved_legacy
 
     saved_frequency = utils%freqsave
@@ -308,6 +310,40 @@ CONTAINS
     CALL setSolName(name, mesh_name, 2, .FALSE., .TRUE.)
     IF (name /= TRIM(base)//'_NR0002') ERROR STOP 'Newton diagnostics gained a physical step index'
 
+    saved_step = time%it
+    saved_refinements = count_adapt
+    switch%saveNR_debug = .TRUE.
+    time%it = 6
+    count_adapt = 0
+    CALL setSolName(name, mesh_name, 1, .FALSE., .TRUE.)
+    IF (name /= TRIM(base)//'_0006_REF0000_NR0001') ERROR STOP 'initial debug snapshot'
+    time%legacy_input = .TRUE.
+    count_adapt = 1
+    CALL setSolName(name, mesh_name, 1, .FALSE., .TRUE.)
+    IF (name /= TRIM(base)//'_0006_REF0001_NR0001') ERROR STOP 'repeated NR after refinement or freqsave alias'
+    time%it = 10000
+    CALL setSolName(name, mesh_name, 1, .FALSE., .TRUE.)
+    IF (name /= TRIM(base)//'_10000_REF0001_NR0001') ERROR STOP 'debug timestep above 9999'
+    CALL setSolName(name, mesh_name, 10, .TRUE., .FALSE.)
+    IF (name /= TRIM(base)//'_0002') ERROR STOP 'debug option renamed accepted output'
+
+    ! Replaying the same tuple must preserve the first file and earlier retries.
+    DO repeat=0,2
+       filename = 'debug_snapshot.h5'
+       CALL create_solution_file(filename, snapshot, ierr, keep_existing=.TRUE.)
+       SELECT CASE (repeat)
+       CASE (0)
+          IF (filename /= 'debug_snapshot.h5') ERROR STOP 'unexpected first snapshot name'
+       CASE (1)
+          IF (filename /= 'debug_snapshot_repeat0001.h5') ERROR STOP 'first retry collision'
+       CASE (2)
+          IF (filename /= 'debug_snapshot_repeat0002.h5') ERROR STOP 'second retry collision'
+       END SELECT
+       CALL HDF5_close(snapshot)
+    ENDDO
+    switch%saveNR_debug = .FALSE.
+    time%it = saved_step
+    count_adapt = saved_refinements
     utils%freqsave = saved_frequency
     time%legacy_input = saved_legacy
   END SUBROUTINE check_output_names
@@ -397,6 +433,9 @@ CONTAINS
 
     CALL load_gmsh_mesh('inputs/unit_mesh_P1.msh', 0)
     refElPol%Nnodes2D = 3
+    ! The predictor checks neutral density at the centroid of this P1 triangle.
+    refElPol%Ngauss2d = 1
+    ALLOCATE(refElPol%N2D(1,3), SOURCE=1.d0/3.d0)
     ALLOCATE(sol%u(3*phys%Neq))
     sol%u = 0.d0
 #ifdef PARALL

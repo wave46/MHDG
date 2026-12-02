@@ -933,9 +933,9 @@ CONTAINS
             checkpoint_allowed=physical_iterate_valid)
     ENDIF
     ! Save solution
-    IF (switch%saveNR) THEN
+    IF (switch%saveNR .OR. switch%saveNR_debug) THEN
        CALL setSolName(save_name, mesh_name, ir, .FALSE., .TRUE.)
-       CALL HDF5_save_solution(save_name)
+       CALL HDF5_save_solution(save_name, keep_existing=switch%saveNR_debug)
     END IF
 
     ! Check convergence of Newton-Raphson
@@ -1659,6 +1659,7 @@ CONTAINS
     INTEGER, INTENT(IN)                  :: it
     LOGICAL, INTENT(IN)                  :: convNR, convT
     CHARACTER(LEN=20)                 :: Num
+    CHARACTER(LEN=48)                 :: debug_suffix
     INTEGER                             :: l, i, output_step
 
     ! At the beginning, the save name is the mesh name..
@@ -1702,6 +1703,10 @@ CONTAINS
 #endif
     ! Complete the save name: if not converged the NR, I put NR + the iteration number
     IF (.NOT. convNR) THEN
+       IF (switch%saveNR_debug) THEN
+          WRITE(debug_suffix,'(A,I0.4,A,I0.4)') '_', time%it, '_REF', count_adapt
+          save_name = TRIM(save_name)//TRIM(debug_suffix)
+       ENDIF
        WRITE (Num, "(I0.4)") it
        save_name = TRIM(save_name)//"_NR"//TRIM(Num)
     END IF

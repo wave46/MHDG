@@ -35,7 +35,7 @@ SUBROUTINE READ_input()
 
   LOGICAL               :: driftdia,driftexb, axisym, steady,dotiming,psdtime,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt
   LOGICAL               :: ckeramp,saveNR,filter,saveTau,transport_1d,lstiming,fixdPotLim,dirivortcore,dirivortlim,convvort,logrho
-  LOGICAL               :: check_neutral_positivity
+  LOGICAL               :: check_neutral_positivity, saveNR_debug
   LOGICAL               :: valid_wall_recycling
   INTEGER               :: thresh, difcor, tis, stab,pertini,init,order_2d
   INTEGER               :: itmax, itrace, rest, istop, sollib, kspitrace,rprecond, Nrprecond, kspitmax, kspnorm, gmresres,mglevels,mgtypeform
@@ -145,7 +145,7 @@ SUBROUTINE READ_input()
   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym,external_heating, impurity_radiation, init, driftdia, driftexb, testcase, OhmicSrc, ME,diff_reverse_Ip, target_variable, RMP, Ripple, psdtime, diffred, diffmin, &
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
        & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
-       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d
+       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d,saveNR_debug
   NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
@@ -228,6 +228,8 @@ SUBROUTINE READ_input()
   bcflags = 0
   bohmtypebc = 0 ! Compatibility input; alternative Bohm assemblers are retired.
   saveTau = .FALSE. ! Compatibility input; Gauss-point text dumps are retired.
+  saveNR = .FALSE.
+  saveNR_debug = .FALSE.
   ! Retired density-limiter inputs, accepted for old parameter files.
   limrho = 0
   minrho = 0.d0
@@ -600,6 +602,7 @@ SUBROUTINE READ_input()
   switch%filter           = filter
   switch%ckeramp          = ckeramp
   switch%saveNR           = saveNR
+  switch%saveNR_debug     = saveNR_debug
   switch%transport_1d = transport_1d
   switch%gmsh2h5          = gmsh2h5
   switch%fixdPotLim       = fixdPotLim
@@ -1142,6 +1145,7 @@ SUBROUTINE READ_input()
      PRINT *, '                - filter:                                             ', filter
      PRINT *, '                - ckeramp:                                            ', ckeramp
      PRINT *, '                - saveNR:                                             ', saveNR
+     PRINT *, '                - saveNR_debug:                                       ', saveNR_debug
      PRINT *, '                - transport_1d:                          ', transport_1d
      PRINT *, '                - transport_model_path:                  ', TRIM(ADJUSTL(input%transport_model_path))
      PRINT *, '                - rho_core (transport model):            ', transport_model_input%rho_core

@@ -437,6 +437,7 @@ MODULE types
      LOGICAL :: filter  ! Filter solution to avoid oscillation in empty zones
      LOGICAL :: ckeramp ! Chech the error amplification in the linear system solution (for very ill-conditioned matrices)
      LOGICAL :: saveNR  ! Save solution at each NR iteration
+     LOGICAL :: saveNR_debug = .FALSE. ! Keep NR snapshots by timestep and refinement
      LOGICAL :: transport_1d ! Save reduced 1D flux-surface profiles with solution output
      LOGICAL :: fixdPotLim
      LOGICAL :: dirivortcore

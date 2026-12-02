@@ -503,7 +503,7 @@ CONTAINS
   !**********************************************************************
   ! Save solution in HDF5 file format
   !**********************************************************************
-  SUBROUTINE HDF5_save_solution(fname)
+  SUBROUTINE HDF5_save_solution(fname, keep_existing)
 
 #ifdef PARALL
     USE communications, ONLY: gather_mesh, gather_solution, gather_additional, &
@@ -512,7 +512,8 @@ CONTAINS
     IMPLICIT NONE
 
     CHARACTER(LEN=*)        :: fname
-    CHARACTER(len=1000)     :: fname_complete
+    LOGICAL, OPTIONAL, INTENT(IN) :: keep_existing
+    CHARACTER(:), ALLOCATABLE :: fname_complete
     INTEGER(HID_T)          :: file_id, group_id1
     INTEGER                 :: ierr
 
@@ -553,7 +554,7 @@ CONTAINS
 
 #ifndef PARALL
     ! Create file
-    CALL HDF5_create(fname_complete, file_id, ierr)
+    CALL create_solution_file(fname_complete, file_id, ierr, keep_existing)
 
     ! Save simulation parameters
     CALL save_simulation_parameters()
@@ -711,7 +712,7 @@ CONTAINS
     ! save to file
     IF (MPIvar%glob_id .EQ. 0) THEN
 
-       CALL HDF5_create(fname_complete, file_id, ierr)
+       CALL create_solution_file(fname_complete, file_id, ierr, keep_existing)
 
        IF (switch%steady .OR. switch%psdtime) THEN
           CALL HDF5_integer_saving(file_id,0,'it')
@@ -1304,6 +1305,7 @@ CONTAINS
       CALL HDF5_logical_saving(group_id2, switch%filter, 'filter')
       CALL HDF5_logical_saving(group_id2, switch%ckeramp, 'ckeramp')
       CALL HDF5_logical_saving(group_id2, switch%saveNR, 'saveNR')
+      IF (switch%saveNR_debug) CALL HDF5_logical_saving(group_id2, switch%saveNR_debug, 'saveNR_debug')
       CALL HDF5_logical_saving(group_id2, switch%fixdPotLim, 'fixdPotLim')
       CALL HDF5_logical_saving(group_id2, switch%dirivortcore, 'dirivortcore')
       CALL HDF5_logical_saving(group_id2, switch%dirivortlim, 'dirivortlim')
@@ -1395,6 +1397,42 @@ CONTAINS
     ENDSUBROUTINE save_simulation_parameters
 
   ENDSUBROUTINE HDF5_save_solution
+
+  SUBROUTINE create_solution_file(filename, file_id, ierr, keep_existing)
+    CHARACTER(:), ALLOCATABLE, INTENT(INOUT) :: filename
+    INTEGER(HID_T), INTENT(OUT) :: file_id
+    INTEGER, INTENT(OUT) :: ierr
+    LOGICAL, OPTIONAL, INTENT(IN) :: keep_existing
+    CHARACTER(:), ALLOCATABLE :: stem
+    CHARACTER(20) :: suffix
+    INTEGER :: repeat
+    LOGICAL :: exclusive, exists
+
+    exclusive = .FALSE.
+    IF (PRESENT(keep_existing)) exclusive = keep_existing
+    IF (.NOT. exclusive) THEN
+       CALL HDF5_create(filename, file_id, ierr)
+       RETURN
+    ENDIF
+
+    ! A timestep retry or predictor fallback can repeat the same step, mesh and NR.
+    stem = filename(:LEN(filename)-3) ! strip .h5
+    CALL H5open_f(ierr)
+    DO repeat = 0, HUGE(repeat)-1
+       IF (repeat > 0) THEN
+          WRITE(suffix,'(A,I0.4)') '_repeat', repeat
+          filename = stem//TRIM(suffix)//'.h5'
+       ENDIF
+       INQUIRE(FILE=filename, EXIST=exists)
+       IF (exists) CYCLE
+       CALL H5Fcreate_f(filename, H5F_ACC_EXCL_F, file_id, ierr)
+       IF (ierr == 0) RETURN
+       INQUIRE(FILE=filename, EXIST=exists)
+       IF (.NOT. exists) EXIT
+    ENDDO
+    WRITE(*,'(2A)') 'Could not create NR debug snapshot ', filename
+    ERROR STOP 1
+  END SUBROUTINE create_solution_file
 
   SUBROUTINE HDF5_load_mesh_from_solution(fname)
     !*************************************

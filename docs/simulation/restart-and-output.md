@@ -87,6 +87,16 @@ directory. A positive `freqsave` in `UTILS_LST` writes every specified number
 of accepted steps; startup and final output are independent of this frequency.
 `saveNR` in `SWITCH_LST` enables intermediate Newton output.
 
+Set `saveNR_debug = .true.` in `SWITCH_LST` to keep each Newton snapshot in
+any run that uses the Newton solver, including initialization, steady-state,
+diffusion-reduction and transient runs. This switch enables the writes on its
+own and defaults to `.false.`. For example, `…_0007_REF0001_NR0002.h5` is Newton
+iteration 2 at timestep 7 after the first mesh refinement of this launch.
+The timestep matches the solver log even when `freqsave` skips that step.
+`REF0000` denotes zero refinements since launch. When the same filename
+already exists, the writer appends `_repeat0001`, then `_repeat0002`, and so on.
+Snapshots contain completed Newton updates. A rejected trial is reported in the log.
+
 For explicit physical modes, the filename's step label is the accepted
 numerical index, with at least four digits:
 
@@ -96,7 +106,7 @@ numerical index, with at least four digits:
 | Accepted step 6 | `_0006` | Numerical step 6, regardless of save frequency or magnetic-frame index |
 | Run finishes at accepted step 7 | `_0007` | Final solution is always written, even if `freqsave` skips step 7 |
 | Accepted step 10000 | `_10000` | Indices expand beyond four digits |
-| Newton iteration 2 | `_NR0002` | Intermediate iterate; overwritten at that iteration in subsequent steps |
+| Newton iteration 2 with `saveNR` alone | `_NR0002` | Subsequent steps overwrite the snapshot for this iteration |
 
 For example, with `freqsave = 5` and a run ending at step 7, regular output
 is written at step 5 and the final solution at step 7 (`_0007`). If the run
