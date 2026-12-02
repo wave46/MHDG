@@ -617,8 +617,8 @@ CONTAINS
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, OPTIONAL, INTENT(IN) :: predicted
-    LOGICAL :: use_prediction, species_rejected
-    INTEGER :: damping_mesh, mesh_iteration
+    LOGICAL :: use_prediction, species_rejected, restart_refinement
+    INTEGER :: next_ir
     TYPE(hdg_residual_t) :: residual
 
     result = newton_result_t()
@@ -630,11 +630,9 @@ CONTAINS
     IF (.NOT. use_prediction) CALL update_uiter()
     errNR = HUGE(1.d0)
     ir = 1
-    damping_mesh = count_adapt
-    mesh_iteration = 0
     DO WHILE (ir <= numer%nrp)
        result%iterations = result%iterations+1
-       CALL update_dumpnr(damping_mesh, mesh_iteration)
+       CALL update_dumpnr()
        CALL assemble_newton_system(result%status,residual)
        IF (result%status%outcome /= solve_success) THEN
           IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
@@ -649,6 +647,7 @@ CONTAINS
           ENDIF
        ENDIF
 #endif
+       restart_refinement = adapt%adaptivity .AND. restart_adapt
        CALL compute_newton_update(result%status,residual,accepted,species_rejected)
        IF (species_rejected) THEN
           IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
@@ -688,6 +687,7 @@ CONTAINS
           result%status = solver_status_t(solve_retry,0,'Predicted Newton solve requires mesh refinement')
           RETURN
        ENDIF
+       next_ir = next_newton_iteration(restart_refinement)
        CALL update_newton_checkpoint_and_refine(result%status,accepted)
        IF (result%status%outcome /= solve_success) RETURN
 
@@ -696,7 +696,7 @@ CONTAINS
           WRITE(6,*) ' '
           WRITE(6,*) ' '
        ENDIF
-       ir = ir+1
+       ir = next_ir
     ENDDO
     result%iteration_limit_reached = .TRUE.
     result%status = solver_status_t(solve_retry, 0, 'Newton iteration limit reached')
@@ -1003,7 +1003,6 @@ CONTAINS
        ENDIF
        CALL update_uconv_qconv(sol%u, sol%q)
        CALL update_newton_reference()
-       ir_check = 0
        CALL free_mesh_loc(Mesh_prec)
        CALL deep_copy_mesh_struct(Mesh, Mesh_prec)
        ir = 1
@@ -1052,7 +1051,7 @@ CONTAINS
     ! Call adaptivity if one of the following conditions is respected
     IF (newton_mesh_refinement_requested()) THEN
 
-       IF (adapt%osc_adapt .AND. max_osc .GT. adapt%osc_tol) THEN
+       IF (oscillation_refinement_requested()) THEN
           IF (.NOT. prepare_oscillation_refinement()) THEN
              IF (MPIvar%glob_id .EQ. 0) THEN
                 WRITE(*,*) 'Oscillation refinement stopped: per-timestep refinement limit reached: ', &
@@ -1070,7 +1069,7 @@ CONTAINS
                ' of ', adapt%max_oscillation_refinements, ')'
        ENDIF
 
-       CALL adaptivity(preserve_history=adapt%osc_adapt .AND. max_osc .GT. adapt%osc_tol,accepted=accepted,status=status)
+       CALL adaptivity(preserve_history=oscillation_refinement_requested(),accepted=accepted,status=status)
        IF (status%outcome /= solve_success) RETURN
 
        IF((adapt%NR_adapt) .AND. (MOD(ir,adapt%freq_NR_adapt) .EQ. 0)) THEN
@@ -1087,22 +1086,26 @@ CONTAINS
        ! The separately projected u0 remains the time-discretization history.
        CALL update_newton_reference()
 
-       IF(ir_check .NE. numer%nrp) THEN
-          ir = ir_check
-       ELSE
-          ir = 0
-       ENDIF
-
        CALL free_mesh_loc(Mesh_prec)
        CALL deep_copy_mesh_struct(Mesh, Mesh_prec)
 
     ENDIF
   END SUBROUTINE update_newton_checkpoint_and_refine
 
+  LOGICAL FUNCTION oscillation_refinement_requested() RESULT(requested)
+    requested = adapt%adaptivity .AND. adapt%osc_adapt .AND. max_osc > adapt%osc_tol
+  END FUNCTION oscillation_refinement_requested
+
+  INTEGER FUNCTION next_newton_iteration(restart_refinement) RESULT(next_ir)
+    LOGICAL, INTENT(IN) :: restart_refinement
+    ! Only a purely scheduled NR refinement continues the current Newton sequence.
+    next_ir = ir + 1
+    IF (restart_refinement .OR. oscillation_refinement_requested()) next_ir = 1
+  END FUNCTION next_newton_iteration
+
   LOGICAL FUNCTION newton_mesh_refinement_requested() RESULT(requested)
-    requested = adapt%adaptivity .AND. ( &
-         (adapt%osc_adapt .AND. max_osc > adapt%osc_tol) .OR. &
-         (adapt%NR_adapt .AND. MOD(ir,adapt%freq_NR_adapt) == 0))
+    requested = oscillation_refinement_requested() .OR. &
+         (adapt%adaptivity .AND. adapt%NR_adapt .AND. MOD(ir,adapt%freq_NR_adapt) == 0)
   END FUNCTION newton_mesh_refinement_requested
 
   SUBROUTINE exit_if_restart_complete()
@@ -1494,6 +1497,7 @@ CONTAINS
 
     ! Extract new trace solution
     CALL update_solution_arrays()
+    ir_check = 0  ! The projected checkpoint is the initial state on this mesh.
 
     ! Rescale back to adimensional values
     Mesh%X = Mesh%X/phys%lscale
@@ -2101,16 +2105,9 @@ CONTAINS
     sol%q_conv = q_conv
   ENDSUBROUTINE update_uconv_qconv
 
-  SUBROUTINE update_dumpnr(damping_mesh, mesh_iteration)
-    INTEGER, INTENT(INOUT) :: damping_mesh, mesh_iteration
-    ! A projected iterate starts a fresh damping schedule even when ir resumes from a checkpoint.
-    IF (damping_mesh /= count_adapt) THEN
-       damping_mesh = count_adapt
-       mesh_iteration = 0
-    ENDIF
-    mesh_iteration = mesh_iteration + 1
+  SUBROUTINE update_dumpnr()
     numer%dumpnr = numer%dumpnr_min+(numer%dumpnr_max-numer%dumpnr_min)/2.* &
-         (1+TANH((mesh_iteration-numer%dumpnr_n0)/numer%dumpnr_width))
+         (1+TANH((ir-numer%dumpnr_n0)/numer%dumpnr_width))
   ENDSUBROUTINE update_dumpnr
 
    SUBROUTINE update_delta_te(te,rho_poloidal)

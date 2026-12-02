@@ -1,6 +1,7 @@
 PROGRAM test_exchange_domain
   USE globals
-  USE Main_utils, ONLY: limit_species_trial, update_dumpnr, ir, count_adapt, check_temperature_exchange_domain, check_newton_convergence, &
+  USE Main_utils, ONLY: limit_species_trial, update_dumpnr, ir, check_temperature_exchange_domain, check_newton_convergence, &
+       next_newton_iteration, newton_mesh_refinement_requested, max_osc, &
        newton_candidate_is_acceptable, handle_newton_result, newton_result_t, solve_nonlinear_system, &
        physical_iterate_valid, physical_solution_is_admissible, seed_divergence_checkpoint, divergence_checkpoint_available, &
        divergence_refinements, uiter, uiter_best, qiter_best, errNR, nb_args
@@ -33,6 +34,7 @@ PROGRAM test_exchange_domain
   CALL check_backtrack_floor()
   CALL check_neutral_trials()
   CALL check_consecutive_backtracks()
+  CALL check_refinement_numbering()
   CALL check_single_species_undershoots()
   CALL check_invalid_states()
   CALL check_nonfinite_states()
@@ -114,18 +116,16 @@ CONTAINS
   SUBROUTINE check_consecutive_backtracks()
     TYPE(solver_status_t) :: status
     REAL*8 :: previous(10), trial(10), scheduled, expected
-    INTEGER :: step, damping_mesh, mesh_iteration
+    INTEGER :: step
 
     CALL set_uniform_state(state(1.d0,0.d0,1.d0,1.d0))
     previous=sol%u
     numer%dumpnr_min=.5d0
     numer%dumpnr_max=1.d0
     numer%dumpnr_n0=2.d0
-    damping_mesh=count_adapt
-    mesh_iteration=0
     DO step=1,3
        ir=step
-       CALL update_dumpnr(damping_mesh,mesh_iteration)
+       CALL update_dumpnr()
        scheduled=.75d0+.25d0*TANH(REAL(step-2,8))
        trial=previous
        trial(4::5)=previous(4::5)+.1d0
@@ -142,19 +142,40 @@ CONTAINS
             ERROR STOP 'consecutive species backtracks lost the Newton schedule'
        previous=(1.d0-numer%dumpnr)*previous+numer%dumpnr*trial
     ENDDO
-    ! Scheduled refinement continues the NR numbering on the new mesh.
-    count_adapt=count_adapt+1
-    DO step=1,2
-       ir=ir+1
-       CALL update_dumpnr(damping_mesh,mesh_iteration)
-       expected=.75d0+.25d0*TANH(REAL(step-2,8))
-       IF (ABS(numer%dumpnr-expected)>1.d-14) ERROR STOP 'Newton damping did not restart on the refined mesh'
+  END SUBROUTINE check_consecutive_backtracks
+
+  SUBROUTINE check_refinement_numbering()
+    INTEGER :: step
+    numer%dumpnr_min=.5d0
+    numer%dumpnr_max=1.d0
+    numer%dumpnr_n0=2.d0
+    adapt%adaptivity=.TRUE.
+    adapt%NR_adapt=.TRUE.
+    adapt%freq_NR_adapt=5
+    adapt%osc_adapt=.TRUE.
+    adapt%osc_tol=-3.d0
+    max_osc=-100.d0
+    ir=5
+    IF (.NOT.newton_mesh_refinement_requested()) ERROR STOP 'scheduled NR refinement skipped'
+    IF (next_newton_iteration(.TRUE.)/=1) ERROR STOP 'restart refinement did not reset NR'
+    ir=next_newton_iteration(.FALSE.)
+    CALL update_dumpnr()
+    IF (ir/=6 .OR. ABS(numer%dumpnr-(.75d0+.25d0*TANH(4.d0)))>1.d-14) &
+         ERROR STOP 'scheduled refinement must continue NR numbering and damping'
+
+    max_osc=-2.d0
+    DO step=4,5
+       ir=step
+       IF (.NOT.newton_mesh_refinement_requested()) ERROR STOP 'oscillation refinement skipped'
+       IF (next_newton_iteration(.FALSE.)/=1) ERROR STOP 'oscillation recovery must restart NR, even on a scheduled iteration'
     ENDDO
-    count_adapt=count_adapt-1
+    ir=next_newton_iteration(.FALSE.)
+    CALL update_dumpnr()
+    IF (ABS(numer%dumpnr-(.75d0+.25d0*TANH(-1.d0)))>1.d-14) ERROR STOP 'oscillation recovery lost step-1 damping'
     numer%dumpnr_min=1.d0
     numer%dumpnr_n0=0.d0
-    CALL update_dumpnr(damping_mesh,mesh_iteration)
-  END SUBROUTINE check_consecutive_backtracks
+    CALL update_dumpnr()
+  END SUBROUTINE check_refinement_numbering
 
   SUBROUTINE check_single_species_undershoots()
     CALL set_uniform_state(state(1.d0,0.d0,2.d0,-.1d0))
