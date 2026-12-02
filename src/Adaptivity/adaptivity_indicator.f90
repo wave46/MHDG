@@ -161,9 +161,6 @@ CONTAINS
     allow_checkpoint = .TRUE.
     IF (PRESENT(checkpoint_allowed)) allow_checkpoint = checkpoint_allowed
     IF(max_osc .LE. adapt%osc_check .AND. allow_checkpoint) THEN
-       IF(MPIvar%glob_id .EQ. 0) THEN
-          WRITE(*,*) "Solution saved as checkpoint."
-       ENDIF
        IF(SIZE(sol%u_conv) .NE. SIZE(sol%u)) THEN
           DEALLOCATE(sol%u_conv)
           DEALLOCATE(sol%q_conv)

@@ -1,6 +1,6 @@
 PROGRAM test_exchange_domain
   USE globals
-  USE Main_utils, ONLY: limit_species_trial, update_dumpnr, ir, check_temperature_exchange_domain, check_newton_convergence, &
+  USE Main_utils, ONLY: limit_species_trial, update_dumpnr, ir, count_adapt, check_temperature_exchange_domain, check_newton_convergence, &
        newton_candidate_is_acceptable, handle_newton_result, newton_result_t, solve_nonlinear_system, &
        physical_iterate_valid, physical_solution_is_admissible, seed_divergence_checkpoint, divergence_checkpoint_available, &
        divergence_refinements, uiter, uiter_best, qiter_best, errNR, nb_args
@@ -114,16 +114,18 @@ CONTAINS
   SUBROUTINE check_consecutive_backtracks()
     TYPE(solver_status_t) :: status
     REAL*8 :: previous(10), trial(10), scheduled, expected
-    INTEGER :: step
+    INTEGER :: step, damping_mesh, mesh_iteration
 
     CALL set_uniform_state(state(1.d0,0.d0,1.d0,1.d0))
     previous=sol%u
     numer%dumpnr_min=.5d0
     numer%dumpnr_max=1.d0
     numer%dumpnr_n0=2.d0
+    damping_mesh=count_adapt
+    mesh_iteration=0
     DO step=1,3
        ir=step
-       CALL update_dumpnr()
+       CALL update_dumpnr(damping_mesh,mesh_iteration)
        scheduled=.75d0+.25d0*TANH(REAL(step-2,8))
        trial=previous
        trial(4::5)=previous(4::5)+.1d0
@@ -140,9 +142,18 @@ CONTAINS
             ERROR STOP 'consecutive species backtracks lost the Newton schedule'
        previous=(1.d0-numer%dumpnr)*previous+numer%dumpnr*trial
     ENDDO
+    ! Scheduled refinement continues the NR numbering on the new mesh.
+    count_adapt=count_adapt+1
+    DO step=1,2
+       ir=ir+1
+       CALL update_dumpnr(damping_mesh,mesh_iteration)
+       expected=.75d0+.25d0*TANH(REAL(step-2,8))
+       IF (ABS(numer%dumpnr-expected)>1.d-14) ERROR STOP 'Newton damping did not restart on the refined mesh'
+    ENDDO
+    count_adapt=count_adapt-1
     numer%dumpnr_min=1.d0
     numer%dumpnr_n0=0.d0
-    CALL update_dumpnr()
+    CALL update_dumpnr(damping_mesh,mesh_iteration)
   END SUBROUTINE check_consecutive_backtracks
 
   SUBROUTINE check_single_species_undershoots()

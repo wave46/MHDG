@@ -618,6 +618,7 @@ CONTAINS
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, OPTIONAL, INTENT(IN) :: predicted
     LOGICAL :: use_prediction, species_rejected
+    INTEGER :: damping_mesh, mesh_iteration
     TYPE(hdg_residual_t) :: residual
 
     result = newton_result_t()
@@ -629,8 +630,11 @@ CONTAINS
     IF (.NOT. use_prediction) CALL update_uiter()
     errNR = HUGE(1.d0)
     ir = 1
+    damping_mesh = count_adapt
+    mesh_iteration = 0
     DO WHILE (ir <= numer%nrp)
        result%iterations = result%iterations+1
+       CALL update_dumpnr(damping_mesh, mesh_iteration)
        CALL assemble_newton_system(result%status,residual)
        IF (result%status%outcome /= solve_success) THEN
           IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
@@ -717,8 +721,6 @@ CONTAINS
     TYPE(solver_status_t), INTENT(OUT) :: status
     TYPE(hdg_residual_t), INTENT(OUT) :: residual
     status=solver_status_t()
-    ! update nonconstant dumping factor
-    CALL update_dumpnr()
 
     IF (MPIvar%glob_id .EQ. 0) THEN
        WRITE (6, *) "***** NR iteration: ", ir, "*****"
@@ -972,6 +974,7 @@ CONTAINS
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(solver_status_t), INTENT(INOUT) :: status
     TYPE(solver_status_t) :: adaptation_status
+    CHARACTER(40) :: reason
     IF (.NOT. physical_iterate_valid .AND. MPIvar%glob_id .EQ. 0) THEN
        IF (errNR .LT. numer%tNR) THEN
           WRITE(*,*) 'NR residual converged, but solution is physically inadmissible; requesting refinement.'
@@ -983,12 +986,12 @@ CONTAINS
     IF (recovered) THEN
        IF (MPIvar%glob_id .EQ. 0) THEN
           IF (.NOT. physical_iterate_valid .AND. errNR .LE. numer%div) THEN
-             WRITE(*,*) 'NR physical admissibility recovery: refining from best admissible iterate; retry ', &
-                  divergence_refinements, ' of ', adapt%max_divergence_refinements
+             reason = 'NR physical admissibility recovery'
           ELSE
-             WRITE(*,*) 'NR divergence: refining from best physically admissible iterate; retry ', &
-                  divergence_refinements, ' of ', adapt%max_divergence_refinements
+             reason = 'NR divergence'
           ENDIF
+          WRITE(*,'(3A,I0,A,I0,A)') TRIM(reason)//': refining from ', TRIM(newton_checkpoint_name(ir_adapt)), &
+               ' (retry ', divergence_refinements, ' of ', adapt%max_divergence_refinements, ')'
        ENDIF
        ! Reload this attempt's equilibrium, without advancing the
        ! physical timestep or updating the puff/feedback controller.
@@ -1019,6 +1022,16 @@ CONTAINS
     ENDIF
   END FUNCTION recover_newton_divergence
 
+  FUNCTION newton_checkpoint_name(iteration) RESULT(name)
+    INTEGER, INTENT(IN) :: iteration
+    CHARACTER(32) :: name
+    IF (iteration == 0) THEN
+       name = 'initial state on this mesh'
+    ELSE
+       WRITE(name,'(A,I0.4)') 'NR', iteration
+    ENDIF
+  END FUNCTION newton_checkpoint_name
+
   SUBROUTINE update_newton_checkpoint_and_refine(status, accepted)
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(solver_status_t), INTENT(OUT) :: status
@@ -1027,18 +1040,13 @@ CONTAINS
     uiter = sol%u
     !! ADAPTIVITY
     IF(update_best_newton_checkpoint(errNR,ir,physical_iterate_valid)) THEN
-       ! if the NR is the lowest reached so far, then save it as best check-point
        IF (MPIvar%glob_id .EQ. 0) THEN
-          WRITE(*,*) "Solution saved as last checkpoint."
+          WRITE(*,'(A,I0.4)') 'Best Newton recovery checkpoint updated to NR', ir
        ENDIF
 
        divergence_counter_adapt = 0
     ELSEIF(errNR .GT. errNR_adapt) THEN
        divergence_counter_adapt = divergence_counter_adapt + 1
-    ENDIF
-
-    IF (MPIvar%glob_id .EQ. 0) THEN
-       WRITE(*,*) "ir_check: ", ir_check
     ENDIF
 
     ! Call adaptivity if one of the following conditions is respected
@@ -1057,8 +1065,9 @@ CONTAINS
              status = solver_status_t(solve_retry, 0, 'Oscillation refinement budget exhausted')
              RETURN
           ENDIF
-          IF (MPIvar%glob_id .EQ. 0) WRITE(*,*) 'Oscillation refinement: retry ', &
-               oscillation_refinements, ' of ', adapt%max_oscillation_refinements
+          IF (MPIvar%glob_id .EQ. 0) WRITE(*,'(3A,I0,A,I0,A)') 'Oscillation recovery: refining from ', &
+               TRIM(newton_checkpoint_name(ir_check)), ' (retry ', oscillation_refinements, &
+               ' of ', adapt%max_oscillation_refinements, ')'
        ENDIF
 
        CALL adaptivity(preserve_history=adapt%osc_adapt .AND. max_osc .GT. adapt%osc_tol,accepted=accepted,status=status)
@@ -2092,8 +2101,16 @@ CONTAINS
     sol%q_conv = q_conv
   ENDSUBROUTINE update_uconv_qconv
 
-  SUBROUTINE update_dumpnr()
-    numer%dumpnr = numer%dumpnr_min+(numer%dumpnr_max-numer%dumpnr_min)/2.*(1+TANH((ir-numer%dumpnr_n0)/numer%dumpnr_width))
+  SUBROUTINE update_dumpnr(damping_mesh, mesh_iteration)
+    INTEGER, INTENT(INOUT) :: damping_mesh, mesh_iteration
+    ! A projected iterate starts a fresh damping schedule even when ir resumes from a checkpoint.
+    IF (damping_mesh /= count_adapt) THEN
+       damping_mesh = count_adapt
+       mesh_iteration = 0
+    ENDIF
+    mesh_iteration = mesh_iteration + 1
+    numer%dumpnr = numer%dumpnr_min+(numer%dumpnr_max-numer%dumpnr_min)/2.* &
+         (1+TANH((mesh_iteration-numer%dumpnr_n0)/numer%dumpnr_width))
   ENDSUBROUTINE update_dumpnr
 
    SUBROUTINE update_delta_te(te,rho_poloidal)
