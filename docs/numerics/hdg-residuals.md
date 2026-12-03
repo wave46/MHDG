@@ -31,7 +31,8 @@ The next iteration repeats steps 1–2 at $X_{k+1}$ to evaluate $F(X_{k+1})$.
 With `update` stopping, the solver instead accepts $X_{k+1}$ when its update
 passes `tNR`; the printed $r_k$ still belongs to $X_k$. With `residual` or
 `both`, it accepts $X_k$ in step 3, so the printed norm belongs to the saved state.
-The reference $r_0$ resets for each nonlinear solve/retry or mesh-matrix rebuild.
+Each new nonlinear solve starts with its own $r_0$. Refinement within that solve
+keeps the original $r_0$ and target, even if the transfer increases the residual.
 The manufactured-solution `Convergence` driver monitors residuals but retains
 its existing update-based stopping test.
 
@@ -114,7 +115,8 @@ that element's three residual vectors. Newton assembly and the
 physical balance reporting have no residual dependency.
 
 `begin_solve()` resets convergence history while retaining cached geometry.
-`invalidate_mesh()` clears geometry and history after startup or a mesh rebuild.
+`invalidate_mesh()` clears cached geometry and restarts the sample count on
+the new mesh. The solve's reference survives until the next `begin_solve()`.
 The MHDG startup, adaptive solver-state rebuild, and standalone Convergence
 setup notify the monitor after preparing their mesh matrices. The first-equation
 routine itself has no monitoring dependency. These are distinct events;

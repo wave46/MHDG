@@ -332,11 +332,21 @@ CONTAINS
     IF(.NOT.hdg_residual%converged(1.d-5))ERROR STOP 'both rejects valid state'
     CALL hdg_residual%invalidate_mesh()
     IF(hdg_residual%converged(0.d0))ERROR STOP 'mesh reset retained convergence'
-    CALL set_policy_residual(0.d0,constant)
+    CALL set_policy_residual(120.d0,constant)
+    CALL close([norms%initial,norms%relative,norms%target],[2.d0,60.d0,2.01d-4],'reference after remeshing')
+    CALL set_policy_residual(1.d-3,constant)
+    IF(hdg_residual%converged(0.d0))ERROR STOP 'transfer residual loosened the stopping target'
+    CALL hdg_residual%invalidate_mesh()
+    CALL set_policy_residual(1.d-4,constant)
     IF(hdg_residual%converged(0.d0))ERROR STOP 'both accepted without same-mesh update'
+    CALL set_policy_residual(1.d-4,constant)
+    IF(.NOT.hdg_residual%converged(0.d0))ERROR STOP 'both rejected after same-mesh update'
+    CALL hdg_residual%begin_solve()
+    CALL set_policy_residual(0.d0,constant)
     numer%newton_convergence='residual'
     IF(.NOT.hdg_residual%converged(1.d0))ERROR STOP 'zero initial residual rejected'
     CALL close([norms%relative],[0.d0],'zero residual relative baseline')
+    CALL hdg_residual%invalidate_mesh()
     CALL set_policy_residual(1.d0,constant)
     IF(norms%relative/=HUGE(1.d0).OR.hdg_residual%converged(0.d0))ERROR STOP 'zero baseline masked a nonzero residual'
     CALL set_policy_residual(ieee_value(0.d0,ieee_quiet_nan),constant)

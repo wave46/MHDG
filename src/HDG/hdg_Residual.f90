@@ -26,7 +26,8 @@ MODULE hdg_residual_module
 
   TYPE hdg_residual_monitor_t
     PRIVATE
-    INTEGER :: report_mode=0,samples=0
+    INTEGER :: report_mode=0,samples=0  ! samples on the current mesh
+    LOGICAL :: has_solve_reference=.FALSE.
     TYPE(hdg_residual_norms_t) :: norms
     REAL*8, ALLOCATABLE :: volume_weights(:,:),face_inverse_mass(:,:,:),face_measure(:)
   CONTAINS
@@ -140,6 +141,7 @@ CONTAINS
   SUBROUTINE begin_residual_solve(this)
     CLASS(hdg_residual_monitor_t), INTENT(INOUT) :: this
     ! New nonlinear problem: retain masses, discard its preceding history.
+    this%has_solve_reference=.FALSE.
     this%samples=0
     this%norms=hdg_residual_norms_t()
   END SUBROUTINE begin_residual_solve
@@ -149,7 +151,8 @@ CONTAINS
     ! Mesh matrices are being rebuilt: their quadrature cache is stale too.
     IF(ALLOCATED(this%volume_weights)) &
          DEALLOCATE(this%volume_weights,this%face_inverse_mass,this%face_measure)
-    CALL this%begin_solve()
+    ! A remesh invalidates the last measurement but keeps the solve's initial RMS.
+    this%samples=0
   END SUBROUTINE invalidate_residual_mesh
 
   SUBROUTINE evaluate_residual_monitor(this,assembled_residual)
@@ -174,7 +177,10 @@ CONTAINS
     initial=this%norms%initial
     CALL compute_residual_norms(this,residual,measured)
     this%norms=measured
-    IF(this%samples==0)initial=this%norms%total_rms
+    IF(.NOT.this%has_solve_reference)THEN
+      initial=this%norms%total_rms
+      this%has_solve_reference=.TRUE.
+    ENDIF
     this%samples=this%samples+1
     this%norms%initial=initial
     this%norms%relative=0.d0
