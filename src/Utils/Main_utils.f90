@@ -86,7 +86,7 @@ MODULE Main_utils
 
   ! The step checkpoint lasts one Newton trial. This one spans a whole diffusion stage.
   TYPE(accepted_step_state_t), ALLOCATABLE, PRIVATE :: diffusion_checkpoint
-  REAL*8, PRIVATE :: diffusion_decrement, converged_diffusion
+  REAL*8, PRIVATE :: diffusion_decrement, converged_diffusion, diffusion_attempt_start_dt
   INTEGER, PRIVATE :: clean_diffusion_stages = 0
   LOGICAL, PRIVATE :: diffusion_stage_clean = .TRUE., stage_restart_adapt
 
@@ -327,10 +327,10 @@ CONTAINS
        CALL solve_predicted_nonlinear_system(result,accepted)
        result%mesh_changed = ALLOCATED(accepted%original_mesh)
        IF (result%status%outcome == solve_retry) THEN
-          IF (ALLOCATED(diffusion_checkpoint) .AND. time%dt_reduce_on_failure .AND. time%dt > time%dt_min) THEN
+          IF (ALLOCATED(diffusion_checkpoint) .AND. time%dt_reduce_on_failure) THEN
              CALL restore_diffusion_checkpoint()
-             ! Halve the failed proposal even when the checkpoint used a much larger step.
-             time%dt_next = accepted%clock%dt_next
+             ! Replay from the checkpoint with a smaller first step, even after growth.
+             time%dt_next = diffusion_attempt_start_dt
           ELSE
              CALL rollback_time_step(accepted)
              restart_adapt = accepted_restart_adapt
@@ -1191,6 +1191,8 @@ CONTAINS
        finished = it > nts
        IF (.NOT.finished .AND. adaptive_diffusion_active()) THEN
           time%dt = time%dt_next
+          ! A new target and each rollback to its checkpoint start at stage iteration zero.
+          IF (ALLOCATED(diffusion_checkpoint) .AND. time%it == 0) diffusion_attempt_start_dt = time%dt
           time%t_target = time%t + time%dt
           IF (time%t_target <= time%t) ERROR STOP 'Pseudo-timestep cannot advance the clock'
        ENDIF
@@ -2443,7 +2445,9 @@ ENDSUBROUTINE update_delta_te
     smaller = MAX(switch%diffred_min_decrement,0.5d0*diffusion_decrement)
     ! Both targets are relative to the same converged diffusion.
     CALL reduce_diffusion((1.d0-smaller)/(1.d0-diffusion_decrement))
-    CALL restore_diffusion_checkpoint()
+    ! The failed attempt already restored the fields and clock. The new target
+    ! also gets the timestep proposal saved at the previous converged diffusion.
+    time%dt_next = diffusion_checkpoint%clock%dt_next
     diffusion_decrement = smaller
     clean_diffusion_stages = 0
     diffusion_stage_clean = .TRUE.

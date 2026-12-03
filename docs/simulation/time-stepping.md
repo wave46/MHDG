@@ -261,12 +261,14 @@ diffusion.
 1. For divergence, inadmissibility or excessive oscillations, Newton uses the configured refinement budgets first.
    After a recoverable failure, the solver retries the same target from the
    last converged diffusion's fields, mesh, BDF history and pseudo-time clock.
-   It discards intervening pseudo-steps and halves the step that failed.
-   For example, if `D = 5` converged at `t = 1000 s` and a later `0.9 s`
-   step fails at `D = 2.5`, the retry at `D = 2.5` runs from `1000 s` to
-   `1000.45 s`. Before the first diffusion converges, retries start from
-   the last accepted pseudo-step. If halving crosses `dt_min`, the solver tries `dt_min`.
-2. If a trial fails at `dt_min`, the solver restores the timestep proposal
+   It discards intervening pseudo-steps and halves the **starting timestep of
+   that attempt**, down to `dt_min`. For example, suppose `D = 5` converged at
+   `t = 1000 s`. If an attempt at `D = 2.5` starts with `0.9 s`, grows to
+   `1.8 s` and fails, its retry takes a first step from `1000 s` to `1000.45 s`.
+   Before the first diffusion converges, retries start from the last accepted
+   pseudo-step and halve the failed interval.
+2. If an attempt that **started at `dt_min`** fails, even after timestep
+   growth, the solver restores the timestep proposal
    saved at the last converged diffusion as well. It halves
    the fractional cut `s = 1 - diffred` and retries at `D_last * (1 - s)`.
    For example, from `D_last = 0.288` and `diffred = 0.8`, the first target

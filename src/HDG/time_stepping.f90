@@ -75,7 +75,7 @@ CONTAINS
     reduced_dt = (failed_endpoint-time%t)/2.d0
     message = 'Halving would reduce the timestep below dt_min'
     IF (adaptive_diffusion_active()) THEN
-       message = 'Pseudo-timestep failed at dt_min'
+       message = 'Cannot reduce the starting pseudo-timestep below dt_min'
        IF (time%dt_next <= time%dt_min) RETURN
        reduced_dt = MAX(time%dt_min,time%dt_next/2.d0)
     ELSEIF (reduced_dt < time%dt_min*(1.d0-64*EPSILON(reduced_dt))) THEN

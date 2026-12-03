@@ -4,7 +4,7 @@ PROGRAM test_adaptive_checkpoint
   USE Main_utils, ONLY: update_uiter_qiter_best, update_uconv_qconv
   USE Main_utils, ONLY: begin_diffusion_stage, retry_diffusion_stage, newton_refinement_required, &
        accept_newton_update, physical_iterate_valid, ir, errNR, max_osc, restart_adapt, uiter, it, nts, &
-       advance_time_step, solve_time_step_trial, newton_result_t, setSolName
+       advance_time_step, prepare_time_step, solve_time_step_trial, newton_result_t, setSolName
   USE time_stepping, ONLY: schedule_half_step, update_timestep_growth
   USE globals, ONLY: sol, time, switch, phys, adapt, numer, matK, simpar, input, refElPol
   USE MPI_OMP, ONLY: MPIvar
@@ -126,8 +126,12 @@ CONTAINS
     IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'physical step accepted an unconverged iterate'
     CALL schedule_half_step(10.5d0,status,message)
     IF (status == 0 .OR. time%dt_next /= 0.5d0) ERROR STOP 'physical step entered diffusion recovery'
+    time%dt_next = 1.5d0
+    CALL schedule_half_step(11.5d0,status,message)
+    IF (status /= 0 .OR. time%dt_next /= 0.75d0) ERROR STOP 'physical retry must halve the failed interval'
     switch%psdtime = .TRUE.
     time%legacy_input = .TRUE.
+    time%dt_next = 0.5d0
     CALL schedule_half_step(10.5d0,status,message)
     IF (status /= 0 .OR. time%dt_next /= time%dt_min) ERROR STOP 'skipped exact dt_min'
     CALL schedule_half_step(10.3d0,status,message)
@@ -166,10 +170,12 @@ CONTAINS
     switch%diffred = 0.5d0
     phys%diff_u = 10.d0
     time%t = 1000.d0
+    time%dt_next = 0.9d0
     CALL begin_diffusion_stage()
     IF (phys%diff_n/=2.5d0) ERROR STOP 'initial target'
 
-    ! One step at D=2.5 succeeded; force the following 0.9 s Newton trial to fail.
+    ! Model accepted steps at D=2.5 and force a failure after growth from 0.9 to 1.8 s.
+    CALL prepare_time_step(finished)
     sol%u = -1.d0
     sol%q = -2.d0
     sol%u_tilde = -3.d0
@@ -178,7 +184,10 @@ CONTAINS
     time%ik = 5
     time%it = 1
     time%t = 1000.9d0
-    time%dt_next = 0.9d0
+    time%dt_growth_factor = 2.d0
+    CALL update_timestep_growth(4,1.d0,.TRUE.,grew)
+    CALL update_timestep_growth(3,0.5d0,.TRUE.,grew)
+    IF (.NOT.grew .OR. time%dt_next/=1.8d0) ERROR STOP 'expected growth before diffusion failure'
     numer%nrp = 0
     CALL solve_time_step_trial(result,finished,failed_endpoint)
     IF (finished .OR. result%status%outcome/=solve_retry) ERROR STOP 'expected rejected pseudo-step'
@@ -188,23 +197,33 @@ CONTAINS
         ANY(sol%u_tilde/=3.d0)) ERROR STOP 'stage rollback lost plasma'
     IF (sol%Nt/=4 .OR. time%ik/=4 .OR. time%it/=0 .OR. time%t/=1000.d0) ERROR STOP 'stage rollback lost clock'
 
+    CALL prepare_time_step(finished)
+    IF (time%t_target/=1000.45d0) ERROR STOP 'retry used wrong starting time or step'
+    time%it = 1
+    time%t = time%t_target
+    time%dt_next = 1.8d0
     CALL solve_time_step_trial(result,finished,failed_endpoint)
-    IF (failed_endpoint/=1000.45d0) ERROR STOP 'retry used wrong starting time or step'
     CALL schedule_half_step(failed_endpoint,status,message)
     IF (status/=0 .OR. time%dt_next/=time%dt_min) ERROR STOP 'repeated failure skipped timestep floor'
 
-    ! A step at the floor can also succeed before a later one fails.
+    ! Starting at the floor exhausts this target even if the step grows before failure.
+    CALL prepare_time_step(finished)
     sol%u = -1.d0
     sol%Nt = 5
     time%it = 1
     time%ik = 5
     time%t = 1000.d0+time%dt_min
+    time%dt_next = 1.8d0
     CALL solve_time_step_trial(result,finished,failed_endpoint)
     CALL schedule_half_step(failed_endpoint,status,message)
     IF (status==0) ERROR STOP 'halved below the timestep floor'
     IF (.NOT.retry_diffusion_stage(message)) ERROR STOP 'expected smaller cut'
-    IF (phys%diff_n/=3.75d0 .OR. phys%diff_u/=7.5d0 .OR. time%dt_next/=1.5d0) ERROR STOP 'wrong backoff base'
+    IF (phys%diff_n/=3.75d0 .OR. phys%diff_u/=7.5d0 .OR. time%dt_next/=0.9d0) ERROR STOP 'wrong backoff base'
     IF (ANY(sol%u/=1.d0) .OR. sol%Nt/=4 .OR. time%t/=1000.d0) ERROR STOP 'backoff lost stage checkpoint'
+
+    CALL solve_time_step_trial(result,finished,failed_endpoint)
+    CALL schedule_half_step(failed_endpoint,status,message)
+    IF (status/=0 .OR. time%dt_next/=0.45d0) ERROR STOP 'new target inherited the exhausted timestep floor'
 
     DO step = 1,10
        base = phys%diff_n
