@@ -252,7 +252,13 @@ to enable the same easy-step growth rule as physical adaptive stepping.
 Set `newton_predictor = .true.` to extrapolate within a diffusion stage. Each new
 diffusion target, including a backed-off target, starts with fresh predictor history.
 
-1. At each diffusion, Newton uses the configured refinement budgets first.
+An admissible, finite Newton update can advance a pseudo-step at the iteration
+limit (`nrp`) even when it misses `tNR`. Its update error must be at or below
+`div`. The step uses the current timestep and does not count toward easy-step
+growth. The separate pseudo-time tolerance `tTM` determines when to reduce
+diffusion.
+
+1. For divergence, inadmissibility or excessive oscillations, Newton uses the configured refinement budgets first.
    A recoverable failure rolls back the trial and halves its pseudo-timestep.
    If halving crosses `dt_min`, the solver tries `dt_min` once.
 2. If that trial fails, the solver returns to the last steady diffusion,

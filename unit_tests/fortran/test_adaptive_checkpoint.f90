@@ -3,11 +3,12 @@ PROGRAM test_adaptive_checkpoint
   ! initialization is needed to exercise these production checkpoint routines.
   USE Main_utils, ONLY: update_uiter_qiter_best, update_uconv_qconv
   USE Main_utils, ONLY: begin_diffusion_stage, retry_diffusion_stage, newton_refinement_required, &
-       bootstrap_output_allowed, restart_adapt, uiter, it, nts, advance_time_step, newton_result_t
+       accept_newton_update, physical_iterate_valid, ir, errNR, max_osc, restart_adapt, uiter, it, nts, &
+       advance_time_step, newton_result_t
   USE time_stepping, ONLY: schedule_half_step, update_timestep_growth
   USE globals, ONLY: sol, time, switch, phys, adapt, numer, matK, simpar
   USE MPI_OMP, ONLY: MPIvar
-  USE solver_status, ONLY: solve_retry
+  USE solver_status, ONLY: solve_retry, solve_success
   IMPLICIT NONE
   REAL*8, POINTER :: best_u(:) => NULL(), best_q(:) => NULL()
   REAL*8 :: u(2), q(4), resized_u(3), resized_q(6)
@@ -84,19 +85,44 @@ CONTAINS
     simpar%refval_time = 1.d0
     simpar%refval_diffusion = 1.d0
     MPIvar%glob_id = 0
-    IF (bootstrap_output_allowed()) ERROR STOP 'accepted capped Newton output'
     IF (retry_diffusion_stage(message)) ERROR STOP 'backoff without a converged diffusion'
     adapt%adaptivity = .TRUE.
     adapt%div_adapt = .TRUE.
     numer%nrp = 10
-    numer%div = 1.d10
-    IF (.NOT.newton_refinement_required(1.d0,.TRUE.,10)) ERROR STOP 'Newton cap bypassed refinement'
+    numer%tNR = 2.d-4
+    numer%div = 1.d5
+    numer%newton_convergence = 'update'
+    adapt%osc_adapt = .FALSE.
+    ir = numer%nrp
+    errNR = 3.d-4
+    physical_iterate_valid = .TRUE.
+    IF (newton_refinement_required(errNR,.TRUE.,ir)) ERROR STOP 'iteration cap triggered divergence refinement'
+    IF (.NOT.accept_newton_update(result,.FALSE.)) ERROR STOP 'admissible capped pseudo-step rejected'
+    IF (.NOT.result%iteration_limit_reached .OR. result%status%outcome/=solve_success) ERROR STOP 'capped step outcome'
+    result = newton_result_t()
+    ir = ir-1
+    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'accepted before the iteration cap'
+    ir = numer%nrp
+    physical_iterate_valid = .FALSE.
+    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'accepted inadmissible capped iterate'
+    IF (.NOT.newton_refinement_required(errNR,.FALSE.,ir)) ERROR STOP 'inadmissible iterate bypassed refinement'
+    physical_iterate_valid = .TRUE.
+    errNR = 2.d0*numer%div
+    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'accepted divergent capped iterate'
+    IF (.NOT.newton_refinement_required(errNR,.TRUE.,ir)) ERROR STOP 'divergent iterate bypassed refinement'
+    errNR = 3.d-4
+    adapt%osc_adapt = .TRUE.
+    adapt%osc_tol = -2.d0
+    max_osc = -1.d0
+    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'cap bypassed oscillation recovery'
+    adapt%osc_adapt = .FALSE.
     adapt%adaptivity = .FALSE.
     CALL schedule_half_step(11.d0,status,message)
     IF (status /= 0 .OR. time%dt_next /= 0.5d0) ERROR STOP 'timestep halving'
     ! The same adaptive schedule in physical time retains its existing floor rule.
     switch%psdtime = .FALSE.
     time%legacy_input = .FALSE.
+    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'physical step accepted an unconverged iterate'
     CALL schedule_half_step(10.5d0,status,message)
     IF (status == 0 .OR. time%dt_next /= 0.5d0) ERROR STOP 'physical step entered diffusion recovery'
     switch%psdtime = .TRUE.
@@ -150,7 +176,7 @@ CONTAINS
        IF (ABS(phys%diff_n/base-(1.d0-MIN(0.2d0,0.1d0*1.25d0**(step/2))))>1.d-13) &
             ERROR STOP 'diffusion decrement growth'
     ENDDO
-    ! Force a retryable Newton limit without invoking assembly or a linear solve.
+    ! No Newton update exists to accept when the trial budget is empty.
     numer%nrp = 0
     CALL advance_time_step(result,finished)
     IF (finished .OR. result%status%outcome/=solve_retry .OR. &

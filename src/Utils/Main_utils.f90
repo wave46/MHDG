@@ -235,7 +235,8 @@ CONTAINS
        IF (result%status%outcome == solve_success) THEN
           CALL remove_reached_target()
           previous_proposal = time%dt_next
-          clean_step = rejections == 0 .AND. .NOT. result%mesh_changed .AND. .NOT. result%predictor_fallback
+          clean_step = rejections == 0 .AND. .NOT. result%mesh_changed .AND. .NOT. result%predictor_fallback .AND. &
+               .NOT. result%iteration_limit_reached
           IF (adapt%adaptivity .AND. adapt%time_adapt) THEN
              IF (MOD(it,adapt%freq_t_adapt) == 0) clean_step = .FALSE.
           ENDIF
@@ -660,7 +661,7 @@ CONTAINS
        IF(hdg_residual%converged(errNR))THEN
           physical_iterate_valid=physical_solution_is_admissible(sol%u)
           IF(newton_candidate_is_acceptable(physical_iterate_valid))THEN
-             CALL save_converged_newton_solution()
+             CALL save_accepted_newton_solution()
              RETURN
           ENDIF
        ENDIF
@@ -693,9 +694,8 @@ CONTAINS
           RETURN
        ENDIF
 
-       IF (TRIM(numer%newton_convergence)=='update'.AND.errNR < numer%tNR .AND. &
-           newton_candidate_is_acceptable(physical_iterate_valid)) THEN
-          CALL save_converged_newton_solution()
+       IF (accept_newton_update(result,restart_refinement)) THEN
+          CALL save_accepted_newton_solution()
           RETURN
        ENDIF
        IF (newton_refinement_required(errNR,physical_iterate_valid,ir)) THEN
@@ -984,8 +984,28 @@ CONTAINS
     CALL agree_solver_status(status)
   END SUBROUTINE check_newton_convergence
 
-  SUBROUTINE save_converged_newton_solution()
-    ! The converged iterate is the completed solution checkpoint.
+  LOGICAL FUNCTION accept_newton_update(result,restart_refinement) RESULT(accepted)
+    TYPE(newton_result_t), INTENT(INOUT) :: result
+    LOGICAL, INTENT(IN) :: restart_refinement
+
+    accepted = .FALSE.
+    IF (TRIM(numer%newton_convergence)=='update' .AND. errNR < numer%tNR) &
+         accepted = newton_candidate_is_acceptable(physical_iterate_valid)
+    IF (accepted .OR. .NOT.adaptive_diffusion_active() .OR. ir /= numer%nrp) RETURN
+
+    ! The caller has checked the update for finiteness and source-domain failures.
+    ! An inexact pseudo-step may advance at the cap; independent recovery triggers take priority.
+    accepted = physical_iterate_valid .AND. errNR <= numer%div .AND. &
+         .NOT.restart_refinement .AND. .NOT.oscillation_refinement_requested()
+    IF (accepted) THEN
+       result%iteration_limit_reached = .TRUE.
+       IF (MPIvar%glob_id == 0) WRITE(6,'(A,I0,A,ES12.5)') &
+            'Newton iteration limit ', ir, ': accepting diffusion pseudo-step with update error ', errNR
+    ENDIF
+  END FUNCTION accept_newton_update
+
+  SUBROUTINE save_accepted_newton_solution()
+    ! Use the completed iterate as the projection checkpoint.
     CALL warn_inadmissible_bootstrap_output()
     WRITE(*,*) "Solution saved as checkpoint."
     CALL update_uconv_qconv(sol%u, sol%q)
@@ -994,7 +1014,7 @@ CONTAINS
     ir_check = 1
     CALL free_mesh_loc(Mesh_prec)
     CALL deep_copy_mesh_struct(Mesh, Mesh_prec)
-  END SUBROUTINE save_converged_newton_solution
+  END SUBROUTINE save_accepted_newton_solution
 
   LOGICAL FUNCTION recover_newton_divergence(accepted,status) RESULT(recovered)
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
@@ -2044,7 +2064,6 @@ CONTAINS
     ! active recovery, an invalid state retries at convergence or the NR limit.
     required = error .GT. numer%div
     IF (adapt%adaptivity .AND. adapt%div_adapt) THEN
-       IF (adaptive_diffusion_active() .AND. iteration >= numer%nrp) required = .TRUE.
        required = required .OR. (.NOT. admissible .AND. &
             (error .LT. numer%tNR .OR. iteration .GE. numer%nrp))
     ENDIF
