@@ -267,9 +267,19 @@ diffusion.
    `1.8 s` and fails, its retry takes a first step from `1000 s` to `1000.45 s`.
    Before the first diffusion converges, retries start from the last accepted
    pseudo-step and halve the failed interval.
-2. If an attempt that **started at `dt_min`** fails, even after timestep
-   growth, the solver restores the timestep proposal
-   saved at the last converged diffusion as well. It halves
+2. The solver tries a smaller diffusion cut when an attempt that **started at
+   `dt_min`** fails, or when two consecutive replays stall at the same target.
+   The first failed attempt with accepted steps establishes the reference. On
+   subsequent failures, either 5% more accepted pseudo-time from the checkpoint
+   or a 5% drop in the best accepted time residual resets the stall count.
+   Each metric keeps its reference until it improves by 5%, so smaller gains
+   can accumulate. The log reports elapsed pseudo-time and the minimum time
+   residual over the completed steps of each failed attempt that advanced.
+   Changing diffusion starts a fresh comparison. At the smallest permitted
+   diffusion cut, timestep recovery continues down to `dt_min`.
+
+   On backoff the solver restores the timestep proposal saved at the last
+   converged diffusion. It halves
    the fractional cut `s = 1 - diffred` and retries at `D_last * (1 - s)`.
    For example, from `D_last = 0.288` and `diffred = 0.8`, the first target
    is 0.2304 and the first backed-off target is 0.2592.

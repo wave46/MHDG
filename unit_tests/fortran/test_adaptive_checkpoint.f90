@@ -4,7 +4,7 @@ PROGRAM test_adaptive_checkpoint
   USE Main_utils, ONLY: update_uiter_qiter_best, update_uconv_qconv
   USE Main_utils, ONLY: begin_diffusion_stage, retry_diffusion_stage, newton_refinement_required, &
        accept_newton_update, physical_iterate_valid, ir, errNR, max_osc, restart_adapt, uiter, it, nts, &
-       advance_time_step, prepare_time_step, solve_time_step_trial, newton_result_t, setSolName
+       advance_time_step, prepare_time_step, solve_time_step_trial, diffusion_backoff_needed, newton_result_t, setSolName
   USE time_stepping, ONLY: schedule_half_step, update_timestep_growth
   USE globals, ONLY: sol, time, switch, phys, adapt, numer, matK, simpar, input, refElPol
   USE MPI_OMP, ONLY: MPIvar
@@ -151,6 +151,7 @@ CONTAINS
     it = 5
     nts = 10
     ALLOCATE(sol%time(nts),sol%tres(nts))
+    sol%tres = 1.d0
     restart_adapt = .FALSE.
     matK%start = .TRUE.
     mesh_name = 'unit_mesh_P1'
@@ -239,5 +240,67 @@ CONTAINS
          ERROR STOP 'minimum decrement or minimum timestep skipped'
     IF (time%t/=1000.d0 .OR. sol%Nt/=4 .OR. ANY(sol%u_tilde/=3.d0)) ERROR STOP 'retries advanced accepted state'
     WRITE(*,*) 'adaptive diffred: timestep floor, stage rollback, growth and exhaustion PASS'
+    CALL check_replay_progress()
   END SUBROUTINE check_diffusion_continuation
+
+  SUBROUTINE check_replay_progress()
+    REAL*8 :: base
+    CHARACTER(160) :: message
+
+    ! The preceding test finished at the minimum cut of 0.07. Allow smaller
+    ! cuts for this fixture and start a fresh stage from the current state.
+    switch%diffred_min_decrement = 0.02d0
+    time%dt_min = 1.d-5
+    time%dt_next = 0.01953125d0
+    base = phys%diff_n
+    CALL begin_diffusion_stage()
+    CALL reject_replay(0.058594d0,[2.82d-5],.FALSE.)
+    CALL reject_replay(0.074219d0,[2.50d-5,3.00d-5],.FALSE.)
+    CALL reject_replay(0.066641d0,[2.61d-5],.FALSE.)
+    CALL reject_replay(0.069095d0,[2.56d-5],.TRUE.)
+    IF (.NOT.retry_diffusion_stage(message)) ERROR STOP 'stalled target did not back off'
+    IF (ABS(phys%diff_n/base-0.965d0)>1.d-13 .OR. time%dt_next/=0.01953125d0) ERROR STOP 'wrong stall backoff'
+
+    ! New target, worse absolute residual. Two small time gains can accumulate;
+    ! later a residual gain alone buys another replay.
+    CALL reject_replay(0.01d0,[1.d-3],.FALSE.)
+    CALL reject_replay(0.0103d0,[1.d-3],.FALSE.)
+    CALL reject_replay(0.0106d0,[1.d-3],.FALSE.)
+    CALL reject_replay(0.0106d0,[1.d-3],.FALSE.)
+    CALL reject_replay(0.01d0,[8.d-4,1.d-3],.FALSE.)
+    CALL reject_replay(0.01d0,[8.d-4],.FALSE.)
+    CALL reject_replay(0.01d0,[8.d-4],.TRUE.)
+    IF (.NOT.retry_diffusion_stage(message)) ERROR STOP 'second stall backoff'
+
+    ! The minimum diffusion cut still gets timestep recovery down to dt_min.
+    CALL reject_replay(0.01d0,[1.d-3],.FALSE.)
+    CALL reject_replay(0.01d0,[1.d-3],.FALSE.)
+    CALL reject_replay(0.01d0,[1.d-3],.FALSE.)
+    WRITE(*,*) 'adaptive diffred: stalled replays, residual progress, per-target reset and minimum cut PASS'
+  END SUBROUTINE check_replay_progress
+
+  SUBROUTINE reject_replay(advance, residuals, expect_backoff)
+    REAL*8, INTENT(IN) :: advance, residuals(:)
+    LOGICAL, INTENT(IN) :: expect_backoff
+    TYPE(newton_result_t) :: result
+    REAL*8 :: endpoint
+    INTEGER :: status
+    LOGICAL :: finished
+    CHARACTER(160) :: message
+
+    CALL prepare_time_step(finished)
+    sol%tres(sol%Nt+1:sol%Nt+SIZE(residuals)) = residuals
+    sol%Nt = sol%Nt+SIZE(residuals)
+    time%it = SIZE(residuals)
+    time%ik = time%ik+time%it
+    time%t = time%t+advance
+    CALL solve_time_step_trial(result,finished,endpoint)
+    IF (finished .OR. result%status%outcome/=solve_retry) ERROR STOP 'expected failed replay'
+    IF (time%dt_next<=time%dt_min) ERROR STOP 'stall fixture reached timestep floor'
+    IF (diffusion_backoff_needed() .NEQV. expect_backoff) ERROR STOP 'wrong diffusion progress decision'
+    IF (.NOT.expect_backoff) THEN
+       CALL schedule_half_step(endpoint,status,message)
+       IF (status/=0) ERROR STOP 'could not halve replay timestep'
+    ENDIF
+  END SUBROUTINE reject_replay
 END PROGRAM test_adaptive_checkpoint

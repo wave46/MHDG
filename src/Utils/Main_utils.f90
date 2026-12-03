@@ -87,6 +87,11 @@ MODULE Main_utils
   ! The step checkpoint lasts one Newton trial. This one spans a whole diffusion stage.
   TYPE(accepted_step_state_t), ALLOCATABLE, PRIVATE :: diffusion_checkpoint
   REAL*8, PRIVATE :: diffusion_decrement, converged_diffusion, diffusion_attempt_start_dt
+  TYPE, PRIVATE :: diffusion_progress_t
+     REAL*8 :: elapsed = 0.d0, residual = HUGE(1.d0)
+     INTEGER :: stalled_replays = 0
+  END TYPE diffusion_progress_t
+  TYPE(diffusion_progress_t), PRIVATE :: diffusion_progress
   INTEGER, PRIVATE :: clean_diffusion_stages = 0
   LOGICAL, PRIVATE :: diffusion_stage_clean = .TRUE., stage_restart_adapt
 
@@ -250,23 +255,31 @@ CONTAINS
        ENDIF
        IF (result%status%outcome /= solve_retry .OR. .NOT. time%dt_reduce_on_failure) RETURN
 
-       IF (adaptive_diffusion_active()) diffusion_stage_clean = .FALSE.
        rejections = rejections+1
-       CALL schedule_half_step(failed_endpoint, status, message)
-       IF (status /= 0) THEN
-          IF (adaptive_diffusion_active() .AND. time%dt_next <= time%dt_min) THEN
-             IF (MPIvar%glob_id == 0) WRITE(6,*) TRIM(message), ': ', TRIM(result%status%message)
-             IF (retry_diffusion_stage(message)) THEN
-                rejections = 0
-                CYCLE
+       IF (adaptive_diffusion_active()) diffusion_stage_clean = .FALSE.
+       IF (diffusion_backoff_needed()) THEN
+          IF (MPIvar%glob_id == 0) THEN
+             IF (time%dt_next <= time%dt_min) THEN
+                WRITE(6,*) 'Diffusion attempt failed at the minimum starting timestep: ', TRIM(result%status%message)
+             ELSE
+                WRITE(6,*) 'Diffusion progress stalled for two replays: ', TRIM(result%status%message)
              ENDIF
           ENDIF
-          IF (MPIvar%glob_id == 0) WRITE(6,*) 'Cannot retry timestep: ', TRIM(message), &
-               '; last nonlinear failure: ', TRIM(result%status%message)
-          result%status%message = message
-          RETURN
+          IF (retry_diffusion_stage(message)) THEN
+             rejections = 0
+             CYCLE
+          ENDIF
+       ELSE
+          CALL schedule_half_step(failed_endpoint, status, message)
+          IF (status == 0) THEN
+             CALL print_timestep_retry(trial_start, failed_endpoint, rejections, result%status%message)
+             CYCLE
+          ENDIF
        ENDIF
-       CALL print_timestep_retry(trial_start, failed_endpoint, rejections, result%status%message)
+       IF (MPIvar%glob_id == 0) WRITE(6,*) 'Cannot retry timestep: ', TRIM(message), &
+            '; last nonlinear failure: ', TRIM(result%status%message)
+       result%status%message = message
+       RETURN
     ENDDO
   END SUBROUTINE advance_time_step
 
@@ -328,6 +341,7 @@ CONTAINS
        result%mesh_changed = ALLOCATED(accepted%original_mesh)
        IF (result%status%outcome == solve_retry) THEN
           IF (ALLOCATED(diffusion_checkpoint) .AND. time%dt_reduce_on_failure) THEN
+             CALL record_diffusion_attempt(accepted)
              CALL restore_diffusion_checkpoint()
              ! Replay from the checkpoint with a smaller first step, even after growth.
              time%dt_next = diffusion_attempt_start_dt
@@ -2422,6 +2436,46 @@ ENDSUBROUTINE update_delta_te
     CALL reduce_diffusion(1.d0-diffusion_decrement)
   END SUBROUTINE begin_diffusion_stage
 
+  SUBROUTINE record_diffusion_attempt(accepted)
+    TYPE(accepted_step_state_t), INTENT(IN) :: accepted
+    REAL*8, PARAMETER :: gain = 0.05d0
+    REAL*8 :: elapsed, residual
+    INTEGER :: first, steps
+    LOGICAL :: time_gain, residual_gain
+
+    ! Only completed steps of this attempt have a time residual. The failed
+    ! trial and any residuals left over from a longer replay are outside this slice.
+    first = diffusion_checkpoint%steps + 1
+    steps = accepted%steps - diffusion_checkpoint%steps
+    IF (steps > 0) THEN
+       elapsed = accepted%clock%t - diffusion_checkpoint%clock%t
+       residual = MINVAL(sol%tres(first:accepted%steps))
+       time_gain = elapsed >= (1.d0+gain)*diffusion_progress%elapsed
+       residual_gain = residual <= (1.d0-gain)*diffusion_progress%residual
+       ! Update each reference on a significant gain so smaller gains can accumulate.
+       IF (time_gain) diffusion_progress%elapsed = elapsed
+       IF (residual_gain) diffusion_progress%residual = residual
+       IF (MPIvar%glob_id == 0) WRITE(6,'(A,ES13.5,A,ES13.5,A,I0,A,ES13.5,A,ES13.5)') &
+            'Diffusion attempt: D = ', phys%diff_n*simpar%refval_diffusion, ', starting dt [s] = ', &
+            diffusion_attempt_start_dt*simpar%refval_time, ', accepted steps = ', steps, &
+            ', advance [s] = ', elapsed*simpar%refval_time, ', best time residual = ', residual
+       IF (time_gain .OR. residual_gain) THEN
+          diffusion_progress%stalled_replays = 0
+          RETURN
+       ENDIF
+    ENDIF
+    IF (diffusion_progress%elapsed > 0.d0) &
+         diffusion_progress%stalled_replays = diffusion_progress%stalled_replays+1
+  END SUBROUTINE record_diffusion_attempt
+
+  LOGICAL FUNCTION diffusion_backoff_needed() RESULT(backoff)
+    backoff = .FALSE.
+    IF (.NOT.adaptive_diffusion_active()) RETURN
+    backoff = time%dt_next <= time%dt_min
+    IF (backoff .OR. .NOT.ALLOCATED(diffusion_checkpoint)) RETURN
+    backoff = diffusion_progress%stalled_replays >= 2 .AND. diffusion_decrement > switch%diffred_min_decrement
+  END FUNCTION diffusion_backoff_needed
+
   SUBROUTINE restore_diffusion_checkpoint()
     CALL rollback_time_step(diffusion_checkpoint)
     CALL reset_timestep_growth()
@@ -2461,6 +2515,7 @@ ENDSUBROUTINE update_delta_te
   SUBROUTINE reduce_diffusion(factor)
     REAL*8, OPTIONAL, INTENT(IN) :: factor
     REAL*8 :: multiplier
+    diffusion_progress = diffusion_progress_t()
     ! Rates from the previous diffusion cannot predict a step at the new target.
     CALL predictor_history%clear()
     multiplier = switch%diffred
