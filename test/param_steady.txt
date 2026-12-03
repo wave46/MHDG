@@ -199,8 +199,8 @@
     neutralp_ti_supp_eV = 1.d-6 ! ion-temperature suppression for neutral pressure [eV]
     ! ****** Neutral flux limiter
     neutral_flux_limiter_mode = 'off' ! off, lagged_flux_limiter
-    neutral_flux_limiter_tn_source = 'ti' ! ti: local ion temperature; fixed: use tn_eV below
-    neutral_flux_limiter_tn_eV = 0. ! Fixed neutral cap temperature [eV]; must be > 0 for fixed source
+    neutral_flux_limiter_tn_source = 'ti' ! Use local ion temperature ('ti') or a fixed value ('fixed')
+    neutral_flux_limiter_tn_eV = 0. ! Flux cap temperature [eV]. Minimum for 'ti', prescribed value (> 0) for 'fixed'
     neutral_flux_limiter_eps = 0. ! Flux-magnitude regularization [m^-2 s^-1]
     neutral_flux_limiter_fs_fraction = 1. ! Fraction of the neutral free-streaming flux
     neutral_flux_limiter_fs_flux_min = 0. ! Minimum neutral cap flux [m^-2 s^-1]

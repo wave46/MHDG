@@ -547,7 +547,7 @@ CONTAINS
   SUBROUTINE initialize_neutral_flux_limiter_config()
     neutral_limiter_config%tn_source = &
          &phys%neutral_flux_limiter_tn_source_id
-    neutral_limiter_config%fixed_tn = phys%neutral_flux_limiter_tn
+    neutral_limiter_config%configured_tn = phys%neutral_flux_limiter_tn
     neutral_limiter_config%mref = phys%Mref
     neutral_limiter_config%epsilon = phys%neutral_flux_limiter_eps
     neutral_limiter_config%fs_fraction = &
@@ -977,8 +977,9 @@ CONTAINS
     SELECT CASE (neutral_limiter_config%tn_source)
     CASE (neutral_tn_source_ti)
       CALL compute_limited_Ti(U, Tn)
+      Tn = MAX(Tn, neutral_limiter_config%configured_tn)
     CASE (neutral_tn_source_fixed)
-      Tn = neutral_limiter_config%fixed_tn
+      Tn = neutral_limiter_config%configured_tn
     CASE DEFAULT
       Tn = 0.d0
     END SELECT

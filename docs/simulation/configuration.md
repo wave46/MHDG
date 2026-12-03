@@ -321,9 +321,13 @@ The neutral flux limiter is selected in `PHYS_LST`:
 | --- | --- |
 | `neutral_flux_limiter_mode` | `'off'` (default) or `'lagged_flux_limiter'` |
 | `neutral_flux_limiter_tn_source` | `'ti'` (default), using local ion temperature, or `'fixed'` |
-| `neutral_flux_limiter_tn_eV` | Positive fixed neutral temperature in eV, required for `'fixed'` |
+| `neutral_flux_limiter_tn_eV` | Temperature for the free-streaming flux cap in eV. In `'ti'` it sets a lower bound on the local regularized ion temperature used by the cap (default 0). In `'fixed'` it sets the cap temperature directly and must be positive. |
 | `neutral_flux_limiter_eps` | Nonnegative flux regularization in m⁻² s⁻¹ |
 | `neutral_flux_limiter_fs_flux_min` | Nonnegative minimum cap flux in m⁻² s⁻¹ |
+
+For example, with `'ti'` and `neutral_flux_limiter_tn_eV = 2.5`, the cap uses
+2.5 eV in colder cells and follows the local ion temperature in warmer cells.
+Earlier versions ignored this setting in `'ti'` mode.
 
 `neutral_flux_limiter_save_2d = .true.` in `SWITCH_LST` saves nodal limiter
 diagnostics and can be used with the limiter off.

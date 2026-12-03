@@ -649,7 +649,7 @@ def check_output_contract(path, directory, model, provenance, overrides):
                         expected[f"simulation_parameters/physics/{name}"] = overrides[name.lower()] / scale
             if overrides.get("transport_1d") and "transport_1d" not in handle:
                 failures.append("missing expected output: transport_1d")
-            if overrides.get("neutral_flux_limiter_tn_source") == "fixed" and "neutral_flux_limiter_tn_ev" in overrides:
+            if "neutral_flux_limiter_tn_ev" in overrides:
                 scale = float(np.asarray(handle["simulation_parameters/adimensionalization/temperature_scale"]).item())
                 expected["simulation_parameters/physics/neutral_flux_limiter_tn"] = overrides["neutral_flux_limiter_tn_ev"] / scale
             for name, wanted in expected.items():
