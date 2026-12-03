@@ -259,10 +259,15 @@ growth. The separate pseudo-time tolerance `tTM` determines when to reduce
 diffusion.
 
 1. For divergence, inadmissibility or excessive oscillations, Newton uses the configured refinement budgets first.
-   A recoverable failure rolls back the trial and halves its pseudo-timestep.
-   If halving crosses `dt_min`, the solver tries `dt_min` once.
-2. If that trial fails, the solver returns to the last steady diffusion,
-   including its fields, mesh, BDF history and timestep proposal. It halves
+   After a recoverable failure, the solver retries the same target from the
+   last converged diffusion's fields, mesh, BDF history and pseudo-time clock.
+   It discards intervening pseudo-steps and halves the step that failed.
+   For example, if `D = 5` converged at `t = 1000 s` and a later `0.9 s`
+   step fails at `D = 2.5`, the retry at `D = 2.5` runs from `1000 s` to
+   `1000.45 s`. Before the first diffusion converges, retries start from
+   the last accepted pseudo-step. If halving crosses `dt_min`, the solver tries `dt_min`.
+2. If a trial fails at `dt_min`, the solver restores the timestep proposal
+   saved at the last converged diffusion as well. It halves
    the fractional cut `s = 1 - diffred` and retries at `D_last * (1 - s)`.
    For example, from `D_last = 0.288` and `diffred = 0.8`, the first target
    is 0.2304 and the first backed-off target is 0.2592.

@@ -222,13 +222,14 @@ CONTAINS
   SUBROUTINE advance_time_step(result, finished)
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, INTENT(OUT) :: finished
-    REAL*8 :: failed_endpoint, previous_proposal
+    REAL*8 :: trial_start, failed_endpoint, previous_proposal
     INTEGER :: rejections, status
     LOGICAL :: grew, clean_step
     CHARACTER(LEN=160) :: message
 
     rejections = 0
     DO
+       trial_start = time%t
        CALL solve_time_step_trial(result, finished, failed_endpoint)
        IF (finished) RETURN
        IF (time%legacy_input .AND. time%mode /= 'adaptive') RETURN
@@ -265,12 +266,12 @@ CONTAINS
           result%status%message = message
           RETURN
        ENDIF
-       CALL print_timestep_retry(failed_endpoint, rejections, result%status%message)
+       CALL print_timestep_retry(trial_start, failed_endpoint, rejections, result%status%message)
     ENDDO
   END SUBROUTINE advance_time_step
 
-  SUBROUTINE print_timestep_retry(failed_endpoint, rejection, reason)
-    REAL*8, INTENT(IN) :: failed_endpoint
+  SUBROUTINE print_timestep_retry(trial_start, failed_endpoint, rejection, reason)
+    REAL*8, INTENT(IN) :: trial_start, failed_endpoint
     INTEGER, INTENT(IN) :: rejection
     CHARACTER(LEN=*), INTENT(IN) :: reason
     REAL*8 :: accepted_time, failed_time, retry_time
@@ -286,7 +287,7 @@ CONTAINS
     WRITE(6,'(A,ES16.8,A)') '  Failed endpoint:        ', failed_time, ' s'
     WRITE(6,'(A,ES16.8,A)') '  Retry endpoint:         ', retry_time, ' s'
     WRITE(6,'(A,ES16.8,A,ES16.8,A)') '  Timestep:               ', &
-         failed_time-accepted_time, ' -> ', retry_time-accepted_time, ' s'
+         (failed_endpoint-trial_start)*simpar%refval_time, ' -> ', retry_time-accepted_time, ' s'
     WRITE(6,'(A,/)') '***************************************************************'
   END SUBROUTINE print_timestep_retry
 
@@ -326,8 +327,14 @@ CONTAINS
        CALL solve_predicted_nonlinear_system(result,accepted)
        result%mesh_changed = ALLOCATED(accepted%original_mesh)
        IF (result%status%outcome == solve_retry) THEN
-          CALL rollback_time_step(accepted)
-          restart_adapt = accepted_restart_adapt
+          IF (ALLOCATED(diffusion_checkpoint) .AND. time%dt_reduce_on_failure .AND. time%dt > time%dt_min) THEN
+             CALL restore_diffusion_checkpoint()
+             ! Halve the failed proposal even when the checkpoint used a much larger step.
+             time%dt_next = accepted%clock%dt_next
+          ELSE
+             CALL rollback_time_step(accepted)
+             restart_adapt = accepted_restart_adapt
+          ENDIF
           CALL predictor_history%clear()
        ELSEIF (time%newton_predictor .AND. result%status%outcome == solve_success) THEN
           IF (result%mesh_changed .OR. result%predictor_fallback) THEN
@@ -2413,6 +2420,12 @@ ENDSUBROUTINE update_delta_te
     CALL reduce_diffusion(1.d0-diffusion_decrement)
   END SUBROUTINE begin_diffusion_stage
 
+  SUBROUTINE restore_diffusion_checkpoint()
+    CALL rollback_time_step(diffusion_checkpoint)
+    CALL reset_timestep_growth()
+    restart_adapt = stage_restart_adapt
+  END SUBROUTINE restore_diffusion_checkpoint
+
   LOGICAL FUNCTION retry_diffusion_stage(message) RESULT(retry)
     CHARACTER(LEN=*), INTENT(OUT) :: message
     REAL*8 :: smaller
@@ -2430,9 +2443,7 @@ ENDSUBROUTINE update_delta_te
     smaller = MAX(switch%diffred_min_decrement,0.5d0*diffusion_decrement)
     ! Both targets are relative to the same converged diffusion.
     CALL reduce_diffusion((1.d0-smaller)/(1.d0-diffusion_decrement))
-    CALL rollback_time_step(diffusion_checkpoint)
-    CALL reset_timestep_growth()
-    restart_adapt = stage_restart_adapt
+    CALL restore_diffusion_checkpoint()
     diffusion_decrement = smaller
     clean_diffusion_stages = 0
     diffusion_stage_clean = .TRUE.

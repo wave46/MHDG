@@ -4,7 +4,7 @@ PROGRAM test_adaptive_checkpoint
   USE Main_utils, ONLY: update_uiter_qiter_best, update_uconv_qconv
   USE Main_utils, ONLY: begin_diffusion_stage, retry_diffusion_stage, newton_refinement_required, &
        accept_newton_update, physical_iterate_valid, ir, errNR, max_osc, restart_adapt, uiter, it, nts, &
-       advance_time_step, newton_result_t, setSolName
+       advance_time_step, solve_time_step_trial, newton_result_t, setSolName
   USE time_stepping, ONLY: schedule_half_step, update_timestep_growth
   USE globals, ONLY: sol, time, switch, phys, adapt, numer, matK, simpar, input, refElPol
   USE MPI_OMP, ONLY: MPIvar
@@ -61,7 +61,7 @@ CONTAINS
     CHARACTER(160) :: message
     CHARACTER(1024) :: mesh_name, output_name
     INTEGER :: status, step
-    REAL*8 :: base
+    REAL*8 :: base, failed_endpoint
     LOGICAL :: grew, finished
 
     time%mode = 'adaptive'
@@ -163,42 +163,62 @@ CONTAINS
     CALL setSolName(output_name,mesh_name,0,.TRUE.,.TRUE.)
     IF (INDEX(output_name,'_DPe0.500E+01') == 0) ERROR STOP 'adaptive diffusion filename format'
 
-    phys%diff_n = 10.d0
-    phys%diff_u = 20.d0
+    switch%diffred = 0.5d0
+    phys%diff_u = 10.d0
+    time%t = 1000.d0
     CALL begin_diffusion_stage()
-    IF (ABS(phys%diff_n-8.d0)>1.d-13) ERROR STOP 'initial target'
+    IF (phys%diff_n/=2.5d0) ERROR STOP 'initial target'
 
-    ! The failed stage had already advanced several steps on its own fields.
+    ! One step at D=2.5 succeeded; force the following 0.9 s Newton trial to fail.
     sol%u = -1.d0
     sol%q = -2.d0
     sol%u_tilde = -3.d0
     sol%u0 = -1.d0
-    sol%Nt = 8
-    time%ik = 8
-    time%it = 4
-    time%t = 12.d0
-    time%dt_next = time%dt_min
-    IF (.NOT.retry_diffusion_stage(message)) ERROR STOP 'expected smaller cut'
-    IF (ABS(phys%diff_n-9.d0)>1.d-13 .OR. ABS(phys%diff_u-18.d0)>1.d-13) ERROR STOP 'wrong backoff base'
+    sol%Nt = 5
+    time%ik = 5
+    time%it = 1
+    time%t = 1000.9d0
+    time%dt_next = 0.9d0
+    numer%nrp = 0
+    CALL solve_time_step_trial(result,finished,failed_endpoint)
+    IF (finished .OR. result%status%outcome/=solve_retry) ERROR STOP 'expected rejected pseudo-step'
+    CALL schedule_half_step(failed_endpoint,status,message)
+    IF (status/=0 .OR. time%dt_next/=0.45d0 .OR. phys%diff_n/=2.5d0) ERROR STOP 'wrong retry at same diffusion'
     IF (ANY(sol%u/=1.d0) .OR. ANY(sol%q/=2.d0) .OR. ANY(sol%u0/=1.d0) .OR. &
         ANY(sol%u_tilde/=3.d0)) ERROR STOP 'stage rollback lost plasma'
-    IF (sol%Nt/=4 .OR. time%ik/=4 .OR. time%it/=0 .OR. time%t/=10.d0 .OR. &
-        time%dt_next/=1.5d0) ERROR STOP 'stage rollback lost clock'
+    IF (sol%Nt/=4 .OR. time%ik/=4 .OR. time%it/=0 .OR. time%t/=1000.d0) ERROR STOP 'stage rollback lost clock'
+
+    CALL solve_time_step_trial(result,finished,failed_endpoint)
+    IF (failed_endpoint/=1000.45d0) ERROR STOP 'retry used wrong starting time or step'
+    CALL schedule_half_step(failed_endpoint,status,message)
+    IF (status/=0 .OR. time%dt_next/=time%dt_min) ERROR STOP 'repeated failure skipped timestep floor'
+
+    ! A step at the floor can also succeed before a later one fails.
+    sol%u = -1.d0
+    sol%Nt = 5
+    time%it = 1
+    time%ik = 5
+    time%t = 1000.d0+time%dt_min
+    CALL solve_time_step_trial(result,finished,failed_endpoint)
+    CALL schedule_half_step(failed_endpoint,status,message)
+    IF (status==0) ERROR STOP 'halved below the timestep floor'
+    IF (.NOT.retry_diffusion_stage(message)) ERROR STOP 'expected smaller cut'
+    IF (phys%diff_n/=3.75d0 .OR. phys%diff_u/=7.5d0 .OR. time%dt_next/=1.5d0) ERROR STOP 'wrong backoff base'
+    IF (ANY(sol%u/=1.d0) .OR. sol%Nt/=4 .OR. time%t/=1000.d0) ERROR STOP 'backoff lost stage checkpoint'
 
     DO step = 1,10
        base = phys%diff_n
        CALL begin_diffusion_stage()
-       IF (ABS(phys%diff_n/base-(1.d0-MIN(0.2d0,0.1d0*1.25d0**(step/2))))>1.d-13) &
+       IF (ABS(phys%diff_n/base-(1.d0-MIN(0.5d0,0.25d0*1.25d0**(step/2))))>1.d-13) &
             ERROR STOP 'diffusion decrement growth'
     ENDDO
     ! No Newton update exists to accept when the trial budget is empty.
-    numer%nrp = 0
     CALL advance_time_step(result,finished)
     IF (finished .OR. result%status%outcome/=solve_retry .OR. &
         INDEX(result%status%message,'Minimum diffusion decrement failed')==0) ERROR STOP 'diffred exhaustion'
     IF (ABS(phys%diff_n/base-0.93d0)>1.d-13 .OR. time%dt_next/=time%dt_min) &
          ERROR STOP 'minimum decrement or minimum timestep skipped'
-    IF (time%t/=10.d0 .OR. sol%Nt/=4 .OR. ANY(sol%u_tilde/=3.d0)) ERROR STOP 'retries advanced accepted state'
+    IF (time%t/=1000.d0 .OR. sol%Nt/=4 .OR. ANY(sol%u_tilde/=3.d0)) ERROR STOP 'retries advanced accepted state'
     WRITE(*,*) 'adaptive diffred: timestep floor, stage rollback, growth and exhaustion PASS'
   END SUBROUTINE check_diffusion_continuation
 END PROGRAM test_adaptive_checkpoint
