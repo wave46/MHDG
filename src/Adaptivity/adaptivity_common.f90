@@ -583,7 +583,7 @@ CONTAINS
       LOGICAL :: use_bamg
 
       use_bamg = PRESENT(shape)
-      CALL open_remesh_geometry(gm,use_bamg,origin)
+      CALL open_remesh_geometry(gm,use_bamg,vertices_coordinates,width,boundary_faces,origin)
       coordinates => vertices_coordinates
       IF (ANY(origin/=0.d0)) THEN
          ALLOCATE(local_xy(SIZE(vertices_coordinates,1),2))
@@ -603,11 +603,12 @@ CONTAINS
       CALL gm%finalize()
   END SUBROUTINE gmsh_create_from_widths
 
-  SUBROUTINE open_remesh_geometry(gm,use_bamg,origin)
+  SUBROUTINE open_remesh_geometry(gm,use_bamg,x,width,faces,origin)
       TYPE(gmsh_t), INTENT(IN) :: gm
       LOGICAL, INTENT(IN) :: use_bamg
+      REAL*8, INTENT(IN) :: x(:,:),width(:)
+      INTEGER, INTENT(IN) :: faces(:,:)
       REAL*8, INTENT(OUT) :: origin(2)
-      REAL*8 :: lo(3),hi(3)
       INTEGER, ALLOCATABLE :: entities(:,:)
       INTEGER :: ierr
 
@@ -619,8 +620,7 @@ CONTAINS
       origin = 0.d0
       IF (.NOT.use_bamg) RETURN
       IF (gm%model%geo%getMaxTag(2)<=0) RETURN
-      CALL gm%model%getBoundingBox(-1,-1,lo(1),lo(2),lo(3),hi(1),hi(2),hi(3))
-      origin = (lo(:2)+hi(:2))/2
+      origin = boundary_metric_origin(x,width,faces)
       IF (ALL(origin==0.d0)) RETURN
       ! Include embedded curves and points in the same translation as the wall.
       CALL gm%model%getEntities(entities)
@@ -634,6 +634,24 @@ CONTAINS
          origin = 0.d0
       ENDIF
   END SUBROUTINE open_remesh_geometry
+
+  PURE FUNCTION boundary_metric_origin(x,width,faces) RESULT(origin)
+      REAL*8, INTENT(IN) :: x(:,:),width(:)
+      INTEGER, INTENT(IN) :: faces(:,:)
+      REAL*8 :: origin(2),weights(2),total_weight
+      INTEGER :: edge,ends(2)
+
+      ! Minimize squared boundary-coordinate magnitudes in units of local target width.
+      origin = 0.d0
+      total_weight = 0.d0
+      DO edge=1,SIZE(faces,1)
+         ends = faces(edge,[1,SIZE(faces,2)])
+         weights = 1.d0/width(ends)**2
+         origin = origin+MATMUL(weights,x(ends,:))
+         total_weight = total_weight+SUM(weights)
+      ENDDO
+      origin = origin/total_weight
+  END FUNCTION boundary_metric_origin
 
   SUBROUTINE set_meshing_options(gm,aligned)
       TYPE(gmsh_t), INTENT(IN) :: gm
