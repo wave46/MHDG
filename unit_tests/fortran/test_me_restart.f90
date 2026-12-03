@@ -808,7 +808,8 @@ CONTAINS
          ERROR STOP 'predictor rates counted ghosts, mixed fields or used increments instead of rates'
     time%t = 3.d0
     time%dt = 0.5d0
-    time%newton_predictor = .TRUE.
+    ! The diffusion fixture enables prediction through its TIME_LST.
+    IF (.NOT.switch%psdtime) time%newton_predictor = .TRUE.
     time%newton_predictor_rate_limit = 0.35d0
     restart_adapt = .FALSE.
     sol%u0(:,1) = sol%u

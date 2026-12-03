@@ -187,6 +187,7 @@
     !dt_min = 3e7                       ! Retry down to this step before reducing the diffusion cut
     !dt_grow_on_easy = .true.
     !dt_max = 3e9                       ! Allow recovery to dt0 after easy steps
+    !newton_predictor = .true.          ! Optional after two clean steps at the same diffusion
     dt0 = 3e9                          ! Initial step in normalized solver units by default
     nts = 10                           ! Legacy numerical-step limit; not a limit for physical time modes
     tis = 1                            ! BDF1; required by fixed, prescribed and adaptive physical modes

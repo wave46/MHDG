@@ -158,8 +158,8 @@ comparison. This measures solve efficiency, without estimating temporal error.
 ## Optional Newton prediction
 
 Set `newton_predictor = .true.` to extrapolate the initial guess. It works
-with all three physical modes and fixed/moving equilibrium after two clean
-accepted intervals establish history. It leaves the BDF1 equations unchanged.
+with all three physical modes and with adaptive diffusion continuation. Prediction
+requires two clean accepted intervals on the current mesh at the same diffusion. It leaves the BDF1 equations unchanged.
 
 For each field $y$ in the conservative variables, gradients and independent
 face trace, the guess uses one common weight:
@@ -225,7 +225,7 @@ every Newton iteration.
 History is separate from BDF history: one preceding accepted `u/q/u_hat`
 state and the preceding interval's rates. Remeshing, rejection or fallback
 releases it; two new clean accepted intervals reestablish it. Reinitialization
-and restart begin without predictor history. Checkpoints record settings,
+and restart begin without predictor history. Physical-time checkpoints record settings,
 not extra arrays; current input settings apply on continuation. Newton counts
 and finite-tolerance results may therefore differ after restart.
 
@@ -235,7 +235,8 @@ Omitting `time_mode` retains the existing failure policy. Fixed-equilibrium
 runs use step-count/convergence stopping; moving trajectories complete their
 steps through `nts`, following the
 [moving-frame/step rules](../inputs/equilibrium.md#legacy-time-stepping).
-Reduction, growth and prediction require an explicit physical mode.
+Reduction, growth and prediction require an explicit `time_mode`. For diffusion
+continuation, select `'adaptive'`.
 
 `tfi` remains a deprecated alias for `t_final` in explicit modes; conflicting
 values are rejected. Without `time_mode`, it produces a warning and does not
@@ -248,6 +249,8 @@ With `psdtime = .true.`, `steady = .false.` and a stationary equilibrium, set
 `time_mode = 'adaptive'` in `TIME_LST`. Use BDF1 (`tis = 1`), a positive
 `nts`, and `0 < dt_min <= dt0`. Set `dt_grow_on_easy = .true.` and `dt_max`
 to enable the same easy-step growth rule as physical adaptive stepping.
+Set `newton_predictor = .true.` to extrapolate within a diffusion stage. Each new
+diffusion target, including a backed-off target, starts with fresh predictor history.
 
 1. At each diffusion, Newton uses the configured refinement budgets first.
    A recoverable failure rolls back the trial and halves its pseudo-timestep.

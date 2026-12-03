@@ -1305,6 +1305,8 @@ CONTAINS
     ENDIF
 
     IF (time_mode == 'legacy') THEN
+       IF (psdtime .AND. (dt_reduce_on_failure .OR. dt_grow_on_easy .OR. newton_predictor)) &
+            CALL invalid_time_input("Set time_mode='adaptive' in TIME_LST to use timestep adaptation or Newton prediction with psdtime=true")
        IF (newton_predictor) CALL invalid_time_input('Newton predictor requires an explicit physical time_mode')
        IF (t_start /= 0.d0) CALL invalid_time_input('t_start requires an explicit physical time_mode')
        IF (dt_reduce_on_failure .OR. dt_grow_on_easy) &
@@ -1318,8 +1320,8 @@ CONTAINS
     IF (adaptive_continuation) THEN
        IF (steady .OR. ME) &
             CALL invalid_time_input('Adaptive diffusion continuation requires steady=false and ME=false')
-       IF (nts < 1 .OR. t_start /= 0.d0 .OR. newton_predictor) &
-            CALL invalid_time_input('Adaptive diffusion continuation requires positive nts, zero t_start and no Newton predictor')
+       IF (nts < 1 .OR. t_start /= 0.d0) &
+            CALL invalid_time_input('Adaptive diffusion continuation requires positive nts and zero t_start')
        IF (.NOT.ieee_is_finite(diffred) .OR. diffred <= 0.d0 .OR. diffred >= 1.d0 .OR. 1.d0-diffred == 1.d0) &
             CALL invalid_time_input('Adaptive diffusion continuation requires a representable fractional reduction (0 < diffred < 1)')
        IF (diffred_min_decrement == time_input_unset) diffred_min_decrement = MIN(0.01d0,1.d0-diffred)

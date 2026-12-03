@@ -424,6 +424,11 @@ def check_time_input(executable, template, build_mode):
         pseudo = (Path(__file__).resolve().parents[1] / "test/param_diffred.txt").read_text()
         pseudo = pseudo.replace("!time_mode =", "time_mode =").replace("!dt_min =", "dt_min =")
         pseudo = pseudo.replace("!dt_grow_on_easy =", "dt_grow_on_easy =").replace("!dt_max =", "dt_max =")
+        # Reproduce a commented-out mode with active timestep controls.
+        (directory / "param.txt").write_text(pseudo.replace("time_mode = 'adaptive'", "!time_mode = 'adaptive'"))
+        run = subprocess.run([str(executable), "time-input"], cwd=directory, text=True, capture_output=True, timeout=20)
+        assert run.returncode and "Set time_mode='adaptive' in TIME_LST" in run.stdout, run.stdout
+        pseudo = pseudo.replace("!newton_predictor =", "newton_predictor =")
         for minimum, error in [(None, None), (0., "diffred_min_decrement"), (0.5, "diffred_min_decrement")]:
             case = pseudo if minimum is None else pseudo.replace("&SWITCH_LST", f"&SWITCH_LST\n diffred_min_decrement={minimum}")
             (directory / "param.txt").write_text(case)
@@ -435,6 +440,7 @@ def check_time_input(executable, template, build_mode):
                 assert run.returncode == 0, run.stdout + run.stderr
                 state = re.search(r"^TIME_INPUT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
                 assert state[:2] == ["adaptive", "normalized"] and state[-3:] == ["1", "1", "10"]
+                check_predictor_rate_gate(executable, directory, build_mode)
     print(f"Time input checks: {len(cases)} cases and physical initialization PASS")
 
 

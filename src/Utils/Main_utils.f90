@@ -633,7 +633,7 @@ CONTAINS
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, OPTIONAL, INTENT(IN) :: predicted
-    LOGICAL :: use_prediction, species_rejected, restart_refinement
+    LOGICAL :: use_prediction, species_rejected, restart_refinement, refine_failed_trial
     INTEGER :: next_ir
     TYPE(hdg_residual_t) :: residual
 
@@ -643,6 +643,8 @@ CONTAINS
 #endif
     use_prediction = .FALSE.
     IF (PRESENT(predicted)) use_prediction = predicted
+    ! A rejected prediction retries from the accepted fields on the same mesh first.
+    refine_failed_trial = adaptive_diffusion_active() .AND. .NOT.use_prediction
     IF (.NOT. use_prediction) CALL update_uiter()
     errNR = HUGE(1.d0)
     ir = 1
@@ -668,7 +670,7 @@ CONTAINS
        IF (result%status%outcome /= solve_success) THEN
           IF (species_rejected) THEN
              IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
-          ELSEIF (adaptive_diffusion_active() .AND. result%status%outcome == solve_retry .AND. .NOT.restart_refinement) THEN
+          ELSEIF (refine_failed_trial .AND. result%status%outcome == solve_retry .AND. .NOT.restart_refinement) THEN
              IF (recover_newton_divergence(accepted,result%status)) CYCLE
           ENDIF
           RETURN
@@ -685,7 +687,7 @@ CONTAINS
        CALL check_newton_convergence(result%status)
        IF (result%iterations == 1) result%first_error = errNR
        IF (result%status%outcome /= solve_success) THEN
-          IF (adaptive_diffusion_active() .AND. result%status%outcome == solve_retry) THEN
+          IF (refine_failed_trial .AND. result%status%outcome == solve_retry) THEN
              IF (recover_newton_divergence(accepted,result%status)) CYCLE
           ENDIF
           RETURN
@@ -2428,6 +2430,8 @@ ENDSUBROUTINE update_delta_te
   SUBROUTINE reduce_diffusion(factor)
     REAL*8, OPTIONAL, INTENT(IN) :: factor
     REAL*8 :: multiplier
+    ! Rates from the previous diffusion cannot predict a step at the new target.
+    CALL predictor_history%clear()
     multiplier = switch%diffred
     IF (PRESENT(factor)) multiplier = factor
     ! Update the diffusion, the elemental matrices and the solution

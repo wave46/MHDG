@@ -191,6 +191,7 @@
     !dt_min = 3e7                       ! Retry down to this step before reducing the diffusion cut
     !dt_grow_on_easy = .true.
     !dt_max = 3e9                       ! Allow recovery to dt0 after easy steps
+    !newton_predictor = .true.          ! Optional after two clean steps at the same diffusion
     ! Physical time options: see the TIME_LST example in param_reference.txt.
 /
 
