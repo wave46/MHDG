@@ -429,6 +429,7 @@ MODULE types
      INTEGER :: testcase  ! Define the testcase ( which analytical solution, body force, magnetic field...)
      LOGICAL :: psdtime ! Reduce the diffusion every time we reach the steady state
      ! condition (only works if steady=.false.)
+     REAL*8  :: diffred_min_decrement ! Minimum fractional step for adaptive diffusion continuation
      REAL*8  :: diffred ! Reduction factor of the diffusion for psdtime simulation
      INTEGER :: shockcp ! Shock capturing option
      INTEGER :: difcor  ! Add diffusion in corners

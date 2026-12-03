@@ -31,6 +31,8 @@
                                         ! condition (only works if steady=.false.)
     diffred             = 0.6  ! Reduction factor of the diffusion for psdtime simulation (set for 20*diff_x)
     !diffred             = 0.76923076923
+    !diffred_min_decrement = 0.01       ! Smallest fractional cut; largest retry multiplier = 1 - this value
+                                        ! Default: min(0.01, 1 - diffred)
     shockcp             = 0             ! Shock capturing option
                                         ! 0 - No shock capturing
                                         ! 1 - Constant in each element
@@ -180,7 +182,11 @@
 
 
 &TIME_LST
-    ! Omitted time_mode keeps the existing steady/pseudo-time or legacy nts-based workflow.
+    ! Uncomment these four settings for adaptive diffusion continuation.
+    !time_mode = 'adaptive'
+    !dt_min = 3e7                       ! Retry down to this step before reducing the diffusion cut
+    !dt_grow_on_easy = .true.
+    !dt_max = 3e9                       ! Allow recovery to dt0 after easy steps
     dt0 = 3e9                          ! Initial step in normalized solver units by default
     nts = 10                           ! Legacy numerical-step limit; not a limit for physical time modes
     tis = 1                            ! BDF1; required by fixed, prescribed and adaptive physical modes

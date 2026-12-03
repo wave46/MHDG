@@ -231,18 +231,22 @@ PROGRAM MHDG
         !****************************************
         IF (time%legacy_input .AND. .NOT. switch%ME .AND. errlstime .LT. numer%tTM) THEN
            IF (switch%psdtime) THEN
+              ! On the final budgeted step the final writer saves this converged diffusion.
+              IF (adaptive_diffusion_active() .AND. it == nts) EXIT
               ! Pseudo-time simulation
 
               ! Save solution
               CALL setSolName(save_name, mesh_name, it, .TRUE., .TRUE.)
               CALL HDF5_save_solution(save_name)
 
-              ! reduce diffusion
-              CALL reduce_diffusion()
-
               ! update sol%u0
               CALL update_solution()
               time%it = 0
+              IF (adaptive_diffusion_active()) THEN
+                 CALL begin_diffusion_stage()
+              ELSE
+                 CALL reduce_diffusion()
+              ENDIF
 
               ! update sol%u_conv = sol%u, sol%q_conv = sol%q
               CALL update_uconv_qconv(sol%u, sol%q)
@@ -312,8 +316,11 @@ PROGRAM MHDG
      it = it + 1
   END DO ! ************ END OF THE TIME LOOP *********************
 
-  ! Save solution
+  ! Keep an incomplete pseudo-time stage distinguishable from a converged restart.
   CALL setSolName(save_name, mesh_name, time%it, .TRUE., .TRUE.)
+  IF (adaptive_diffusion_active()) THEN
+     IF (errlstime >= numer%tTM) save_name = TRIM(save_name)//'_partial'
+  ENDIF
   CALL HDF5_save_solution(save_name)
 
   CALL cpu_TIME(time_finish)

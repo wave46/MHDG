@@ -1,14 +1,19 @@
 MODULE time_stepping
-  USE globals, ONLY: time, simpar, sol
+  USE globals, ONLY: time, simpar, sol, switch
   USE types, ONLY: Time_growth_history_type
   USE rectangular_series_io, ONLY: locate_series_time
   IMPLICIT NONE
   PRIVATE
+  PUBLIC :: adaptive_diffusion_active
   PUBLIC :: next_physical_time, physical_time_is_complete, schedule_half_step
   PUBLIC :: remove_reached_target, ensure_time_history_capacity
   PUBLIC :: update_timestep_growth, reset_timestep_growth
 
 CONTAINS
+
+  LOGICAL FUNCTION adaptive_diffusion_active()
+    adaptive_diffusion_active = time%mode == 'adaptive' .AND. switch%psdtime
+  END FUNCTION adaptive_diffusion_active
 
   SUBROUTINE next_physical_time(target, finished, ierr, message, frame_times)
     REAL*8, INTENT(OUT) :: target
@@ -69,7 +74,13 @@ CONTAINS
     ierr = -1
     reduced_dt = (failed_endpoint-time%t)/2.d0
     message = 'Halving would reduce the timestep below dt_min'
-    IF (reduced_dt < time%dt_min*(1.d0-64*EPSILON(reduced_dt))) RETURN
+    IF (adaptive_diffusion_active()) THEN
+       message = 'Pseudo-timestep failed at dt_min'
+       IF (time%dt_next <= time%dt_min) RETURN
+       reduced_dt = MAX(time%dt_min,time%dt_next/2.d0)
+    ELSEIF (reduced_dt < time%dt_min*(1.d0-64*EPSILON(reduced_dt))) THEN
+       RETURN
+    ENDIF
     midpoint = time%t+reduced_dt
     message = 'Cannot bisect timestep at floating-point precision'
     IF (midpoint <= time%t .OR. midpoint >= failed_endpoint) RETURN
@@ -99,7 +110,8 @@ CONTAINS
     LOGICAL :: easy
 
     grew = .FALSE.
-    IF (time%legacy_input .OR. time%mode /= 'adaptive' .OR. .NOT. time%dt_grow_on_easy) RETURN
+    IF (.NOT. time%dt_grow_on_easy) RETURN
+    IF (time%mode /= 'adaptive') RETURN
     tolerance = 64*EPSILON(time%dt)*MAX(1.d0,ABS(time%dt),ABS(time%dt_next))
     IF (.NOT. clean_step .OR. ABS(time%dt-time%dt_next) > tolerance) THEN
        CALL reset_timestep_growth()

@@ -28,7 +28,7 @@ MODULE Main_utils
   USE initialization
   USE time_stepping, ONLY: next_physical_time, physical_time_is_complete, &
        schedule_half_step, remove_reached_target, ensure_time_history_capacity
-  USE time_stepping, ONLY: update_timestep_growth, reset_timestep_growth
+  USE time_stepping, ONLY: adaptive_diffusion_active, update_timestep_growth, reset_timestep_growth
   USE newton_predictor_module, ONLY: newton_predictor_t
   USE adaptivity_common_module, ONLY: set_order_mesh, load_new_mesh_gmsh
   USE adaptivity_projection_module, ONLY: mesh_transfer_t
@@ -83,6 +83,12 @@ MODULE Main_utils
      PROCEDURE :: restore_mesh => restore_accepted_mesh
      FINAL :: release_accepted_mesh
   END TYPE accepted_step_state_t
+
+  ! The step checkpoint lasts one Newton trial. This one spans a whole diffusion stage.
+  TYPE(accepted_step_state_t), ALLOCATABLE, PRIVATE :: diffusion_checkpoint
+  REAL*8, PRIVATE :: diffusion_decrement, converged_diffusion
+  INTEGER, PRIVATE :: clean_diffusion_stages = 0
+  LOGICAL, PRIVATE :: diffusion_stage_clean = .TRUE., stage_restart_adapt
 
   INTEGER                      :: Np, Nel, Nfp, Nf, Ndim, Nthreads
   INTEGER                      :: it, ir, ir_check, it0, nts, nu, nut, nb_args, IERR, k, i,is, count_adapt = 0, ir_adapt = 0, checkpoint = 1, divergence_counter_adapt = 0, convergence_counter = 1, order
@@ -225,7 +231,7 @@ CONTAINS
     DO
        CALL solve_time_step_trial(result, finished, failed_endpoint)
        IF (finished) RETURN
-       IF (time%legacy_input) RETURN
+       IF (time%legacy_input .AND. time%mode /= 'adaptive') RETURN
        IF (result%status%outcome == solve_success) THEN
           CALL remove_reached_target()
           previous_proposal = time%dt_next
@@ -242,9 +248,17 @@ CONTAINS
        ENDIF
        IF (result%status%outcome /= solve_retry .OR. .NOT. time%dt_reduce_on_failure) RETURN
 
+       IF (adaptive_diffusion_active()) diffusion_stage_clean = .FALSE.
        rejections = rejections+1
        CALL schedule_half_step(failed_endpoint, status, message)
        IF (status /= 0) THEN
+          IF (adaptive_diffusion_active() .AND. time%dt_next <= time%dt_min) THEN
+             IF (MPIvar%glob_id == 0) WRITE(6,*) TRIM(message), ': ', TRIM(result%status%message)
+             IF (retry_diffusion_stage(message)) THEN
+                rejections = 0
+                CYCLE
+             ENDIF
+          ENDIF
           IF (MPIvar%glob_id == 0) WRITE(6,*) 'Cannot retry timestep: ', TRIM(message), &
                '; last nonlinear failure: ', TRIM(result%status%message)
           result%status%message = message
@@ -264,6 +278,7 @@ CONTAINS
     accepted_time = time%t*simpar%refval_time
     failed_time = failed_endpoint*simpar%refval_time
     retry_time = accepted_time+(failed_time-accepted_time)/2.d0
+    IF (adaptive_diffusion_active()) retry_time = (time%t+time%dt_next)*simpar%refval_time
     WRITE(6,'(/,A)') '***************************************************************'
     WRITE(6,'(A,I0,2A)') 'TIMESTEP REJECTED (', rejection, '): ', TRIM(reason)
     WRITE(6,'(A,ES16.8,A)') '  Restored accepted time: ', accepted_time, ' s'
@@ -279,12 +294,11 @@ CONTAINS
     LOGICAL, INTENT(OUT) :: finished
     REAL*8, INTENT(OUT) :: attempted_endpoint
     TYPE(accepted_step_state_t) :: accepted
-    LOGICAL :: accepted_restart_adapt
+    LOGICAL :: accepted_restart_adapt, use_checkpoint
 
     accepted_restart_adapt = restart_adapt
-    IF (.NOT. time%legacy_input) THEN
-       CALL accepted%capture()
-    ENDIF
+    use_checkpoint = .NOT. time%legacy_input .OR. time%mode == 'adaptive'
+    IF (use_checkpoint) CALL accepted%capture()
     CALL prepare_time_step(finished)
     attempted_endpoint = time%t_target
     IF (finished) RETURN
@@ -305,7 +319,7 @@ CONTAINS
        WRITE(6,'(" *",20X,"Time iteration   = ",I5,16X," *")') time%it
        WRITE(6,'(" *",60("*"),"**")')
     ENDIF
-    IF (time%legacy_input) THEN
+    IF (.NOT. use_checkpoint) THEN
        CALL solve_nonlinear_system(result)
     ELSE
        CALL solve_predicted_nonlinear_system(result,accepted)
@@ -523,7 +537,9 @@ CONTAINS
     IF (mesh_changed) THEN
        CALL rebuild_mesh_solver_state(time%it)
     ELSE
-       IF (magnetic_field_is_time_dependent()) CALL load_magnetic_field_Jtor(time%it)
+       IF (.NOT.time%legacy_input) THEN
+          IF (magnetic_field_is_time_dependent()) CALL load_magnetic_field_Jtor(time%it)
+       ENDIF
        IF (switch%external_heating) CALL load_external_heating(physical_time=time%t*simpar%refval_time)
     ENDIF
     time%t_target = endpoint_time
@@ -585,7 +601,7 @@ CONTAINS
   END SUBROUTINE handle_newton_result
 
   LOGICAL FUNCTION bootstrap_output_allowed() RESULT(allowed)
-    allowed = time%legacy_input .AND. &
+    allowed = time%legacy_input .AND. time%mode /= 'adaptive' .AND. &
          (switch%steady .OR. switch%psdtime .OR. (nb_args == 1 .AND. .NOT. switch%ME))
   END FUNCTION bootstrap_output_allowed
 
@@ -649,11 +665,14 @@ CONTAINS
 #endif
        restart_refinement = adapt%adaptivity .AND. restart_adapt
        CALL compute_newton_update(result%status,residual,accepted,species_rejected)
-       IF (species_rejected) THEN
-          IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
+       IF (result%status%outcome /= solve_success) THEN
+          IF (species_rejected) THEN
+             IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
+          ELSEIF (adaptive_diffusion_active() .AND. result%status%outcome == solve_retry .AND. .NOT.restart_refinement) THEN
+             IF (recover_newton_divergence(accepted,result%status)) CYCLE
+          ENDIF
           RETURN
        ENDIF
-       IF (result%status%outcome /= solve_success) RETURN
 #if defined(TEMPERATURE) && !defined(TOR3D)
        ! A small update must not accept an unevaluable Gauss state or save it
        ! over a recovery checkpoint before the next assembly can reject it.
@@ -665,7 +684,12 @@ CONTAINS
 #endif
        CALL check_newton_convergence(result%status)
        IF (result%iterations == 1) result%first_error = errNR
-       IF (result%status%outcome /= solve_success) RETURN
+       IF (result%status%outcome /= solve_success) THEN
+          IF (adaptive_diffusion_active() .AND. result%status%outcome == solve_retry) THEN
+             IF (recover_newton_divergence(accepted,result%status)) CYCLE
+          ENDIF
+          RETURN
+       ENDIF
 
        IF (TRIM(numer%newton_convergence)=='update'.AND.errNR < numer%tNR .AND. &
            newton_candidate_is_acceptable(physical_iterate_valid)) THEN
@@ -1136,6 +1160,11 @@ CONTAINS
 
     IF (time%legacy_input) THEN
        finished = it > nts
+       IF (.NOT.finished .AND. adaptive_diffusion_active()) THEN
+          time%dt = time%dt_next
+          time%t_target = time%t + time%dt
+          IF (time%t_target <= time%t) ERROR STOP 'Pseudo-timestep cannot advance the clock'
+       ENDIF
        RETURN
     ENDIF
 
@@ -1368,6 +1397,10 @@ CONTAINS
 
     IF (PRESENT(status)) status = solver_status_t()
     IF (PRESENT(accepted)) CALL accepted%capture_mesh()
+    IF (ALLOCATED(diffusion_checkpoint)) THEN
+       CALL diffusion_checkpoint%capture_mesh()
+       diffusion_stage_clean = .FALSE.
+    ENDIF
     CALL reset_timestep_growth()
     CALL predictor_history%clear()
     field_frame = time%it
@@ -1378,7 +1411,7 @@ CONTAINS
        CALL system_CLOCK(timing%cks1, timing%clock_rate1)
     END IF
 
-    IF(restart_adapt .AND. time%legacy_input) THEN
+    IF(restart_adapt .AND. time%legacy_input .AND. time%mode /= 'adaptive') THEN
        time%t = time%t + time%dt
        time%it = time%it + 1
        time%ik = time%ik + 1
@@ -1407,7 +1440,7 @@ CONTAINS
        Mesh%X = Mesh%X/phys%lscale
        Mesh_prec%X = Mesh_prec%X/phys%lscale
        count_adapt = count_adapt-1
-       IF (restart_adapt .AND. time%legacy_input) THEN
+       IF (restart_adapt .AND. time%legacy_input .AND. time%mode /= 'adaptive') THEN
           time%t = time%t-time%dt
           time%it = time%it-1
           time%ik = time%ik-1
@@ -1529,7 +1562,7 @@ CONTAINS
     errNR_adapt = 1e10
     CALL seed_divergence_checkpoint()
     IF(restart_adapt) THEN
-       IF (time%legacy_input) THEN
+       IF (time%legacy_input .AND. time%mode /= 'adaptive') THEN
           time%t = time%t - time%dt
           time%it = time%it - 1
           time%ik = time%ik - 1
@@ -1658,7 +1691,8 @@ CONTAINS
     CHARACTER(LEN=1024), INTENT(IN)   :: mesh_name
     INTEGER, INTENT(IN)                  :: it
     LOGICAL, INTENT(IN)                  :: convNR, convT
-    CHARACTER(LEN=20)                 :: Num
+    CHARACTER(LEN=24)                 :: Num
+    CHARACTER(LEN=12)                 :: diffusion_format
     CHARACTER(LEN=48)                 :: debug_suffix
     INTEGER                             :: l, i, output_step
 
@@ -1687,11 +1721,13 @@ CONTAINS
     save_name = TRIM(ADJUSTL(save_name))//"Ptor"//Num
 
 #endif
+    diffusion_format = '(E10.3)'
+    IF (adaptive_diffusion_active()) diffusion_format = '(ES24.16E3)'
 #ifndef KEQUATION
     ! Diffusion
-    WRITE (Num, "(E10.3)") phys%diff_n*simpar%refval_diffusion
+    WRITE (Num, diffusion_format) phys%diff_n*simpar%refval_diffusion
 #else
-    WRITE (Num, "(E10.3)") (phys%diff_n+phys%diff_k_min)*simpar%refval_diffusion
+    WRITE (Num, diffusion_format) (phys%diff_n+phys%diff_k_min)*simpar%refval_diffusion
 #endif
     save_name = TRIM(ADJUSTL(save_name))//"_DPe"//TRIM(ADJUSTL(Num))
 #ifdef TEMPERATURE
@@ -2006,6 +2042,7 @@ CONTAINS
     ! active recovery, an invalid state retries at convergence or the NR limit.
     required = error .GT. numer%div
     IF (adapt%adaptivity .AND. adapt%div_adapt) THEN
+       IF (adaptive_diffusion_active() .AND. iteration >= numer%nrp) required = .TRUE.
        required = required .OR. (.NOT. admissible .AND. &
             (error .LT. numer%tNR .OR. iteration .GE. numer%nrp))
     ENDIF
@@ -2277,7 +2314,7 @@ ENDSUBROUTINE update_delta_te
     REAL*8, ALLOCATABLE :: previous_history(:,:)
     LOGICAL :: retain_history
 
-    retain_history = .NOT. time%legacy_input .OR. switch%ME
+    retain_history = .NOT. time%legacy_input .OR. switch%ME .OR. time%mode == 'adaptive'
     IF (PRESENT(preserve_history)) retain_history = retain_history .OR. preserve_history
 
     IF(retain_history .OR. .NOT. ((adapt%NR_adapt) .AND. (MOD(ir,adapt%freq_NR_adapt) .EQ. 0))) THEN
@@ -2334,30 +2371,87 @@ ENDSUBROUTINE update_delta_te
     ENDDO
   END SUBROUTINE project_saved_history
 
-  SUBROUTINE reduce_diffusion()
+  SUBROUTINE begin_diffusion_stage()
+    ! Called only after steady convergence and after shifting the BDF history.
+    IF (ALLOCATED(diffusion_checkpoint)) THEN
+       DEALLOCATE(diffusion_checkpoint)
+       IF (diffusion_stage_clean) THEN
+          clean_diffusion_stages = clean_diffusion_stages+1
+       ELSE
+          clean_diffusion_stages = 0
+       ENDIF
+       IF (clean_diffusion_stages >= 2) THEN
+          diffusion_decrement = MIN(1.d0-switch%diffred,1.25d0*diffusion_decrement)
+          clean_diffusion_stages = 0
+       ENDIF
+    ELSE
+       diffusion_decrement = 1.d0-switch%diffred
+    ENDIF
+    ALLOCATE(diffusion_checkpoint)
+    CALL diffusion_checkpoint%capture()
+    converged_diffusion = phys%diff_n
+    stage_restart_adapt = restart_adapt
+    diffusion_stage_clean = .TRUE.
+    CALL reduce_diffusion(1.d0-diffusion_decrement)
+  END SUBROUTINE begin_diffusion_stage
+
+  LOGICAL FUNCTION retry_diffusion_stage(message) RESULT(retry)
+    CHARACTER(LEN=*), INTENT(OUT) :: message
+    REAL*8 :: smaller
+
+    retry = .FALSE.
+    IF (.NOT.ALLOCATED(diffusion_checkpoint)) THEN
+       message = 'Initial diffusion has no converged stage to retry from'
+       RETURN
+    ENDIF
+    IF (diffusion_decrement <= switch%diffred_min_decrement) THEN
+       WRITE(message,'(A,ES16.8,A)') 'Minimum diffusion decrement failed; last converged D = ', &
+            converged_diffusion*simpar%refval_diffusion, ' m^2/s'
+       RETURN
+    ENDIF
+    smaller = MAX(switch%diffred_min_decrement,0.5d0*diffusion_decrement)
+    ! Both targets are relative to the same converged diffusion.
+    CALL reduce_diffusion((1.d0-smaller)/(1.d0-diffusion_decrement))
+    CALL rollback_time_step(diffusion_checkpoint)
+    CALL reset_timestep_growth()
+    restart_adapt = stage_restart_adapt
+    diffusion_decrement = smaller
+    clean_diffusion_stages = 0
+    diffusion_stage_clean = .TRUE.
+    IF (MPIvar%glob_id == 0) WRITE(6,'(A,ES12.4,A,ES12.4,A)') &
+         'Retrying from converged diffusion with decrement ', smaller, ', pseudo-timestep ', &
+         time%dt_next*simpar%refval_time, ' s'
+    retry = .TRUE.
+    message = ''
+  END FUNCTION retry_diffusion_stage
+
+  SUBROUTINE reduce_diffusion(factor)
+    REAL*8, OPTIONAL, INTENT(IN) :: factor
+    REAL*8 :: multiplier
+    multiplier = switch%diffred
+    IF (PRESENT(factor)) multiplier = factor
     ! Update the diffusion, the elemental matrices and the solution
     IF (MPIvar%glob_id .EQ. 0) THEN
        WRITE (6, *) "************************************************"
-       WRITE (6, *) "Reducing diffusion: ", phys%diff_n*switch%diffred*simpar%refval_diffusion
+       WRITE (6, *) "Reducing diffusion: ", phys%diff_n*multiplier*simpar%refval_diffusion
 
 #ifdef KEQUATION
-       WRITE (6, *) "K diffusion min: ", phys%diff_k_min*switch%diffred*simpar%refval_diffusion
+       WRITE (6, *) "K diffusion min: ", phys%diff_k_min*multiplier*simpar%refval_diffusion
 #endif
        WRITE (6, *) "************************************************"
     END IF
-    phys%diff_n = phys%diff_n*switch%diffred
-    phys%diff_u = phys%diff_u*switch%diffred
+    phys%diff_n = phys%diff_n*multiplier
+    phys%diff_u = phys%diff_u*multiplier
 #ifdef TEMPERATURE
-    phys%diff_e = phys%diff_e*switch%diffred
-    phys%diff_ee = phys%diff_ee*switch%diffred
+    phys%diff_e = phys%diff_e*multiplier
+    phys%diff_ee = phys%diff_ee*multiplier
 #endif
 #ifdef VORTICITY
-    phys%diff_vort = phys%diff_vort*switch%diffred
-    phys%diff_pot = phys%diff_pot*switch%diffred
+    phys%diff_vort = phys%diff_vort*multiplier
+    phys%diff_pot = phys%diff_pot*multiplier
 #endif
 #ifdef KEQUATION
-    phys%diff_k_min = phys%diff_k_min*switch%diffred
-    phys%diff_k_max = phys%diff_k_max!*switch%diffred
+    phys%diff_k_min = phys%diff_k_min*multiplier
 #endif
   ENDSUBROUTINE reduce_diffusion
 

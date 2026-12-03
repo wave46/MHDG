@@ -421,6 +421,20 @@ def check_time_input(executable, template, build_mode):
             raise SystemExit(f"FAIL: physical clock initialization\n{run.stdout}{run.stderr}")
         np.testing.assert_allclose(list(map(float, match[1].split())), [.12, .02, 0., 16.], rtol=1e-14)
         check_predictor_rate_gate(executable, directory, build_mode)
+        pseudo = (Path(__file__).resolve().parents[1] / "test/param_diffred.txt").read_text()
+        pseudo = pseudo.replace("!time_mode =", "time_mode =").replace("!dt_min =", "dt_min =")
+        pseudo = pseudo.replace("!dt_grow_on_easy =", "dt_grow_on_easy =").replace("!dt_max =", "dt_max =")
+        for minimum, error in [(None, None), (0., "diffred_min_decrement"), (0.5, "diffred_min_decrement")]:
+            case = pseudo if minimum is None else pseudo.replace("&SWITCH_LST", f"&SWITCH_LST\n diffred_min_decrement={minimum}")
+            (directory / "param.txt").write_text(case)
+            run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
+                                 text=True, capture_output=True, timeout=20)
+            if error:
+                assert run.returncode and error in run.stdout, run.stdout
+            else:
+                assert run.returncode == 0, run.stdout + run.stderr
+                state = re.search(r"^TIME_INPUT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
+                assert state[:2] == ["adaptive", "normalized"] and state[-3:] == ["1", "1", "10"]
     print(f"Time input checks: {len(cases)} cases and physical initialization PASS")
 
 

@@ -1366,8 +1366,9 @@ CONTAINS
       CALL HDF5_real_saving(group_id2, time%t, 'Current_time')
       CALL HDF5_logical_saving(group_id2, .NOT. switch%steady .AND. .NOT. switch%psdtime, 'Physical_time_evolution')
       CALL HDF5_real_saving(group_id2, time%t*simpar%refval_time, 'Current_time_seconds')
+      IF (.NOT.time%legacy_input .OR. time%mode == 'adaptive') &
+           CALL HDF5_string_saving(group_id2, time%mode, 'Time_mode')
       IF (.NOT. time%legacy_input) THEN
-         CALL HDF5_string_saving(group_id2, time%mode, 'Time_mode')
          CALL save_equilibrium_position(group_id2)
          CALL save_time_step_state(group_id2)
       ENDIF

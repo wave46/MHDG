@@ -33,9 +33,11 @@ For example, set these entries in the existing `param.txt` blocks:
 /
 ```
 
-All three physical modes require `steady = .false.`, `psdtime = .false.`
+For a physical transient, all three modes require `steady = .false.`, `psdtime = .false.`
 and BDF1 (`tis = 1`). They stop at `t_final`, even if a time-convergence
-criterion is reached earlier; `nts` does not set their final step number.
+criterion is reached earlier. With `psdtime = .true.`, `adaptive` instead uses the
+step budget `nts` and keeps a checkpoint at each converged diffusion. See
+[Adaptive diffusion continuation](#adaptive-diffusion-continuation).
 
 | Entry in `TIME_LST` | Requirement or default |
 | --- | --- |
@@ -239,3 +241,34 @@ Reduction, growth and prediction require an explicit physical mode.
 values are rejected. Without `time_mode`, it produces a warning and does not
 enforce a final time. Supplying `t_final` or nonzero `t_start` without an
 explicit mode is rejected.
+
+## Adaptive diffusion continuation
+
+With `psdtime = .true.`, `steady = .false.` and a stationary equilibrium, set
+`time_mode = 'adaptive'` in `TIME_LST`. Use BDF1 (`tis = 1`), a positive
+`nts`, and `0 < dt_min <= dt0`. Set `dt_grow_on_easy = .true.` and `dt_max`
+to enable the same easy-step growth rule as physical adaptive stepping.
+
+1. At each diffusion, Newton uses the configured refinement budgets first.
+   A recoverable failure rolls back the trial and halves its pseudo-timestep.
+   If halving crosses `dt_min`, the solver tries `dt_min` once.
+2. If that trial fails, the solver returns to the last steady diffusion,
+   including its fields, mesh, BDF history and timestep proposal. It halves
+   the fractional cut `s = 1 - diffred` and retries at `D_last * (1 - s)`.
+   For example, from `D_last = 0.288` and `diffred = 0.8`, the first target
+   is 0.2304 and the first backed-off target is 0.2592.
+3. The smaller cut carries forward. After two consecutive stages converge
+   without timestep rejection or remeshing, the next cut grows by 25%,
+   capped at the configured `1 - diffred`. The `SWITCH_LST` input
+   `diffred_min_decrement` defaults to the smaller of 0.01 and `1 - diffred`.
+   The largest effective multiplier on retry is `1 - diffred_min_decrement`.
+   With `diffred = 0.8` and the default floor, the multiplier can range from
+   0.8 to 0.99. Setting the floor to 0.005 raises the upper limit to 0.995.
+   Failure at that cut and `dt_min` stops the run. A failure at the initial
+   diffusion can only use timestep recovery until the first stage converges.
+
+`nts` counts completed pseudo-steps across stages, including steps subsequently
+discarded by stage rollback. A final output marked `_partial` reached the step
+budget before steady convergence. The continuation checkpoint lives in memory.
+On relaunch, a saved solution seeds a new continuation with the input diffusion,
+`dt0` and `diffred`. The example in `test/param_diffred.txt` shows the settings.

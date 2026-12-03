@@ -56,9 +56,10 @@ SUBROUTINE READ_input()
   REAL*8                :: projection_recovery_distance_ratio
   INTEGER               :: bcflags(1:10), ntor, ptor, npartor,bohmtypebc
   REAL*8                :: dt0, R0, diff_n, diff_u, tau(1:7), tNr, tTM, div, Tbg, neutralp_lambda
-  REAL*8                :: tfi, a, bohmth,bohm_energy_thresh, q, diffred, diffmin
+  REAL*8                :: tfi, a, bohmth,bohm_energy_thresh, q, diffred, diffred_min_decrement, diffmin
   REAL*8, PARAMETER     :: time_input_unset = -HUGE(1.d0)
   REAL*8                :: t_start, t_final
+  LOGICAL               :: adaptive_continuation
   CHARACTER(LEN=16)     :: time_mode, time_units
   LOGICAL               :: dt_reduce_on_failure, dt_grow_on_easy, newton_predictor
   REAL*8                :: newton_predictor_rate_limit
@@ -142,7 +143,7 @@ SUBROUTINE READ_input()
   CHARACTER(1000)       :: diffusion_1D_path
 
   ! Defining the variables to READ from the file
-  NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym,external_heating, impurity_radiation, init, driftdia, driftexb, testcase, OhmicSrc, ME,diff_reverse_Ip, target_variable, RMP, Ripple, psdtime, diffred, diffmin, &
+  NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym,external_heating, impurity_radiation, init, driftdia, driftexb, testcase, OhmicSrc, ME,diff_reverse_Ip, target_variable, RMP, Ripple, psdtime, diffred, diffred_min_decrement, diffmin, &
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
        & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
        & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d,saveNR_debug
@@ -238,6 +239,8 @@ SUBROUTINE READ_input()
   ! Accepted for compatibility with inputs predating removal of BC 6.
   part_source = 0.d0
   ener_source = 0.d0
+  diffred = 1.d0
+  diffred_min_decrement = time_input_unset
   diffmin = 0.d0 ! Compatibility input; the case-86 diffusion floor is retired.
   diff_nn_min = diff_nn_min_unset
   recycle_plasma_diffusion = .FALSE.
@@ -343,8 +346,9 @@ SUBROUTINE READ_input()
      STOP 1
   ENDIF
 
+  adaptive_continuation = time_mode == 'adaptive' .AND. psdtime
   CALL configure_time_input()
-  IF (time_mode /= 'legacy' .AND. (target_variable < 0 .OR. target_variable > 3)) THEN
+  IF (time_mode /= 'legacy' .AND. .NOT.adaptive_continuation .AND. (target_variable < 0 .OR. target_variable > 3)) THEN
      IF (MPIvar%glob_id == 0) WRITE(6,*) 'Physical-time target_variable must be 0, 1, 2 or 3'
      STOP 1
   ENDIF
@@ -595,6 +599,7 @@ SUBROUTINE READ_input()
   switch%RMP              = RMP
   switch%Ripple           = Ripple
   switch%psdtime          = psdtime
+  switch%diffred_min_decrement = diffred_min_decrement
   switch%diffred          = diffred
   switch%shockcp          = shockcp
   switch%difcor           = difcor
@@ -783,8 +788,9 @@ SUBROUTINE READ_input()
   time%t_final            = t_final
   time%t_start            = t_start
   time%mode               = time_mode
-  time%legacy_input       = time_mode == 'legacy'
-  IF (time%legacy_input) THEN
+  ! Diffusion continuation uses the step-count clock and pseudo-time restart semantics.
+  time%legacy_input       = time_mode == 'legacy' .OR. adaptive_continuation
+  IF (time_mode == 'legacy') THEN
      time%mode = 'fixed'
      IF (ME) time%mode = 'prescribed'
   ENDIF
@@ -1285,7 +1291,7 @@ CONTAINS
     CASE DEFAULT
        CALL invalid_time_input('time_units must be normalized or seconds')
     END SELECT
-    IF (time_mode == 'legacy' .AND. t_final /= time_input_unset) &
+    IF ((time_mode == 'legacy' .OR. adaptive_continuation) .AND. t_final /= time_input_unset) &
          CALL invalid_time_input('t_final requires an explicit physical time_mode')
 
     IF (.NOT. ieee_is_finite(t_start)) CALL invalid_time_input('t_start must be finite')
@@ -1309,10 +1315,27 @@ CONTAINS
        RETURN
     ENDIF
 
-    IF (steady .OR. psdtime) CALL invalid_time_input('Physical time_mode requires steady=false and psdtime=false')
-    IF (t_final == time_input_unset) CALL invalid_time_input('Physical time_mode requires t_final')
-    IF (.NOT. ieee_is_finite(t_final)) CALL invalid_time_input('t_final must be finite')
-    IF (t_final <= t_start) CALL invalid_time_input('t_final must be greater than t_start')
+    IF (adaptive_continuation) THEN
+       IF (steady .OR. ME) &
+            CALL invalid_time_input('Adaptive diffusion continuation requires steady=false and ME=false')
+       IF (nts < 1 .OR. t_start /= 0.d0 .OR. newton_predictor) &
+            CALL invalid_time_input('Adaptive diffusion continuation requires positive nts, zero t_start and no Newton predictor')
+       IF (.NOT.ieee_is_finite(diffred) .OR. diffred <= 0.d0 .OR. diffred >= 1.d0 .OR. 1.d0-diffred == 1.d0) &
+            CALL invalid_time_input('Adaptive diffusion continuation requires a representable fractional reduction (0 < diffred < 1)')
+       IF (diffred_min_decrement == time_input_unset) diffred_min_decrement = MIN(0.01d0,1.d0-diffred)
+       IF (.NOT.ieee_is_finite(diffred_min_decrement) .OR. 1.d0-diffred_min_decrement >= 1.d0 .OR. &
+            diffred+diffred_min_decrement > 1.d0) &
+            CALL invalid_time_input('diffred_min_decrement must be positive and at most 1-diffred')
+       ! Permit equivalent decimal inputs such as diffred=0.8 and decrement=0.2.
+       diffred_min_decrement = MIN(diffred_min_decrement,1.d0-diffred)
+       dt_reduce_on_failure = .TRUE.
+       IF (t_final == time_input_unset) t_final = 0.d0
+    ELSE
+       IF (steady .OR. psdtime) CALL invalid_time_input('Physical time_mode requires steady=false and psdtime=false')
+       IF (t_final == time_input_unset) CALL invalid_time_input('Physical time_mode requires t_final')
+       IF (.NOT. ieee_is_finite(t_final)) CALL invalid_time_input('t_final must be finite')
+       IF (t_final <= t_start) CALL invalid_time_input('t_final must be greater than t_start')
+    ENDIF
     IF (time_mode == 'prescribed') THEN
        IF (dt_grow_on_easy) CALL invalid_time_input('Prescribed time_mode does not support timestep growth')
     ELSE
@@ -1320,7 +1343,7 @@ CONTAINS
     ENDIF
     IF (time_mode == 'fixed' .AND. (dt_reduce_on_failure .OR. dt_grow_on_easy)) &
          CALL invalid_time_input('Fixed time_mode does not support timestep adaptation')
-    IF (tis /= 1) CALL invalid_time_input('Physical time modes currently require BDF1 (tis=1)')
+    IF (tis /= 1) CALL invalid_time_input('Physical time modes currently require BDF1 (tis=1), as does adaptive diffusion continuation')
     IF (newton_predictor) THEN
        IF (.NOT. ieee_is_finite(newton_predictor_rate_limit)) &
             CALL invalid_time_input('Newton predictor rate limit must be finite and nonnegative')

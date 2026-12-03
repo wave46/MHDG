@@ -2,7 +2,12 @@ PROGRAM test_adaptive_checkpoint
   ! Run from lib/ with make check-adaptive-checkpoint; no plasma solve or MPI
   ! initialization is needed to exercise these production checkpoint routines.
   USE Main_utils, ONLY: update_uiter_qiter_best, update_uconv_qconv
-  USE globals, ONLY: sol
+  USE Main_utils, ONLY: begin_diffusion_stage, retry_diffusion_stage, newton_refinement_required, &
+       bootstrap_output_allowed, restart_adapt, uiter, it, nts, advance_time_step, newton_result_t
+  USE time_stepping, ONLY: schedule_half_step, update_timestep_growth
+  USE globals, ONLY: sol, time, switch, phys, adapt, numer, matK, simpar
+  USE MPI_OMP, ONLY: MPIvar
+  USE solver_status, ONLY: solve_retry
   IMPLICIT NONE
   REAL*8, POINTER :: best_u(:) => NULL(), best_q(:) => NULL()
   REAL*8 :: u(2), q(4), resized_u(3), resized_q(6)
@@ -48,4 +53,111 @@ PROGRAM test_adaptive_checkpoint
   IF (ANY(sol%u_conv /= u) .OR. ANY(sol%q_conv /= q)) ERROR STOP 'completed checkpoint aliases solution'
   DEALLOCATE(best_u,best_q,sol%u,sol%q,sol%u_conv,sol%q_conv)
   WRITE(*,*) 'adaptive checkpoint: repeated updates, remeshing, independent copies and completed-state refresh PASS'
+  CALL check_diffusion_continuation()
+CONTAINS
+  SUBROUTINE check_diffusion_continuation()
+    TYPE(newton_result_t) :: result
+    CHARACTER(160) :: message
+    INTEGER :: status, step
+    REAL*8 :: base
+    LOGICAL :: grew, finished
+
+    time%mode = 'adaptive'
+    time%legacy_input = .TRUE.
+    switch%psdtime = .TRUE.
+    switch%steady = .FALSE.
+    switch%ME = .FALSE.
+    switch%external_heating = .FALSE.
+    time%dt_reduce_on_failure = .TRUE.
+    time%dt_grow_on_easy = .TRUE.
+    time%dt = 1.d0
+    time%dt_min = 0.3d0
+    time%dt_max = 2.d0
+    time%dt_growth_factor = 1.5d0
+    time%dt_growth_easy_steps = 1
+    time%dt_next = time%dt
+    time%t = 10.d0
+    time%it = 0
+    time%ik = 4
+    switch%diffred = 0.8d0
+    switch%diffred_min_decrement = 0.07d0
+    simpar%refval_time = 1.d0
+    simpar%refval_diffusion = 1.d0
+    MPIvar%glob_id = 0
+    IF (bootstrap_output_allowed()) ERROR STOP 'accepted capped Newton output'
+    IF (retry_diffusion_stage(message)) ERROR STOP 'backoff without a converged diffusion'
+    adapt%adaptivity = .TRUE.
+    adapt%div_adapt = .TRUE.
+    numer%nrp = 10
+    numer%div = 1.d10
+    IF (.NOT.newton_refinement_required(1.d0,.TRUE.,10)) ERROR STOP 'Newton cap bypassed refinement'
+    adapt%adaptivity = .FALSE.
+    CALL schedule_half_step(11.d0,status,message)
+    IF (status /= 0 .OR. time%dt_next /= 0.5d0) ERROR STOP 'timestep halving'
+    ! The same adaptive schedule in physical time retains its existing floor rule.
+    switch%psdtime = .FALSE.
+    time%legacy_input = .FALSE.
+    CALL schedule_half_step(10.5d0,status,message)
+    IF (status == 0 .OR. time%dt_next /= 0.5d0) ERROR STOP 'physical step entered diffusion recovery'
+    switch%psdtime = .TRUE.
+    time%legacy_input = .TRUE.
+    CALL schedule_half_step(10.5d0,status,message)
+    IF (status /= 0 .OR. time%dt_next /= time%dt_min) ERROR STOP 'skipped exact dt_min'
+    CALL schedule_half_step(10.3d0,status,message)
+    IF (status == 0) ERROR STOP 'step below dt_min'
+    time%dt_next = time%dt
+    CALL update_timestep_growth(4,1.d0,.TRUE.,grew)
+    CALL update_timestep_growth(3,0.5d0,.TRUE.,grew)
+    IF (.NOT.grew .OR. time%dt_next /= 1.5d0) ERROR STOP 'timestep growth'
+
+    ALLOCATE(sol%u(1),sol%q(1),sol%u_tilde(1),sol%u0(1,1),uiter(1))
+    ALLOCATE(sol%u_conv(1),sol%q_conv(1))
+    sol%u = 1.d0
+    sol%q = 2.d0
+    sol%u_tilde = 3.d0
+    sol%u0 = 1.d0
+    sol%Nt = 4
+    it = 5
+    nts = 10
+    ALLOCATE(sol%time(nts),sol%tres(nts))
+    restart_adapt = .FALSE.
+    matK%start = .TRUE.
+    phys%diff_n = 10.d0
+    phys%diff_u = 20.d0
+    CALL begin_diffusion_stage()
+    IF (ABS(phys%diff_n-8.d0)>1.d-13) ERROR STOP 'initial target'
+
+    ! The failed stage had already advanced several steps on its own fields.
+    sol%u = -1.d0
+    sol%q = -2.d0
+    sol%u_tilde = -3.d0
+    sol%u0 = -1.d0
+    sol%Nt = 8
+    time%ik = 8
+    time%it = 4
+    time%t = 12.d0
+    time%dt_next = time%dt_min
+    IF (.NOT.retry_diffusion_stage(message)) ERROR STOP 'expected smaller cut'
+    IF (ABS(phys%diff_n-9.d0)>1.d-13 .OR. ABS(phys%diff_u-18.d0)>1.d-13) ERROR STOP 'wrong backoff base'
+    IF (ANY(sol%u/=1.d0) .OR. ANY(sol%q/=2.d0) .OR. ANY(sol%u0/=1.d0) .OR. &
+        ANY(sol%u_tilde/=3.d0)) ERROR STOP 'stage rollback lost plasma'
+    IF (sol%Nt/=4 .OR. time%ik/=4 .OR. time%it/=0 .OR. time%t/=10.d0 .OR. &
+        time%dt_next/=1.5d0) ERROR STOP 'stage rollback lost clock'
+
+    DO step = 1,10
+       base = phys%diff_n
+       CALL begin_diffusion_stage()
+       IF (ABS(phys%diff_n/base-(1.d0-MIN(0.2d0,0.1d0*1.25d0**(step/2))))>1.d-13) &
+            ERROR STOP 'diffusion decrement growth'
+    ENDDO
+    ! Force a retryable Newton limit without invoking assembly or a linear solve.
+    numer%nrp = 0
+    CALL advance_time_step(result,finished)
+    IF (finished .OR. result%status%outcome/=solve_retry .OR. &
+        INDEX(result%status%message,'Minimum diffusion decrement failed')==0) ERROR STOP 'diffred exhaustion'
+    IF (ABS(phys%diff_n/base-0.93d0)>1.d-13 .OR. time%dt_next/=time%dt_min) &
+         ERROR STOP 'minimum decrement or minimum timestep skipped'
+    IF (time%t/=10.d0 .OR. sol%Nt/=4 .OR. ANY(sol%u_tilde/=3.d0)) ERROR STOP 'retries advanced accepted state'
+    WRITE(*,*) 'adaptive diffred: timestep floor, stage rollback, growth and exhaustion PASS'
+  END SUBROUTINE check_diffusion_continuation
 END PROGRAM test_adaptive_checkpoint
