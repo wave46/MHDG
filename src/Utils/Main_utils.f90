@@ -1713,8 +1713,7 @@ CONTAINS
     CHARACTER(LEN=1024), INTENT(IN)   :: mesh_name
     INTEGER, INTENT(IN)                  :: it
     LOGICAL, INTENT(IN)                  :: convNR, convT
-    CHARACTER(LEN=24)                 :: Num
-    CHARACTER(LEN=12)                 :: diffusion_format
+    CHARACTER(LEN=20)                 :: Num
     CHARACTER(LEN=48)                 :: debug_suffix
     INTEGER                             :: l, i, output_step
 
@@ -1743,13 +1742,11 @@ CONTAINS
     save_name = TRIM(ADJUSTL(save_name))//"Ptor"//Num
 
 #endif
-    diffusion_format = '(E10.3)'
-    IF (adaptive_diffusion_active()) diffusion_format = '(ES24.16E3)'
 #ifndef KEQUATION
     ! Diffusion
-    WRITE (Num, diffusion_format) phys%diff_n*simpar%refval_diffusion
+    WRITE (Num, "(E10.3)") phys%diff_n*simpar%refval_diffusion
 #else
-    WRITE (Num, diffusion_format) (phys%diff_n+phys%diff_k_min)*simpar%refval_diffusion
+    WRITE (Num, "(E10.3)") (phys%diff_n+phys%diff_k_min)*simpar%refval_diffusion
 #endif
     save_name = TRIM(ADJUSTL(save_name))//"_DPe"//TRIM(ADJUSTL(Num))
 #ifdef TEMPERATURE

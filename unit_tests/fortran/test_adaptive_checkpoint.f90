@@ -4,9 +4,9 @@ PROGRAM test_adaptive_checkpoint
   USE Main_utils, ONLY: update_uiter_qiter_best, update_uconv_qconv
   USE Main_utils, ONLY: begin_diffusion_stage, retry_diffusion_stage, newton_refinement_required, &
        accept_newton_update, physical_iterate_valid, ir, errNR, max_osc, restart_adapt, uiter, it, nts, &
-       advance_time_step, newton_result_t
+       advance_time_step, newton_result_t, setSolName
   USE time_stepping, ONLY: schedule_half_step, update_timestep_growth
-  USE globals, ONLY: sol, time, switch, phys, adapt, numer, matK, simpar
+  USE globals, ONLY: sol, time, switch, phys, adapt, numer, matK, simpar, input, refElPol
   USE MPI_OMP, ONLY: MPIvar
   USE solver_status, ONLY: solve_retry, solve_success
   IMPLICIT NONE
@@ -59,6 +59,7 @@ CONTAINS
   SUBROUTINE check_diffusion_continuation()
     TYPE(newton_result_t) :: result
     CHARACTER(160) :: message
+    CHARACTER(1024) :: mesh_name, output_name
     INTEGER :: status, step
     REAL*8 :: base
     LOGICAL :: grew, finished
@@ -148,6 +149,20 @@ CONTAINS
     ALLOCATE(sol%time(nts),sol%tres(nts))
     restart_adapt = .FALSE.
     matK%start = .TRUE.
+    mesh_name = 'unit_mesh_P1'
+    input%save_folder = ''
+    refElPol%nDeg = 1
+#ifdef KEQUATION
+    phys%diff_k_min = 0.d0
+#endif
+#ifdef TEMPERATURE
+    phys%diff_pari = 0.d0
+    phys%diff_pare = 0.d0
+#endif
+    phys%diff_n = 5.d0
+    CALL setSolName(output_name,mesh_name,0,.TRUE.,.TRUE.)
+    IF (INDEX(output_name,'_DPe0.500E+01') == 0) ERROR STOP 'adaptive diffusion filename format'
+
     phys%diff_n = 10.d0
     phys%diff_u = 20.d0
     CALL begin_diffusion_stage()
