@@ -1693,8 +1693,8 @@ CONTAINS
 
     IF (MPIvar%glob_id .EQ. 0) THEN
        WRITE (6, '(" * ", 60("-"), "*")')
-       WRITE (6, '(" * Time (adimensional) = ", E12.5, 27X, " *")') time%t
-       WRITE (6, '(" * Dt (adimensional)        = ", E12.5, 27X, " *")') time%dt
+       WRITE (6, '(" * Time [s] = ", ES16.8, 32X, " *")') time%t*simpar%refval_time
+       WRITE (6, '(" * Dt   [s] = ", ES16.8, 32X, " *")') time%dt*simpar%refval_time
        WRITE (6, '(" * ", 45("^"), 14X, " *")')
        WRITE (6, '(" * ", 10("_"), "      Minimum   ", 4X, "     Maximum   ", 14X, " *")')
        DO ieq = 1, phys%npv
