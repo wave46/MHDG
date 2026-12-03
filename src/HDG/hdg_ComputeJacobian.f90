@@ -21,7 +21,7 @@ SUBROUTINE HDG_computeJacobian()
   USE hdg_stabilization, ONLY: add_tau_derivative
   USE transport_models_1d, ONLY: transport_model_1d
   USE magnetic_geometry_state, ONLY: magnetic_geometry_cache, &
-       toroidal_current_from_flux
+       toroidal_current_from_flux, poloidal_field_fit, apply_volume_flux_direction, apply_face_flux_direction
   USE magnetic_topology, ONLY: magnetic_region_core
   USE hdg_limitingtechniques, ONLY:HDG_ShockCapturing
   USE balance_diagnostics, ONLY: balance_accumulator_type, balance_diag, &
@@ -1318,11 +1318,7 @@ CONTAINS
       REAL*8                        :: xy(Ng2d,ndim),ueg(Ng2d,neq),u0eg(Ng2d,neq,time%tis)
       REAL*8                        :: force(Ng2d,Neq)
       REAL*8                        :: qeg(Ng2d,neq*Ndim)
-      REAL*8                        :: J11(Ng2d),J12(Ng2d)
-      REAL*8                        :: J21(Ng2d),J22(Ng2d)
-      REAL*8                        :: detJ(Ng2d)
-      REAL*8                        :: iJ11(Ng2d),iJ12(Ng2d)
-      REAL*8                        :: iJ21(Ng2d),iJ22(Ng2d)
+      REAL*8                        :: detJ(Ng2d),dshape_dr(Npel,Ng2d),dshape_dz(Npel,Ng2d)
       REAL*8                        :: fluxg(Ng2d),max_flux2D,min_flux2D, Psig(Ng2d),rho_pol_norm(Ng2d)
       REAL*8                        :: topology_normal(Ng2d,2)
       INTEGER                       :: topology_region(Ng2d)
@@ -1364,7 +1360,8 @@ CONTAINS
     !***********************************
 
     ! Gauss points position
-      xy = MATMUL(refElPol%N2D,Xel)
+    xy = MATMUL(refElPol%N2D,Xel)
+    CALL volume_shape_gradients(Xel,detJ,dshape_dr,dshape_dz)
 
     !****************************************************
     !                      Magnetic field
@@ -1382,11 +1379,10 @@ CONTAINS
 #endif
 
     ! Magnetic field norm and direction at Gauss points
-      Bmod = MATMUL(refElPol%N2D,Bmod_nod)
-      b = MATMUL(refElPol%N2D,b_nod)
-
-
-
+    Bmod = MATMUL(refElPol%N2D,Bmod_nod)
+    b = MATMUL(refElPol%N2D,b_nod)
+    IF (input%element_flux_direction) CALL apply_volume_flux_direction(b,Bmod,xy(:,1), &
+         dshape_dr,dshape_dz,fluxel,poloidal_field_fit%applied_alpha/simpar%refval_length**2)
 
     ! omega and q_cyl at Gauss points
       omega = MATMUL(refElPol%N2D,omegael)
@@ -1581,18 +1577,7 @@ CONTAINS
     ENDIF
 #endif
 
-    ! Loop in 2D Gauss points
     Ngauss = Ng2d
-      J11 = MATMUL(refElPol%Nxi2D,Xel(:,1))                           ! ng x 1
-      J12 = MATMUL(refElPol%Nxi2D,Xel(:,2))                           ! ng x 1
-      J21 = MATMUL(refElPol%Neta2D,Xel(:,1))                          ! ng x 1
-      J22 = MATMUL(refElPol%Neta2D,Xel(:,2))                          ! ng x 1
-    detJ = J11*J22 - J21*J12                    ! determinant of the Jacobian
-    iJ11 = J22/detJ
-    iJ12 = -J12/detJ
-    iJ21 = -J21/detJ
-    iJ22 = J11/detJ
-
     ! Coefficient time integration scheme
       CALL setTimeIntegrationCoefficients(ktis)
     ! Allocate temporary matrices
@@ -1612,8 +1597,8 @@ CONTAINS
       END IF
 
       ! x and y derivatives of the shape functions
-      Nxg = iJ11(g)*refElPol%Nxi2D(g,:) + iJ12(g)*refElPol%Neta2D(g,:)
-      Nyg = iJ21(g)*refElPol%Nxi2D(g,:) + iJ22(g)*refElPol%Neta2D(g,:)
+      Nxg = dshape_dr(:,g)
+      Nyg = dshape_dz(:,g)
 
       ! Shape functions products
       Ni = refElPol%N2D(g,:)*dvolu
@@ -1629,19 +1614,18 @@ CONTAINS
       Nxyzg(:,1) = Nxg*dvolu
       Nxyzg(:,2) = Nyg*dvolu
 
-      ! Divergence of b at the Gauss points
-      IF (switch%axisym) THEN
-        Nx_ax = Nxg + 1./xy(g,1)*refElPol%N2D(g,:)
+      gradbmod(1) = DOT_PRODUCT(Nxg,Bmod_nod)
+      gradbmod(2) = DOT_PRODUCT(Nyg,Bmod_nod)
+      IF (input%element_flux_direction) THEN
+        ! The rotated flux gradient gives div(B)=0 in cylindrical geometry.
+        divbg = -DOT_PRODUCT(b(g,1:2),gradbmod(1:2))/Bmod(g)
       ELSE
         Nx_ax = Nxg
-      END IF
-         divbg = dot_PRODUCT(Nx_ax,b_nod(:,1)) + dot_PRODUCT(Nyg,b_nod(:,2))
+        IF (switch%axisym) Nx_ax = Nx_ax + (1.d0/xy(g,1))*refElPol%N2D(g,:)
+        divbg = DOT_PRODUCT(Nx_ax,b_nod(:,1)) + DOT_PRODUCT(Nyg,b_nod(:,2))
+      ENDIF
 
-      ! Diamagnetic drift !TODO: verify drift intensity in isothermal and non-isothermal cases
-      driftg = 0.
-      gradbmod = 0.
-         gradbmod(1) = dot_PRODUCT(Nxg,Bmod_nod)
-         gradbmod(2) = dot_PRODUCT(Nyg,Bmod_nod)
+      gradbmod(3) = 0.d0
       bg = b(g,:)
          CALL cross_product(bg,gradbmod,driftg)
       driftg = phys%dfcoef*driftg/Bmod(g)
@@ -1680,6 +1664,24 @@ CONTAINS
       DEALLOCATE(Auq,Auu,rhs)
 
   ENDSUBROUTINE elemental_matrices_volume
+
+  ! Map the reference basis gradients once for both the field and the HDG volume terms.
+  SUBROUTINE volume_shape_gradients(Xel,detJ,dshape_dr,dshape_dz)
+    REAL*8, INTENT(IN) :: Xel(:,:)
+    REAL*8, INTENT(OUT) :: detJ(:),dshape_dr(:,:),dshape_dz(:,:)
+    REAL*8 :: dx_dxi(SIZE(detJ),2),dx_deta(SIZE(detJ),2)
+    INTEGER :: g
+
+    dx_dxi = MATMUL(refElPol%Nxi2D,Xel)
+    dx_deta = MATMUL(refElPol%Neta2D,Xel)
+    detJ = dx_dxi(:,1)*dx_deta(:,2) - dx_dxi(:,2)*dx_deta(:,1)
+    DO g=1,SIZE(detJ)
+      dshape_dr(:,g) = (dx_deta(g,2)/detJ(g))*refElPol%Nxi2D(g,:) &
+                     - (dx_dxi(g,2)/detJ(g))*refElPol%Neta2D(g,:)
+      dshape_dz(:,g) = (dx_dxi(g,1)/detJ(g))*refElPol%Neta2D(g,:) &
+                     - (dx_deta(g,1)/detJ(g))*refElPol%Nxi2D(g,:)
+    ENDDO
+  END SUBROUTINE volume_shape_gradients
 
 #ifdef NEUTRAL
   SUBROUTINE assemble_neutral_wall_sources(iel,Xel,ue,Auu,rhs,source_totals)
@@ -1940,6 +1942,11 @@ CONTAINS
     ! Magnetic field norm and direction at Gauss points
     Bmod = matmul(refElPol%N1D,Bmod_nod)
     b = matmul(refElPol%N1D,b_nod)
+    IF (input%element_flux_direction) THEN
+      CALL apply_face_flux_direction(b,Bmod,xyf(:,1),xyDer, &
+           refElPol%Nxi1D,phys%magnetic_flux(Mesh%T(iel,refElPol%face_nodes(ifa,:))), &
+           poloidal_field_fit%applied_alpha/simpar%refval_length**2)
+    ENDIF
 
 
     ! q_cyl and omega at Gauss points
@@ -2125,6 +2132,13 @@ CONTAINS
     ! Magnetic field norm and direction at Gauss points
     Bmod = MATMUL(refElPol%N1D,Bmod_nod)
     b = MATMUL(refElPol%N1D,b_nod)
+    xyf = MATMUL(refElPol%N1D,Xfl)
+    xyDer = MATMUL(refElPol%Nxi1D,Xfl)
+    IF (input%element_flux_direction) THEN
+      CALL apply_face_flux_direction(b,Bmod,xyf(:,1),xyDer, &
+           refElPol%Nxi1D,phys%magnetic_flux(Mesh%T(iel,refElPol%face_nodes(ifa,:))), &
+           poloidal_field_fit%applied_alpha/simpar%refval_length**2)
+    ENDIF
 
 
     ! q_cyl and omega at Gauss points
@@ -2142,7 +2156,6 @@ CONTAINS
     ENDIF
 
     ! Trace solution at face Gauss points
-    xyf = MATMUL(refElPol%N1D,Xfl)
     IF (isdir) THEN
       CALL analytical_solution(iel,xyf(:,1),xyf(:,2),ufg)
     ELSE
@@ -2204,8 +2217,6 @@ CONTAINS
     ! Physical variables at face Gauss points
     CALL cons2phys(ufg,upgf)
 
-    ! Shape function derivatives at Gauss points
-      xyDer = MATMUL(refElPol%Nxi1D,Xfl)
 
     ! Loop in 1D Gauss points
     DO g = 1,NGauss

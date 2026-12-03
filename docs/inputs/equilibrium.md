@@ -80,6 +80,15 @@ Geometry and topology are reconstructed from flux in both modes. With stored
 fields, the geometry derived from flux and the supplied field arrays therefore
 need to be physically consistent.
 
+For an unperturbed axisymmetric 2D grid equilibrium with `compute_from_flux = .true.`,
+set `element_flux_direction = .true.` in `&INPUT_LST` to derive the HDG volume
+direction from the gradient of each element's flux polynomial. The face-normal
+magnetic flux comes from the tangential derivative of the shared face trace.
+The two volume traces can have different tangential components. The default
+is `.false.`. The output flag `/magnetic/element_flux_direction` identifies
+the assembly convention. Post-processing volume parallel gradients in this
+mode requires the element flux derivative and the interpolated nodal field magnitude.
+
 ## Single-file HDF5 format
 
 The same layout represents fixed and moving equilibria. The shapes below are

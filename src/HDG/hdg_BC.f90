@@ -22,7 +22,7 @@ SUBROUTINE HDG_BC()
   USE physics
   USE hdg_stabilization, ONLY: add_tau_derivative
   USE transport_models_1d, ONLY: transport_model_1d
-  USE magnetic_geometry_state, ONLY: magnetic_geometry_cache
+  USE magnetic_geometry_state, ONLY: magnetic_geometry_cache, poloidal_field_fit, apply_face_flux_direction
   USE analytical, only: analytical_solution
   USE balance_diagnostics, ONLY: balance_accumulator_type, &
        &balance_plasma_bc_type, balance_diag
@@ -646,6 +646,11 @@ CONTAINS
     ! Magnetic field norm and direction at Gauss points
      Bmod = MATMUL(refElPol%N1d,Bmod_nod)
      b = MATMUL(refElPol%N1d,b_nod)
+    IF (input%element_flux_direction) THEN
+      CALL apply_face_flux_direction(b,Bmod,xyg(:,1),xyDer, &
+           refElPol%Nxi1D,phys%magnetic_flux(Mesh%T(iel,nod)), &
+           poloidal_field_fit%applied_alpha/simpar%refval_length**2)
+    ENDIF
 
     ! Normalized magnetic flux at Gauss points: PSI
      psig = MATMUL(refElPol%N1d,psifl)

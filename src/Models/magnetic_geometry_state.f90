@@ -74,6 +74,7 @@ MODULE magnetic_geometry_state
   REAL*8, SAVE :: restart_z_axis = 0.d0
   REAL*8, SAVE :: restart_a_minor = 0.d0
 
+  PUBLIC :: apply_volume_flux_direction, apply_face_flux_direction
   PUBLIC :: fit_poloidal_field_scale
   PUBLIC :: cocos_coefficients, resolve_flux_coefficients
   PUBLIC :: fit_toroidal_current_scale
@@ -84,6 +85,48 @@ MODULE magnetic_geometry_state
   PUBLIC :: compare_restart_geometry
 
 CONTAINS
+
+  ! Complete the unit vector using the sign of the interpolated toroidal field.
+  SUBROUTINE complete_flux_direction(b)
+    REAL*8, INTENT(INOUT) :: b(:,:)
+    REAL*8 :: toroidal_squared(SIZE(b,1))
+
+    toroidal_squared = 1.d0 - b(:,1)**2 - b(:,2)**2
+    IF (ANY(toroidal_squared < -64.d0*EPSILON(1.d0))) &
+         ERROR STOP 'element_flux_direction: reconstructed poloidal field exceeds interpolated field magnitude'
+    b(:,3) = SIGN(SQRT(MAX(0.d0,toroidal_squared)),b(:,3))
+  END SUBROUTINE complete_flux_direction
+
+  ! Rotate the element flux gradient into the poloidal field at volume Gauss points.
+  ! Coordinates and derivatives use solver length units; flux_scale is alpha / L0**2.
+  SUBROUTINE apply_volume_flux_direction(b,bmod,radius,dshape_dr,dshape_dz,flux,flux_scale)
+    REAL*8, INTENT(INOUT) :: b(:,:)
+    REAL*8, INTENT(IN) :: bmod(:),radius(:),dshape_dr(:,:),dshape_dz(:,:),flux(:),flux_scale
+    REAL*8 :: relative_flux(SIZE(flux))
+
+    relative_flux = flux-flux(1)
+    b(:,1) = -flux_scale*MATMUL(relative_flux,dshape_dz)/(radius*bmod)
+    b(:,2) =  flux_scale*MATMUL(relative_flux,dshape_dr)/(radius*bmod)
+    CALL complete_flux_direction(b)
+  END SUBROUTINE apply_volume_flux_direction
+
+  ! Only the tangential derivative of the shared flux trace is single-valued.
+  ! It fixes B.normal for either orientation of the same curved face.
+  SUBROUTINE apply_face_flux_direction(b,bmod,radius,dx_dt,dshape,flux,flux_scale)
+    REAL*8, INTENT(INOUT) :: b(:,:)
+    REAL*8, INTENT(IN) :: bmod(:),radius(:),dx_dt(:,:),dshape(:,:),flux(:),flux_scale
+    REAL*8 :: ds,normal(2),bn,dpsi_dt(SIZE(b,1))
+    INTEGER :: g
+
+    dpsi_dt = MATMUL(dshape,flux-flux(1))
+    DO g=1,SIZE(b,1)
+       ds = NORM2(dx_dt(g,:))
+       normal = [dx_dt(g,2),-dx_dt(g,1)]/ds
+       bn = -flux_scale*dpsi_dt(g)/(radius(g)*bmod(g)*ds)
+       b(g,1:2) = b(g,1:2) + (bn-DOT_PRODUCT(b(g,1:2),normal))*normal
+    ENDDO
+    CALL complete_flux_direction(b)
+  END SUBROUTINE apply_face_flux_direction
 
   SUBROUTINE cocos_coefficients(cocos, alpha_b, alpha_j, handedness, ierr)
     INTEGER, INTENT(IN) :: cocos

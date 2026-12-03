@@ -1038,6 +1038,7 @@ CONTAINS
 
       CALL HDF5_logical_saving(magnetic_group_id, input%compute_from_flux, &
            'compute_from_flux')
+      CALL HDF5_logical_saving(magnetic_group_id, input%element_flux_direction, 'element_flux_direction')
       CALL HDF5_logical_saving(magnetic_group_id, poloidal_field_fit%is_valid, &
            'field_fit_valid')
       CALL HDF5_real_saving(magnetic_group_id, poloidal_field_fit%alpha, &

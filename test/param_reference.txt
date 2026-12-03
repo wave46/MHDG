@@ -72,6 +72,7 @@
     ! Legacy numbered input: field_0000.h5; the old basename is also accepted.
     field_from_grid = .true.                   ! Rectangular grid; .false. reads values on global mesh nodes
     compute_from_flux = .true.                 ! Reconstruct Br/Bz and Jtor from psi; references set conventions
+    element_flux_direction = .false.           ! Use element psi gradients and shared face-normal flux in 2D
     jtor_path = ''                            ! Set only for a separate legacy current file, e.g. current_0000.h5
     ! Grid dimensions and control-series lengths are read from HDF5.
     save_folder = 'path/where/to/save/'
