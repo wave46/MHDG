@@ -61,6 +61,7 @@ if "time_mode = 'adaptive'" in params:
     if os.getenv("REQUIRE_RESUME"):
         assert restart_step == 1
     if os.getenv("FAIL_TRANSIENT"):
+        save("res/Sol2D_test_0000.h5")
         save("res/Sol2D_test_0001.h5", 1, 0.02)
         print("Failure outcome, backend code: 1 0")
         sys.exit(1)
@@ -136,16 +137,28 @@ def main():
         assert transient["status"] == "transient_complete" and transient["time_seconds"] == .04
         assert transient["restart"] == str(output / intent["launches"][0] / "res" / "Sol2D_test_0001.h5")
         assert state["branches"]["up"]["puff"] == 100
+        summary = [sys.executable, str(TOOLS / "summarize_puff_scan.py"), str(output), "--prune"]
+        subprocess.run(summary, check=True)
+        intermediate = Path(transient["restart"])
+        endpoint = Path(transient["solution"])
+        assert intermediate.is_file() and endpoint.is_file()
         run()
         state = read_state()
         assert [a["status"] for a in state["attempts"]] == ["rejected", "transient_complete", "accepted"]
         assert state["attempts"][-1]["reason"] == "steady_reconverged"
         assert state["attempts"][-1]["restart"] == transient["solution"]
         assert state["branches"]["up"]["puff"] == 110
-        subprocess.run([sys.executable, str(TOOLS / "summarize_puff_scan.py"), str(output), "--prune"], check=True)
+        preview = subprocess.run([*summary, "--dry-run"], check=True, capture_output=True, text=True)
+        assert f"Would remove {intermediate.relative_to(output)}" in preview.stdout
+        assert f"Would remove {endpoint.relative_to(output)}" not in preview.stdout
+        assert intermediate.is_file()
+        for _ in range(2):
+            subprocess.run(summary, check=True)
         with (output / "accepted" / "summary.csv").open() as stream:
             assert [row["reason"] for row in csv.DictReader(stream)] == ["initial checkpoint", "steady_reconverged"]
-        assert Path(transient["solution"]).is_file()
+        assert endpoint.is_file() and not intermediate.exists()
+        for launch in (endpoint.parent.parent, intermediate.parent.parent):
+            assert (launch / "hdg.log").is_file() and (launch / "param.txt").is_file()
 
         for outcome, variable in (("steady_retry_failed", "CAP_STEADY"), ("transient_failed", "FAIL_TRANSIENT")):
             alternate = root / outcome
@@ -153,6 +166,11 @@ def main():
             state = read_state(alternate)
             assert state["branches"]["up"]["status"] == outcome and state["branches"]["up"]["puff"] == 100
             assert not any(a["status"] == "accepted" for a in state["attempts"])
+            recovery = state["branches"]["up"]["fallbacks"][0]
+            endpoint = Path(recovery["checkpoint"]["solution"])
+            subprocess.run([sys.executable, str(TOOLS / "summarize_puff_scan.py"),
+                            str(alternate), "--prune"], check=True)
+            assert list(endpoint.parent.glob("*.h5")) == [endpoint]
 
         alternate = root / "finished_before_interruption"
         options = ["--output", str(alternate)]

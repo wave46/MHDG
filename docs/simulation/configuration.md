@@ -329,10 +329,12 @@ filesystem. Use `--seed /path/to/seed.h5` if the original seed was moved.
 ```
 
 Remove `--dry-run` from the second command to apply the cleanup. It removes
-rejected and interrupted attempt directories and extra files in accepted
-attempts' `res/` directories. It keeps the accepted final checkpoints,
-their logs and namelists, the physical runs under `fallback/`, and
-`scan.json` for resume.
+rejected and interrupted steady attempt directories and extra files in
+accepted steady attempts' `res/` directories. For each finished fallback,
+it removes intermediate solution files and keeps the latest accepted
+physical checkpoint, if any, plus the logs and namelists from every launch.
+Pending fallbacks retain all files for resume. The seed, accepted steady
+checkpoints and their logs and namelists, and `scan.json` are kept.
 
 ## Linear-solver selection
 

@@ -22,6 +22,7 @@ else:
 
 
 ATTEMPT_NAME = re.compile(r"(?:down|up)-[-]?\d+(?:\.\d+)?(?:e[+-]\d+)?-[a-z0-9_]{8}")
+TRANSIENT_NAME = re.compile(r"transient-[a-z0-9_]{8}")
 SUMMARY_FIELDS = ("file", "puff_particles_per_s", "direction", "elements", "reason", "attempt")
 
 
@@ -62,6 +63,41 @@ def name_files(files):
     raise ValueError("Cannot distinguish all puff rates in the summary")
 
 
+def fallback_prune_paths(root, state):
+    if (root / "fallback").is_symlink():
+        return []
+    paths = []
+    for branch in state["branches"].values():
+        for recovery in branch.get("fallbacks", []):
+            if recovery["status"] not in ("steady_reconverged", "steady_retry_failed", "transient_failed"):
+                continue
+            attempt = recovery["failed_attempt"]
+            launches = [Path(name) for name in recovery["launches"]]
+            if not ATTEMPT_NAME.fullmatch(attempt) or any(
+                launch.parent != Path("fallback") / attempt or not TRANSIENT_NAME.fullmatch(launch.name)
+                for launch in launches
+            ):
+                raise ValueError(f"Unexpected fallback launch location in scan.json for {attempt}")
+
+            keep = None
+            if saved := recovery.get("checkpoint"):
+                # scan.json can still contain the original path after moving the scan.
+                relative = Path(*Path(saved["solution"]).parts[-5:])
+                if relative.parent.name != "res" or relative.parent.parent not in launches:
+                    raise ValueError(f"Unexpected fallback checkpoint location in scan.json: {saved['solution']}")
+                keep = root / relative
+                if not keep.is_file():
+                    continue
+
+            for launch in launches:
+                output = root / launch / "res"
+                if any(path.is_symlink() for path in (output, output.parent, output.parent.parent)):
+                    continue
+                paths.extend(path for path in sorted(output.glob("Sol2D_*.h5"))
+                             if path != keep and path.is_file() and not path.is_symlink())
+    return paths
+
+
 def prune_paths(root, state, files, seed):
     accepted = {source.parent.parent: source for source, _ in files}
     recorded = {attempt["directory"] for attempt in state["attempts"]}
@@ -74,6 +110,7 @@ def prune_paths(root, state, files, seed):
             paths.extend(path for path in sorted(final.parent.iterdir()) if path != final)
         elif directory.name in recorded or (directory / "res").is_dir():
             paths.append(directory)
+    paths.extend(fallback_prune_paths(root, state))
 
     inputs = [state["config"].get(key) for key in ("seed", "mesh", "fekete")]
     inputs.extend(branch["checkpoint"] for branch in state["branches"].values())
@@ -190,7 +227,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scan", type=Path, help="directory containing scan.json")
     parser.add_argument("--seed", type=Path, help="path to the original seed if it was moved")
-    parser.add_argument("--prune", action="store_true", help="remove failed attempts and intermediate output")
+    parser.add_argument("--prune", action="store_true", help="remove failed steady attempts and intermediate output")
     parser.add_argument("--dry-run", action="store_true", help="show the summary and cleanup plan")
     args = parser.parse_args()
     try:
