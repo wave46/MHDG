@@ -131,21 +131,19 @@ def scan(args, root, launcher):
         started = time.monotonic()
         returncode = run_hdg([*command, restart], work, render_param(f"{puff:.17g}"), args.fekete)
         status, reason, solution, count = assess(log, returncode, work / "res", puff, cap)
-        if recovery and status == "accepted":
-            if reason == "Newton iteration limit":
-                status = "steady_retry_failed"
+        if recovery and status != "error":
+            if status == "rejected":
+                status = outcome = "steady_retry_failed"
+            elif reason == "converged":
+                reason = outcome = "steady_reconverged"
             else:
-                reason = "steady_reconverged"
-        if recovery and status == "rejected":
-            status = "steady_retry_failed"
+                outcome = "steady_iteration_limit"
+            recovery.update(status=outcome, steady_retry=work.name)
         attempt = attempt_record(direction, puff, restart, work.name, status, reason,
                                  solution, count, returncode, started)
         attempts.append(attempt)
         if recovery:
             attempt["stage"] = "steady_retry"
-            if status != "error":
-                recovery.update(status="steady_reconverged" if status == "accepted" else status,
-                                steady_retry=work.name)
         if status == "accepted":
             step = distance if recovery else 1.5 * distance
             branch.update(puff=puff, checkpoint=solution, step=min(branch["maximum"], step),

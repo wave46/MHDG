@@ -69,7 +69,7 @@ if "time_mode = 'adaptive'" in params:
     if os.getenv("FINISH_AND_INTERRUPT"):
         os.kill(os.getppid(), signal.SIGKILL)
 else:
-    if not physical_restart and not os.getenv("CAP_DIRECT"):
+    if os.getenv("FAIL_STEADY") or (not physical_restart and not os.getenv("CAP_DIRECT")):
         print("Failure outcome, backend code: 1 0")
         sys.exit(1)
     if physical_restart:
@@ -160,7 +160,21 @@ def main():
         for launch in (endpoint.parent.parent, intermediate.parent.parent):
             assert (launch / "hdg.log").is_file() and (launch / "param.txt").is_file()
 
-        for outcome, variable in (("steady_retry_failed", "CAP_STEADY"), ("transient_failed", "FAIL_TRANSIENT")):
+        alternate = root / "steady_iteration_limit"
+        options = ["--output", str(alternate), "--upper", "120"]
+        run(*options, "--max-attempts", "3", CAP_STEADY="1")
+        state = read_state(alternate)
+        steady = state["attempts"][-1]
+        assert steady["status"] == "accepted" and steady["reason"] == "Newton iteration limit"
+        branch = state["branches"]["up"]
+        assert branch["fallbacks"][0]["status"] == "steady_iteration_limit"
+        assert branch["puff"] == 110 and branch["checkpoint"] == steady["solution"]
+        assert f"would try 120 from {steady['solution']}" in run(*options, "--dry-run").stdout
+        subprocess.run([sys.executable, str(TOOLS / "summarize_puff_scan.py"), str(alternate)], check=True)
+        with (alternate / "accepted" / "summary.csv").open() as stream:
+            assert [row["reason"] for row in csv.DictReader(stream)] == ["initial checkpoint", "Newton iteration limit"]
+
+        for outcome, variable in (("steady_retry_failed", "FAIL_STEADY"), ("transient_failed", "FAIL_TRANSIENT")):
             alternate = root / outcome
             run("--output", str(alternate), **{variable: "1"})
             state = read_state(alternate)

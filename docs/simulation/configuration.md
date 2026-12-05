@@ -298,7 +298,8 @@ Choose times for the case being scanned.
 | --- | --- |
 | `transient_complete` | Physical time reached `t_final`. HDG retries the steady solve at the same puff using the transient endpoint. |
 | `steady_reconverged` | The steady retry met its Newton tolerance. The scan accepts the puff, resumes with the recovered puff increment and includes the solution in the steady summary. |
-| `steady_retry_failed` | The steady retry failed or hit its Newton limit. The direction stops and the transient result remains available. |
+| `steady_iteration_limit` | The steady retry finished normally at its Newton limit with a valid checkpoint within the mesh cap. The scan accepts the puff and the summary records `Newton iteration limit` as the finish reason. |
+| `steady_retry_failed` | The steady retry was rejected. The direction stops and the transient result remains available. |
 | `transient_failed` | Adaptive evolution stopped before `t_final`. The direction stops and any accepted physical checkpoint remains available. |
 
 `scan.json` records the failed puff, the steady seed, the fallback

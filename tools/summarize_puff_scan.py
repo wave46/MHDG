@@ -69,7 +69,8 @@ def fallback_prune_paths(root, state):
     paths = []
     for branch in state["branches"].values():
         for recovery in branch.get("fallbacks", []):
-            if recovery["status"] not in ("steady_reconverged", "steady_retry_failed", "transient_failed"):
+            if recovery["status"] not in ("steady_reconverged", "steady_iteration_limit",
+                                          "steady_retry_failed", "transient_failed"):
                 continue
             attempt = recovery["failed_attempt"]
             launches = [Path(name) for name in recovery["launches"]]
