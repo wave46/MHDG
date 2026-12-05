@@ -61,114 +61,62 @@ CONTAINS
 
   SUBROUTINE post_process_matrix_solution(X,T,u,q,u_sol,u_star_sol)
     USE physics, ONLY: cons2phys
+    REAL*8, INTENT(IN) :: X(:,:), u(:), q(:)
+    INTEGER, INTENT(IN) :: T(:,:)
+    REAL*8, ALLOCATABLE, INTENT(OUT) :: u_sol(:,:), u_star_sol(:,:)
+    TYPE(Reference_element_type) :: reconstruction_ref_el
+    REAL*8, ALLOCATABLE :: reconstructed(:,:)
+    INTEGER :: nodes, higher_nodes
 
-    REAL*8, INTENT(IN)                :: X(:,:)
-    INTEGER, INTENT(IN)               :: T(:,:)
-    REAL*8, INTENT(IN)                :: u(:), q(:)
-    REAL*8, ALLOCATABLE, INTENT(OUT)  :: u_sol(:,:), u_star_sol(:,:)
+    CALL create_reference_element(reconstruction_ref_el,2,refElPol%Ndeg+1,verbose=0)
+    nodes = SIZE(T,1)*SIZE(T,2)
+    higher_nodes = SIZE(T,1)*reconstruction_ref_el%Nnodes2D
+    ALLOCATE(reconstructed(phys%neq,higher_nodes))
+    CALL reconstruct_conservative_fields(X,T,u,q,reconstruction_ref_el,reconstructed)
+    CALL free_reference_element_pol(reconstruction_ref_el)
 
-    TYPE(Reference_element_type)      :: refElv_star
-    REAL*8, ALLOCATABLE               :: K(:,:,:), Bt(:,:,:), int_N(:,:,:)
-    REAL*8, ALLOCATABLE               :: u_star(:), u_int(:)
-    INTEGER                           :: n_elements
+    ALLOCATE(u_sol(nodes,phys%npv),u_star_sol(higher_nodes,phys%npv))
+    CALL cons2phys(TRANSPOSE(RESHAPE(u,[phys%neq,nodes])),u_sol)
+    CALL cons2phys(TRANSPOSE(reconstructed),u_star_sol)
+  END SUBROUTINE post_process_matrix_solution
 
-    n_elements = Mesh%Nelems
+  ! Build and solve each constrained reconstruction before reusing its matrices.
+  SUBROUTINE reconstruct_conservative_fields(X,T,u,q,reconstruction_ref_el,reconstructed)
+    USE LinearAlgebra, ONLY: solve_linear_system_sing
+    REAL*8, INTENT(IN) :: X(:,:)
+    INTEGER, INTENT(IN) :: T(:,:)
+    TYPE(Reference_element_type), INTENT(IN) :: reconstruction_ref_el
+    REAL*8, INTENT(IN) :: u(phys%neq,SIZE(T,2),SIZE(T,1))
+    REAL*8, INTENT(IN) :: q(Mesh%ndim*phys%neq,SIZE(T,2),SIZE(T,1))
+    REAL*8, INTENT(OUT) :: reconstructed(phys%neq*reconstruction_ref_el%Nnodes2D,SIZE(T,1))
+    REAL*8 :: interpolation(reconstruction_ref_el%Nnodes2D,SIZE(T,2))
+    REAL*8, ALLOCATABLE :: reconstruction_matrix(:,:), gradient_matrix(:,:), mean_matrix(:,:)
+    REAL*8, ALLOCATABLE :: rhs(:), solution(:), values(:), gradients(:)
+    INTEGER :: cell, dofs, system_size
 
-    ALLOCATE(K((refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2*phys%neq,(refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2*phys%neq, n_elements))
-    ALLOCATE(Bt((refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2*phys%neq,phys%neq*mesh%ndim*(refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2, n_elements))
-    ALLOCATE(int_N((refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2*phys%neq,phys%neq, n_elements))
-    ALLOCATE(u_star((refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2*phys%neq*n_elements))
-    ALLOCATE(u_int((refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2*phys%neq*n_elements))
-    ALLOCATE(u_sol(Mesh%Nnodesperelem*n_elements*phys%neq/phys%Neq, phys%npv))
-    ALLOCATE(u_star_sol((refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2*phys%neq*n_elements/phys%Neq, phys%npv))
+    dofs = SIZE(reconstructed,1)
+    system_size = dofs+phys%neq
+    ALLOCATE(reconstruction_matrix(system_size,system_size),gradient_matrix(dofs,Mesh%ndim*dofs),mean_matrix(dofs,phys%neq))
+    ALLOCATE(rhs(system_size),solution(system_size),values(dofs),gradients(Mesh%ndim*dofs))
+    CALL compute_shape_functions_at_interp_points(refElPol%nDeg,reconstruction_ref_el%nDeg, &
+                                                 reconstruction_ref_el%elemType,interpolation)
 
+    DO cell=1,SIZE(T,1)
+       CALL elemental_matrices(MATMUL(interpolation,X(T(cell,:),:)),reconstruction_ref_el, &
+                               reconstruction_matrix(:dofs,:dofs),gradient_matrix,mean_matrix)
+       reconstruction_matrix(:dofs,dofs+1:) = mean_matrix
+       reconstruction_matrix(dofs+1:,:dofs) = TRANSPOSE(mean_matrix)
+       reconstruction_matrix(dofs+1:,dofs+1:) = 0.d0
 
-    CALL create_reference_element(refElv_star,2,refElPol%Ndeg+1, verbose = 0)
-    ! local calculation of the p+1 solution u_star
-    CALL hdg_post_process_matrix(X,T,refElv_star,refElPol%Ndeg,refElPol%Ndeg+1, K, Bt, int_N)
-    CALL hdg_postprocess_solution(q,u,K,Bt,int_N,refElv_star,refElPol,n_elements, u_star, u_int)
-
-    CALL cons2phys(TRANSPOSE(RESHAPE(u, (/phys%Neq, SIZE(T,1)*SIZE(T,2)/))), u_sol)
-    CALL cons2phys(TRANSPOSE(RESHAPE(u_star, (/phys%Neq, SIZE(T,1)*(refElPol%Ndeg+2)*(refElPol%Ndeg+3)/2/))), u_star_sol)
-
-    ! elemental error,global error, area elements
-    CALL free_reference_element_pol(refElv_star)
-
-    DEALLOCATE(K)
-    DEALLOCATE(Bt)
-    DEALLOCATE(int_N)
-    DEALLOCATE(u_star)
-    DEALLOCATE(u_int)
-
-  ENDSUBROUTINE post_process_matrix_solution
-
-  SUBROUTINE hdg_post_process_matrix(X, T, refElv, p1, p2, K, Bt, int_N, M)
-    TYPE(Reference_element_type), INTENT(IN) :: refElv
-    REAL*8, INTENT(IN)                       :: X(:,:)
-    INTEGER, INTENT(IN)                      :: T(:,:)
-    INTEGER, INTENT(IN)                      :: p1, p2
-    REAL*8, INTENT(OUT)                      :: K(:,:,:), Bt(:,:,:), int_N(:,:,:)
-    REAL*8, INTENT(OUT), OPTIONAL            :: M(:,:,:)
-    INTEGER                                  :: n_elements, Nv2, iElem
-    REAL*8, DIMENSION(:, :), ALLOCATABLE     :: shapeFunctions
-    REAL*8, DIMENSION(:, :), ALLOCATABLE     :: Ke, Bte, int_Ne, Me
-
-    ! Initialization
-    n_elements = SIZE(T, 1)
-
-    Nv2 = 0
-    IF(refElv%elemType .EQ. 0) THEN
-       ! the casting is only necessary for not showing the compiler warning
-       Nv2 = INT(0.5*(p2+1)*(p2+2))
-    ELSEIF(refElv%elemType .EQ. 1) THEN
-       Nv2 = p2*(p2+1)
-    ELSE
-       WRITE(*,*) "not coded.STOP."
-       STOP
-    ENDIF
-
-    ALLOCATE(shapeFunctions(Nv2, SIZE(T, 2)))
-    ALLOCATE(Ke(SIZE(K,1),SIZE(K,2)))
-    ALLOCATE(Bte(SIZE(Bt,1),SIZE(Bt,2)))
-    ALLOCATE(int_Ne(SIZE(int_N,1), SIZE(int_N,2)))
-    IF(PRESENT(M)) THEN
-       ALLOCATE(Me(SIZE(M,1), SIZE(M,2)))
-    ENDIF
-
-    shapeFunctions = 0.
-
-    CALL compute_shape_functions_at_interp_points(p1,p2,refElv%elemType,shapeFunctions)
-
-    ! Loop in elements
-    IF(PRESENT(M)) THEN
-       DO iElem = 1, n_elements
-
-          CALL elemental_matrices(MATMUL(shapeFunctions, X(T(iElem, :), :)), refElv, Ke, Bte, int_Ne, Me)
-          K(:, :, iElem) = Ke
-          Bt(:, :, iElem) = Bte
-          int_N(:, :, iElem) = int_Ne
-          M(:, :, iElem) = Me
-       ENDDO
-    ELSE
-       DO iElem = 1, n_elements
-
-          CALL elemental_matrices(MATMUL(shapeFunctions, X(T(iElem, :), :)), refElv, Ke, Bte, int_Ne)
-          K(:, :, iElem) = Ke
-          Bt(:, :, iElem) = Bte
-          int_N(:, :, iElem) = int_Ne
-       ENDDO
-    ENDIF
-
-
-    DEALLOCATE(shapeFunctions)
-    DEALLOCATE(Ke)
-    DEALLOCATE(Bte)
-    DEALLOCATE(int_Ne)
-    IF(PRESENT(M)) THEN
-       DEALLOCATE(Me)
-    ENDIF
-
-  ENDSUBROUTINE hdg_post_process_matrix
+       ! HDG stores equation components consecutively at each node.
+       values = RESHAPE(MATMUL(u(:,:,cell),TRANSPOSE(interpolation)),[dofs])
+       gradients = RESHAPE(MATMUL(q(:,:,cell),TRANSPOSE(interpolation)),[Mesh%ndim*dofs])
+       rhs(:dofs) = MATMUL(gradient_matrix,gradients)
+       rhs(dofs+1:) = MATMUL(TRANSPOSE(mean_matrix),values)
+       CALL solve_linear_system_sing(reconstruction_matrix,rhs,solution)
+       reconstructed(:,cell) = solution(:dofs)
+    END DO
+  END SUBROUTINE reconstruct_conservative_fields
 
   SUBROUTINE elemental_matrices(Xe, refElv, Ke, Bte, int_Ne, Me)
     TYPE(Reference_element_type), INTENT(IN)               :: refElv
@@ -324,161 +272,6 @@ CONTAINS
     ENDSUBROUTINE expand_matrix_Bt
 
   ENDSUBROUTINE elemental_matrices
-
-  SUBROUTINE hdg_postprocess_solution(qin, uin, K, Bt, int_N, refElv_star, refElv, n_elements, u_star,u_int)
-    USE LinearAlgebra, only: solve_linear_system
-    TYPE(Reference_element_type), INTENT(IN)                 :: refElv
-    TYPE(Reference_element_type), INTENT(IN)                 :: refElv_star
-    REAL*8, DIMENSION(:), INTENT(IN)                         :: qin, uin
-    REAL*8, DIMENSION(:, :, :), INTENT(IN)                   :: K, Bt, int_N
-    INTEGER, INTENT(IN)                                      :: n_elements
-    REAL*8, DIMENSION(:), INTENT(OUT)                        :: u_star
-    REAL*8, DIMENSION(:), INTENT(OUT)                        :: u_int
-
-    REAL*8, DIMENSION(:, :), ALLOCATABLE                     :: Ke, Bte, int_Ne, int_ue_star
-    REAL*8, DIMENSION(:, :), ALLOCATABLE                     :: u, q, u_star2D, q_star2D
-    REAL*8, DIMENSION(:, :), ALLOCATABLE                     :: shapeFunctions, A
-    REAL*8, DIMENSION(:), ALLOCATABLE                        :: BtL, L_int, int_ue, b, sol
-    INTEGER, DIMENSION(:), ALLOCATABLE                       :: ind_u_star, ind_L_star
-    INTEGER                                                  :: Nv, Nv_star, ielem, i, j, counter
-    INTEGER                                                  :: NeqNv, NeqNvStar, NeqNvStar2, NeqNvStar4, NeqNvStar2Elem, NeqNvStar4Elem
-    INTEGER                                                  :: SizeK1, SizeK2, SizeBt1, SizeBt2, SizeIntN1, SizeIntN2, SizeIntUeStar1, SizeIntUeStar2, SizeA
-
-    SizeK1 = SIZE(K,1)
-    SizeK2 = SIZE(K,2)
-    SizeBt1 = SIZE(Bt,1)
-    SizeBt2 = SIZE(Bt,2)
-    SizeIntN1 = SIZE(int_N,1)
-    SizeIntN2 = SIZE(int_N,2)
-
-    Nv_star = refElv_star%Nnodes2D
-    Nv = refElv%Nnodes2D
-    NeqNv = phys%Neq * Nv
-    NeqNvStar = phys%Neq * Nv_star
-    NeqNvStar2 = phys%neq * NeqNvStar
-    NeqNvStar4 = phys%neq*Mesh%ndim * NeqNvStar
-    NeqNvStar2Elem = phys%neq * Nv_star
-    NeqNvStar4Elem = phys%neq*Mesh%ndim * Nv_star
-
-
-    ! Reshape matrices (this might not be needed)
-    ALLOCATE(u(Nv, phys%Neq*n_elements))
-    ALLOCATE(q(Nv, refElPol%ndim*phys%Neq*n_elements))
-    ALLOCATE(u_star2D(Nv_star, phys%Neq*n_elements))
-    ALLOCATE(q_star2D(Nv_star, refElPol%ndim*phys%Neq*n_elements))
-
-    ALLOCATE(Ke(SizeK1,SizeK2))
-    ALLOCATE(Bte(SizeBt1,SizeBt2))
-    ALLOCATE(int_Ne(SizeIntN1,SizeIntN2))
-    ALLOCATE(int_ue_star(SizeIntN1,SizeIntN2))
-
-    SizeIntUeStar1 = SizeIntN1
-    SizeIntUeStar2 = SizeIntN2
-
-    ! reshape uin to u(Nv, 2*n_elements)
-    counter = 1
-    DO j = 1, n_elements*Nv
-       DO i = 1, phys%Neq
-          u(MOD(j - 1, Nv) + 1,(i - 1) * n_elements + (j - 1) / Nv + 1) = uin(counter)
-          counter = counter + 1
-       ENDDO
-    ENDDO
-
-    ! reshape qin to q(Nv, 4*n_elements)
-    counter = 1
-    DO j = 1, n_elements*Nv
-       DO i = 1, phys%Neq*refElPol%ndim
-          q(MOD(j - 1, Nv) + 1,(i - 1) * n_elements + (j - 1) / Nv + 1) = qin(counter)
-          counter = counter + 1
-       ENDDO
-    ENDDO
-
-    ALLOCATE(shapeFunctions(Nv_star,Nv))
-
-    CALL compute_shape_functions_at_interp_points(refElv%nDeg, refElv_star%nDeg, refElv%elemType,shapeFunctions)
-
-    ! Interpolate solution at finer mesh
-    ALLOCATE(L_int(refElPol%ndim*phys%Neq*n_elements*Nv_star))
-
-    u_star2D = MATMUL(shapeFunctions, u)
-    q_star2D = MATMUL(shapeFunctions, q)
-
-    counter = 1
-    DO j = 1, n_elements*Nv_star
-       DO i = 1, phys%Neq
-          u_int(counter) = u_star2D(MOD(j - 1, Nv_star) + 1,(i - 1) * n_elements + (j - 1) / Nv_star + 1)
-          counter = counter + 1
-       ENDDO
-    ENDDO
-
-    ! reshape qin to q(Nv, 4*n_elements)
-    counter = 1
-    DO j = 1, n_elements*Nv_star
-       DO i = 1, phys%Neq*refElPol%ndim
-          L_int(counter) = q_star2D(MOD(j - 1, Nv_star) + 1,(i - 1) * n_elements + (j - 1) / Nv_star + 1)
-          counter = counter + 1
-       ENDDO
-    ENDDO
-
-    SizeA = NeqNvStar + phys%neq
-
-    ALLOCATE(A(SizeA, SizeA))
-    ALLOCATE(b(SizeA))
-    ALLOCATE(sol(SizeA))
-    ALLOCATE(ind_u_star(NeqNvStar))
-    ALLOCATE(ind_L_star(phys%Neq*refElPol%ndim*Nv_star))
-    ALLOCATE(int_ue(phys%Neq))
-    ALLOCATE(BtL(NeqNvStar))
-
-    DO ielem = 1, n_elements
-       ! Index
-       ind_u_star = (ielem - 1) * NeqNvStar2Elem + (/(j, j=1,NeqNvStar2Elem)/)
-       ind_L_star = (ielem - 1) * NeqNvStar4Elem + (/(j, j=1,NeqNvStar4Elem)/)
-
-       ! Elemental matrices
-       Ke = K(:, :, ielem)
-       Bte = Bt(:, :, ielem)
-       int_Ne = int_N(:, :, ielem)
-
-       ! Multiplication
-       BtL = MATMUL(Bte, L_int(ind_L_star))
-       int_ue_star = int_Ne
-       int_ue = MATMUL(TRANSPOSE(int_Ne), u_int(ind_u_star))
-
-       ! Lagrange multipliers
-       A(1:SizeK1,1:SizeK2) = Ke
-       A(SizeK1+1:SizeA,1:SizeIntUeStar1) = TRANSPOSE(int_ue_star)
-       A(1:SizeIntUeStar1,SizeK1+1:SizeA) = int_ue_star
-       A(SizeIntUeStar1+1:SizeA,SizeIntUeStar1+1:SizeA) = 0.
-
-       b(1:NeqNvStar) = BtL
-       b(NeqNvStar+1:SizeA) = int_ue
-
-       ! Elemental solution
-       CALL solve_linear_system_sing(A,b,sol)
-       ! Postprocessed solution
-       u_star(ind_u_star) = sol(1 : SIZE(sol) - phys%neq)
-    ENDDO
-
-    DEALLOCATE(u)
-    DEALLOCATE(q)
-    DEALLOCATE(u_star2D)
-    DEALLOCATE(q_star2D)
-    DEALLOCATE(A)
-    DEALLOCATE(b)
-    DEALLOCATE(sol)
-    DEALLOCATE(L_int)
-    DEALLOCATE(BtL)
-    DEALLOCATE(int_ue)
-    DEALLOCATE(ind_u_star)
-    DEALLOCATE(ind_L_star)
-    DEALLOCATE(shapeFunctions)
-    DEALLOCATE(Ke)
-    DEALLOCATE(Bte)
-    DEALLOCATE(int_Ne)
-    DEALLOCATE(int_ue_star)
-
-  ENDSUBROUTINE hdg_postprocess_solution
 
   ! To simplify implementation we assume the order of refEl2 > order of refEl1
   SUBROUTINE calculate_L2_error_two_sols_different_p_scalar(X1, T1, u1, refEl1, X2, T2, u2, refEl2, error, eg, local_sound)

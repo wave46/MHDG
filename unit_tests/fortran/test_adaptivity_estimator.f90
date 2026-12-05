@@ -2,20 +2,18 @@ PROGRAM test_adaptivity_estimator
   USE globals
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
-  USE adaptivity_estimator_module, ONLY: hdg_post_process_matrix, hdg_postprocess_solution, apply_estimator, &
+  USE adaptivity_estimator_module, ONLY: reconstruct_conservative_fields, apply_estimator, &
        calculate_L2_error_two_sols_different_p_scalar_general, post_process_matrix_solution, estimator_size_factors
   USE adaptivity_common_module, ONLY: combine_h_target_ind_est, calculate_h_map_elements
   USE mpi, ONLY: MPI_INIT, MPI_FINALIZE, MPI_COMM_RANK, MPI_COMM_SIZE, MPI_COMM_WORLD
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   IMPLICIT NONE
 
-  TYPE(Reference_element_type) :: higher
-  REAL*8, ALLOCATABLE :: K(:,:,:), B(:,:,:), mean_matrix(:,:,:)
-  REAL*8, ALLOCATABLE :: u(:), q(:), reconstructed(:), interpolated(:), expected(:)
+  TYPE(Reference_element_type) :: reconstruction_ref_el
   REAL*8, ALLOCATABLE :: saved_gradient(:)
   REAL*8 :: h(1), target(1), scale, density, gradient(5), coefficients(5)
   REAL*8 :: mixed_h(4), estimator_target(4), indicator_target(4), mixed_target(4)
-  INTEGER :: neq, sizes(4), n, ns, i, j, case_id, axisym_case, scale_case, norm_case, ierr
+  INTEGER :: n, ns, i, j, scale_case, norm_case, ierr
 
   CALL check_triangle_lengths()
   CALL check_curved_triangle_jacobian()
@@ -38,47 +36,13 @@ PROGRAM test_adaptivity_estimator
 #endif
   Mesh%T(1,:) = [(i,i=1,15)]
   CALL create_reference_element(refElPol, 2, 4, verbose=0)
-  CALL create_reference_element(higher, 2, 5, verbose=0)
+  CALL create_reference_element(reconstruction_ref_el, 2, 5, verbose=0)
   n = refElPol%Nnodes2D
-  ns = higher%Nnodes2D
+  ns = reconstruction_ref_el%Nnodes2D
   Mesh%X(:,1) = 2.d0 + 0.0282842712474619d0*(refElPol%coord2D(:,1)+1.d0)
   Mesh%X(:,2) = 0.0282842712474619d0*(refElPol%coord2D(:,2)+1.d0)
 
-  ! Every equation has a distinct affine field and gradient. The two-equation
-  ! layout must remain correct, and other equation counts must not mix strides.
-  sizes = [5,2,6,1]
-  DO axisym_case = 0,1
-    switch%axisym = axisym_case == 1
-    DO case_id = 1,SIZE(sizes)
-      neq = sizes(case_id)
-      phys%neq = neq
-      ALLOCATE(K(ns*neq,ns*neq,1), B(ns*neq,ns*neq*2,1), mean_matrix(ns*neq,neq,1))
-      ALLOCATE(u(n*neq),q(n*neq*2),reconstructed(ns*neq),interpolated(ns*neq),expected(ns*neq))
-      DO i=1,n
-        DO j=1,neq
-          u((i-1)*neq+j) = 2.d0*j + 0.3d0*j*Mesh%X(i,1) - 0.1d0*(j+1)*Mesh%X(i,2)
-          q((i-1)*neq*2+(j-1)*2+1) = 0.3d0*j
-          q((i-1)*neq*2+(j-1)*2+2) = -0.1d0*(j+1)
-        END DO
-      END DO
-      DO i=1,ns
-        DO j=1,neq
-          expected((i-1)*neq+j) = 2.d0*j + 0.3d0*j* &
-            (2.d0+0.0282842712474619d0*(higher%coord2D(i,1)+1.d0)) - &
-            0.1d0*(j+1)*0.0282842712474619d0*(higher%coord2D(i,2)+1.d0)
-        END DO
-      END DO
-      CALL hdg_post_process_matrix(Mesh%X,Mesh%T,higher,4,5,K,B,mean_matrix)
-      CALL hdg_postprocess_solution(q,u,K,B,mean_matrix,higher,refElPol,1,reconstructed,interpolated)
-      IF (.NOT. ALL(ieee_is_finite(reconstructed))) ERROR STOP 'nonfinite estimator reconstruction'
-      IF (MAXVAL(ABS(reconstructed-expected)) > 2.d-10) THEN
-        WRITE(*,*) 'Affine reconstruction failed: equations=',neq,' axisymmetric=',switch%axisym, &
-          ' max error=',MAXVAL(ABS(reconstructed-expected))
-        ERROR STOP 'estimator gradient equation layout'
-      ENDIF
-      DEALLOCATE(K,B,mean_matrix,u,q,reconstructed,interpolated,expected)
-    END DO
-  END DO
+  CALL check_cell_reconstruction()
 
   ! The production estimator receives X in metres and q with respect to x/L.
   ! This varying density with constant primitive velocity/temperatures is
@@ -134,7 +98,7 @@ PROGRAM test_adaptivity_estimator
   END DO
   CALL check_estimator_scaling()
   CALL check_velocity_normalization()
-  CALL free_reference_element_pol(higher)
+  CALL free_reference_element_pol(reconstruction_ref_el)
   CALL free_reference_element_pol(refElPol)
   ! Both active requests compete; an inactive indicator permits coarsening.
   mixed_h = [0.134d0,0.1d0,0.05d0,0.05d0]
@@ -146,6 +110,43 @@ PROGRAM test_adaptivity_estimator
   CALL MPI_FINALIZE(ierr)
   WRITE(*,*) 'adaptivity estimator: equation layouts, length scales, physical fields, cap and mixed targets PASS'
 CONTAINS
+  SUBROUTINE check_cell_reconstruction()
+    INTEGER, PARAMETER :: sizes(4) = [5,2,6,1]
+    REAL*8 :: coordinates(2*n,2), higher_coordinates(ns,2), slope(2), offset
+    REAL*8, ALLOCATABLE :: u(:,:,:), q(:,:,:,:), reconstructed(:,:,:), expected(:,:,:)
+    INTEGER :: cells(2,n), cell, node, eq, neq, layout, axisym_case
+
+    cells(1,:) = Mesh%T(1,:)
+    cells(2,:) = cells(1,:) + n
+    DO cell=1,2
+       coordinates(cells(cell,:),:) = cell + cell*refElPol%coord2D
+    ENDDO
+    DO axisym_case=0,1
+       switch%axisym = axisym_case==1
+       DO layout=1,SIZE(sizes)
+          neq = sizes(layout)
+          phys%neq = neq
+          ALLOCATE(u(neq,n,2),q(2,neq,n,2),reconstructed(neq,ns,2),expected(neq,ns,2))
+          DO cell=1,2
+             higher_coordinates = cell + cell*reconstruction_ref_el%coord2D
+             DO eq=1,neq
+                offset = 2.d0*eq+cell
+                slope = [0.3d0*cell*eq,-0.1d0*(eq+cell)]
+                u(eq,:,cell) = offset + MATMUL(coordinates(cells(cell,:),:),slope)
+                DO node=1,n
+                   q(:,eq,node,cell) = slope
+                ENDDO
+                expected(eq,:,cell) = offset + MATMUL(higher_coordinates,slope)
+             ENDDO
+          ENDDO
+          CALL reconstruct_conservative_fields(coordinates,cells,u,q,reconstruction_ref_el,reconstructed)
+          IF (.NOT.ALL(ieee_is_finite(reconstructed))) ERROR STOP 'nonfinite estimator reconstruction'
+          IF (MAXVAL(ABS(reconstructed-expected))>2.d-10) ERROR STOP 'affine reconstruction mixed cells or equations'
+          DEALLOCATE(u,q,reconstructed,expected)
+       ENDDO
+    ENDDO
+  END SUBROUTINE check_cell_reconstruction
+
   SUBROUTINE check_curved_triangle_jacobian()
     USE reference_element, ONLY: bernstein_basis
     USE LinearAlgebra, ONLY: invert_matrix
