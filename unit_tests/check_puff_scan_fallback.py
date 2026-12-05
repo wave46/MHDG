@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Exercise fallback transitions and restart selection with a mock HDG launch."""
+
+import csv
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+
+import h5py
+
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+MOCK_HDG = """\
+import os
+import re
+import signal
+import sys
+from pathlib import Path
+
+import h5py
+
+TIME = "simulation_parameters/time"
+PUFF = "simulation_parameters/physics/puff"
+params = re.sub(r"[ \t]*=[ \t]*", " = ", Path("param.txt").read_text().lower())
+puff = float(re.search(r"\\bpuff\\s*=\\s*([^ \\n/]+)", params)[1])
+
+with h5py.File(sys.argv[2]) as restart:
+    physical_restart = TIME in restart and restart[f"{TIME}/Physical_time_evolution"][()].item()
+    restart_step = restart[f"{TIME}/Current_time_step_number"][()].item() if physical_restart else 0
+
+def save(path, step=0, seconds=0):
+    with h5py.File(path, "w") as file:
+        for key in ("mesh/T", "mesh/X", "solution/u", "solution/q", "solution/u_tilde"):
+            file[key] = [1]
+        file["mesh/Ndim"] = [2]
+        file["mesh/Nelems"] = [20]
+        file[PUFF] = [puff]
+        file["simulation_parameters/switches/ME"] = [0]
+        file[f"{TIME}/Physical_time_evolution"] = [int(step > 0)]
+        if step:
+            file[f"{TIME}/Time_mode"] = [b"adaptive"]
+            file[f"{TIME}/Current_time_step_number"] = [step]
+            file[f"{TIME}/Current_time_seconds"] = [seconds]
+            file[f"{TIME}/Proposed_time_step_seconds"] = [0.02]
+
+if "time_mode = 'adaptive'" in params:
+    for name in ("dt_reduce_on_failure", "dt_grow_on_easy", "newton_predictor"):
+        assert f"{name} = .true." in params
+    assert "tfi =" not in params
+    assert "target_variable = 0" in params and "puff_path = ''" in params and "zeff_path = ''" in params
+    if os.getenv("INTERRUPT"):
+        save("res/Sol2D_test_0001.h5", 1, 0.02)
+        Path("res/Sol2D_test_0002.h5").write_text("interrupted write")
+        save("res/Sol2D_test_0003_NR0001.h5", 3, 0.04)
+        os.kill(os.getppid(), signal.SIGKILL)
+        sys.exit(0)
+    if os.getenv("REQUIRE_RESUME"):
+        assert restart_step == 1
+    if os.getenv("FAIL_TRANSIENT"):
+        save("res/Sol2D_test_0001.h5", 1, 0.02)
+        print("Failure outcome, backend code: 1 0")
+        sys.exit(1)
+    save("res/Sol2D_test_0002.h5", 2, 0.04)
+    if os.getenv("FINISH_AND_INTERRUPT"):
+        os.kill(os.getppid(), signal.SIGKILL)
+else:
+    if not physical_restart and not os.getenv("CAP_DIRECT"):
+        print("Failure outcome, backend code: 1 0")
+        sys.exit(1)
+    if physical_restart:
+        assert restart_step == 2
+    save("res/Sol2D_test.h5")
+    if os.getenv("CAP_STEADY") or os.getenv("CAP_DIRECT"):
+        print("Warning: Newton iteration limit reached")
+    else:
+        print("Solution saved as checkpoint.")
+print("Elapsed run-time = 1 seconds")
+"""
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="puff-fallback-") as name:
+        root = Path(name)
+        seed = root / "seed.h5"
+        with h5py.File(seed, "w") as file:
+            for key in ("mesh/T", "solution/u", "solution/q", "solution/u_tilde"):
+                file[key] = [1]
+            file["mesh/Ndim"] = [2]
+            file["mesh/Nelems"] = [20]
+            file["simulation_parameters/physics/puff"] = [100.0]
+        (root / "mock.py").write_text(MOCK_HDG)
+        (root / "param.txt").write_text(
+            "&SWITCH_LST steady=.true., psdtime=.false., readMeshFromSol=.true., target_variable=2 /\n"
+            "&INPUT_LST save_folder='old/', puff_path='inactive.h5', zeff_path='inactive.h5' /\n"
+            "&ADAPT_LST max_elements=30 /\n"
+            "&TIME_LST dt0=1e9, tfi=1e9 /\n"
+            "&UTILS_LST freqsave=2 /\n"
+            "&PHYS_LST puff=100 /\n"
+        )
+        ini = root / "scan.ini"
+        ini.write_text(
+            f"[scan]\nexe = mock.py\nparam = param.txt\nseed = seed.h5\n"
+            f"output = output\nlower = 100\nupper = 110\nstep = 10\nmin_relative_step = 0.1\n"
+            f"launcher = {shlex.quote(sys.executable)}\n"
+            "[fallback]\nenabled = true\nt_final = 0.04\ndt0 = 0.02\ndt_min = 0.001\ndt_max = 0.02\n"
+        )
+        output = root / "output"
+        command = [sys.executable, str(TOOLS / "puff_scan.py"), "--config", str(ini)]
+
+        def run(*options, check=True, **environment):
+            return subprocess.run([*command, *options], env=dict(os.environ, **environment),
+                                  check=check, capture_output=True, text=True)
+
+        def read_state(where=output):
+            return json.loads((where / "scan.json").read_text())
+
+        preview = run("--dry-run")
+        assert "would try 110" in preview.stdout and '"newton_predictor": true' in preview.stdout
+        assert not output.exists()
+        run("--max-attempts", "1")
+        interrupted = run(check=False, INTERRUPT="1")
+        assert interrupted.returncode == -9, interrupted.stderr
+        intent = read_state()["branches"]["up"]["fallbacks"][0]
+        assert intent["status"] == "transient_pending" and intent["puff"] == 110
+        assert intent["seed"] == str(seed) and len(intent["launches"]) == 1
+        preview = run("--dry-run").stdout
+        assert "Sol2D_test_0001.h5 (0.02 s)" in preview and "Timestep proposal 0.02 s, horizon 0.04 s" in preview
+
+        run("--max-attempts", "1", REQUIRE_RESUME="1")
+        state = read_state()
+        transient = state["attempts"][-1]
+        assert transient["status"] == "transient_complete" and transient["time_seconds"] == .04
+        assert transient["restart"] == str(output / intent["launches"][0] / "res" / "Sol2D_test_0001.h5")
+        assert state["branches"]["up"]["puff"] == 100
+        run()
+        state = read_state()
+        assert [a["status"] for a in state["attempts"]] == ["rejected", "transient_complete", "accepted"]
+        assert state["attempts"][-1]["reason"] == "steady_reconverged"
+        assert state["attempts"][-1]["restart"] == transient["solution"]
+        assert state["branches"]["up"]["puff"] == 110
+        subprocess.run([sys.executable, str(TOOLS / "summarize_puff_scan.py"), str(output), "--prune"], check=True)
+        with (output / "accepted" / "summary.csv").open() as stream:
+            assert [row["reason"] for row in csv.DictReader(stream)] == ["initial checkpoint", "steady_reconverged"]
+        assert Path(transient["solution"]).is_file()
+
+        for outcome, variable in (("steady_retry_failed", "CAP_STEADY"), ("transient_failed", "FAIL_TRANSIENT")):
+            alternate = root / outcome
+            run("--output", str(alternate), **{variable: "1"})
+            state = read_state(alternate)
+            assert state["branches"]["up"]["status"] == outcome and state["branches"]["up"]["puff"] == 100
+            assert not any(a["status"] == "accepted" for a in state["attempts"])
+
+        alternate = root / "finished_before_interruption"
+        options = ["--output", str(alternate)]
+        interrupted = run(*options, check=False, FINISH_AND_INTERRUPT="1")
+        assert interrupted.returncode == -9
+        assert "would retry steady at puff 110" in run(*options, "--dry-run").stdout
+        run(*options, REQUIRE_RESUME="1")
+        state = read_state(alternate)
+        assert state["attempts"][-1]["reason"] == "steady_reconverged"
+        assert len(state["branches"]["up"]["fallbacks"][0]["launches"]) == 1
+
+        alternate = root / "legacy_steady"
+        legacy = [sys.executable, str(TOOLS / "puff_scan.py"), "--exe", str(root / "mock.py"),
+                  "--param", str(root / "param.txt"), "--seed", str(seed), "--output", str(alternate),
+                  "--lower", "100", "--upper", "110", "--launcher", shlex.quote(sys.executable)]
+        subprocess.run(legacy, env=dict(os.environ, CAP_DIRECT="1"), check=True, capture_output=True)
+        state = read_state(alternate)
+        assert "fallback" not in state["config"]
+        assert all(attempt["reason"] == "Newton iteration limit" for attempt in state["attempts"])
+    print("Puff scan config, fallback and resume passed")
+
+
+if __name__ == "__main__":
+    main()

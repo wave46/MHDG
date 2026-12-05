@@ -214,24 +214,30 @@ python3 -m venv "$WORK/venvs/hdg-scan"
 
 For Slurm runs, submit from `test/`. Keep the account, partition, task count, walltime,
 HDG modules and OpenMP settings from your working batch script. After
-loading the HDG modules, replace the single solver launch with the
-following. Set the seed path, scan directory and puff bounds for your case.
+loading the HDG modules, use the example
+[scan settings](../../test/puff-scan.example.ini) to prepare your local
+configuration.
+
+```bash
+cp puff-scan.example.ini puff-scan.local.ini
+```
+
+Set the seed path, scan directory and puff limits in your copy. Paths in
+`[scan]` are relative to the INI file and can use environment variables.
+Command-line flags still work and override the corresponding INI values.
+The batch launch can then use just the config argument.
 
 ```bash
 module load python/3.11.7 || exit 1
 cd "$SLURM_SUBMIT_DIR" || exit 1
 "$WORK/venvs/hdg-scan/bin/python" ../tools/puff_scan.py \
-    --exe ./MHDG-NGammaTiTeNeutral-parall-2D \
-    --param ./param.txt \
-    --seed /path/to/case/steady-seed.h5 \
-    --output "$SCRATCH/puff-scan" \
-    --lower 2.5e20 --upper 4e20 \
-    --min-relative-step 0.01
+    --config puff-scan.local.ini
 ```
 
 - For a login-node check, run the Python command from `test/` with
-  `--dry-run`. It reads the seed and prints the next puff in each
-  direction without launching HDG or creating an attempt directory.
+  `--dry-run`. It reads the seed and prints the effective INI settings and
+  next puff or fallback restart in each direction without launching HDG
+  or creating an attempt directory.
 - The default uses
   `mpirun -np "$SLURM_NTASKS" --map-by slot:PE="$SLURM_CPUS_PER_TASK" --bind-to core`
   with one CPU per task if `SLURM_CPUS_PER_TASK` is unset. Use
@@ -247,9 +253,9 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
   initial step. Use `--min-step` for an absolute minimum in particles/s.
   The default maximum is four times the initial step.
 - Optionally add `--max-attempts 2` to cap a trial invocation at two
-  launches in total. The default has no attempt limit.
-- Use your stationary steady template. The wrapper edits only `PHYS_LST/puff`
-  and `INPUT_LST/save_folder` in the copy. Use absolute paths for active
+  HDG launches, including fallback stages. The default has no attempt limit.
+- Use your stationary steady template. For steady trials, the wrapper edits
+  `PHYS_LST/puff` and `INPUT_LST/save_folder` in the copy. Use absolute paths for active
   shared inputs, including paths in auxiliary namelists. The wrapper links
   `positionFeketeNodesTri2D.h5` automatically from the launch directory if
   it is there. It also checks beside the template and executable. Use
@@ -266,6 +272,44 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
 
 The furthest accepted puff depends on the chosen seed, solver limits, mesh
 cap and step range. Physical stability needs its own assessment.
+
+#### Adaptive physical-time fallback
+
+Set `enabled = true` in `[fallback]` to try physical evolution at a puff
+rejected at the minimum increment. The fallback uses the last accepted
+steady checkpoint in that direction, with its embedded mesh. It holds
+the failed target puff fixed from zero physical time and uses the same
+diffusion and mesh cap. Use a stationary equilibrium and heating, with
+constant impurity concentrations when impurity radiation is active.
+The physical deck selects constant puff, recycling and Zeff so that
+switching to explicit time stepping keeps the steady input coefficients.
+Set `pertini = 0` so a restart uses the saved plasma without adding a perturbation.
+
+Choose `t_final`, `dt0`, `dt_min` and `dt_max` in seconds, with
+`0 < dt_min <= dt0 <= dt_max` and a positive horizon. The fallback uses
+[adaptive BDF1](time-stepping.md), timestep reduction on failure, growth
+after qualifying easy steps and the Newton predictor by default.
+`freqsave` sets the number of accepted steps between saves and defaults
+to one. Increase it to reduce HDF5 output at the cost of more steps to
+recompute on resume. The example's times illustrate the input format.
+Choose times for the case being scanned.
+
+| Fallback outcome | Scan behavior |
+| --- | --- |
+| `transient_complete` | Physical time reached `t_final`. HDG retries the steady solve at the same puff using the transient endpoint. |
+| `steady_reconverged` | The steady retry met its Newton tolerance. The scan accepts the puff, resumes with the recovered puff increment and includes the solution in the steady summary. |
+| `steady_retry_failed` | The steady retry failed or hit its Newton limit. The direction stops and the transient result remains available. |
+| `transient_failed` | Adaptive evolution stopped before `t_final`. The direction stops and any accepted physical checkpoint remains available. |
+
+`scan.json` records the failed puff, the steady seed, the fallback
+settings, the stage, and the latest accepted physical checkpoint. The
+files and logs from physical evolution go in `fallback/`. On resubmission,
+the wrapper uses the latest readable accepted step and its saved time
+and timestep proposal, or the steady seed if no physical step was saved.
+It retains the original `t_final`. A checkpoint already at `t_final`
+goes directly to the steady retry. Keep the same INI values and scan
+directory for resume. To enable fallback on a scan previously configured
+without it, start a new scan from the last accepted steady checkpoint.
 
 #### Collect scan checkpoints
 
@@ -287,7 +331,8 @@ filesystem. Use `--seed /path/to/seed.h5` if the original seed was moved.
 Remove `--dry-run` from the second command to apply the cleanup. It removes
 rejected and interrupted attempt directories and extra files in accepted
 attempts' `res/` directories. It keeps the accepted final checkpoints,
-their logs and namelists, and `scan.json` for resume.
+their logs and namelists, the physical runs under `fallback/`, and
+`scan.json` for resume.
 
 ## Linear-solver selection
 
