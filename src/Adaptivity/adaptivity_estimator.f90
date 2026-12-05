@@ -29,51 +29,34 @@ CONTAINS
       REAL*8, INTENT(OUT) :: factor(:)
       REAL*8, ALLOCATABLE :: u_sol(:,:),u_star_sol(:,:)
       REAL*8 :: error_L2(SIZE(factor)),eg_L2
+      TYPE(Reference_element_type) :: reconstruction_ref_el
       INTEGER :: i
+      CALL create_reference_element(reconstruction_ref_el,2,refElPol%Ndeg+1,verbose=0)
       ! X is in metres during adaptation. The stored q differentiates x/lscale.
-      CALL post_process_matrix_solution(Mesh%X,Mesh%T,sol%u,sol%q/phys%lscale,u_sol,u_star_sol)
+      CALL post_process_matrix_solution(Mesh%X,Mesh%T,sol%u,sol%q/phys%lscale,reconstruction_ref_el,u_sol,u_star_sol)
       ! Largest representable error ratio before taking the (p+1) root.
       factor = HUGE(1.d0)**(1.d0/(order+1))
       DO i=1,SIZE(adapt%param_est)
-         CALL calculate_L2_error_two_sols_different_p_scalar_general(Mesh%X,Mesh%T,adapt%param_est(i), &
-              u_sol,u_star_sol,error_L2,eg_L2)
+         CALL estimate_field_error(Mesh%X,Mesh%T,adapt%param_est(i), &
+              reconstruction_ref_el,u_sol,u_star_sol,error_L2,eg_L2)
          WHERE (error_L2>0.d0) factor = MIN(factor,(adapt%tol_est/error_L2)**(1.d0/(order+1)))
       ENDDO
+      CALL free_reference_element_pol(reconstruction_ref_el)
    END SUBROUTINE estimator_size_factors
 
-  SUBROUTINE calculate_L2_error_two_sols_different_p_scalar_general(X,T,error_param, u_sol,u_star_sol, error_L2, eg_L2)
-
-    REAL*8, INTENT(IN)                :: X(:,:)
-    INTEGER, INTENT(IN)               :: T(:,:)
-    REAL*8, INTENT(IN)                :: u_sol(:,:), u_star_sol(:,:)
-    INTEGER, INTENT(IN)               :: error_param
-    REAL*8, INTENT(OUT)               :: error_L2(:)
-    REAL*8, INTENT(OUT)               :: eg_L2
-    TYPE(Reference_element_type)      :: refElv_star
-
-    CALL create_reference_element(refElv_star,2,refElPol%Ndeg+1, verbose = 0)
-    ! elemental error,global error, area elements
-    CALL calculate_L2_error_two_sols_different_p_scalar(X,T,u_sol(:,error_param),refElPol,X,T,u_star_sol(:,error_param),refElv_star,error_L2,eg_L2, &
-         local_sound=adapt%velocity_local_sound .AND. error_param==2)
-    CALL free_reference_element_pol(refElv_star)
-
-  ENDSUBROUTINE calculate_L2_error_two_sols_different_p_scalar_general
-
-  SUBROUTINE post_process_matrix_solution(X,T,u,q,u_sol,u_star_sol)
+  SUBROUTINE post_process_matrix_solution(X,T,u,q,reconstruction_ref_el,u_sol,u_star_sol)
     USE physics, ONLY: cons2phys
     REAL*8, INTENT(IN) :: X(:,:), u(:), q(:)
     INTEGER, INTENT(IN) :: T(:,:)
     REAL*8, ALLOCATABLE, INTENT(OUT) :: u_sol(:,:), u_star_sol(:,:)
-    TYPE(Reference_element_type) :: reconstruction_ref_el
+    TYPE(Reference_element_type), INTENT(IN) :: reconstruction_ref_el
     REAL*8, ALLOCATABLE :: reconstructed(:,:)
     INTEGER :: nodes, higher_nodes
 
-    CALL create_reference_element(reconstruction_ref_el,2,refElPol%Ndeg+1,verbose=0)
     nodes = SIZE(T,1)*SIZE(T,2)
     higher_nodes = SIZE(T,1)*reconstruction_ref_el%Nnodes2D
     ALLOCATE(reconstructed(phys%neq,higher_nodes))
     CALL reconstruct_conservative_fields(X,T,u,q,reconstruction_ref_el,reconstructed)
-    CALL free_reference_element_pol(reconstruction_ref_el)
 
     ALLOCATE(u_sol(nodes,phys%npv),u_star_sol(higher_nodes,phys%npv))
     CALL cons2phys(TRANSPOSE(RESHAPE(u,[phys%neq,nodes])),u_sol)
@@ -98,8 +81,7 @@ CONTAINS
     system_size = dofs+phys%neq
     ALLOCATE(reconstruction_matrix(system_size,system_size),gradient_matrix(dofs,Mesh%ndim*dofs),mean_matrix(dofs,phys%neq))
     ALLOCATE(rhs(system_size),solution(system_size),values(dofs),gradients(Mesh%ndim*dofs))
-    CALL compute_shape_functions_at_interp_points(refElPol%nDeg,reconstruction_ref_el%nDeg, &
-                                                 reconstruction_ref_el%elemType,interpolation)
+    CALL compute_shape_functions_at_interp_points(refElPol,reconstruction_ref_el,interpolation)
 
     DO cell=1,SIZE(T,1)
        CALL elemental_matrices(MATMUL(interpolation,X(T(cell,:),:)),reconstruction_ref_el, &
@@ -273,67 +255,42 @@ CONTAINS
 
   ENDSUBROUTINE elemental_matrices
 
-  ! To simplify implementation we assume the order of refEl2 > order of refEl1
-  SUBROUTINE calculate_L2_error_two_sols_different_p_scalar(X1, T1, u1, refEl1, X2, T2, u2, refEl2, error, eg, local_sound)
-    LOGICAL, OPTIONAL, INTENT(IN) :: local_sound
-    LOGICAL :: use_sound
-    TYPE(Reference_element_type), INTENT(IN)    :: refEl1, refEl2
-    REAL*8, INTENT(IN)                          :: X1(:,:), X2(:,:)
-    INTEGER, INTENT(IN)                         :: T1(:,:), T2(:,:)
-    REAL*8, INTENT(IN)                          :: u1(:), u2(:)
-    REAL*8, INTENT(OUT)                         :: error(:)
-    REAL*8, INTENT(OUT)                         :: eg
+  SUBROUTINE estimate_field_error(X,T,field,reconstruction_ref_el,u_sol,u_star_sol,error,global_error)
+    REAL*8, INTENT(IN) :: X(:,:), u_sol(:,:), u_star_sol(:,:)
+    INTEGER, INTENT(IN) :: T(:,:), field
+    TYPE(Reference_element_type), INTENT(IN) :: reconstruction_ref_el
+    REAL*8, INTENT(OUT) :: error(:), global_error
 
-    REAL*8                                      :: shapeFunctions_post(refEl2%Nnodes2D,refEl1%Nnodes2D)
-    REAL*8                                      :: shapeFunctions_temp(refEl1%Nnodes2D,refEl2%NGauss2D,3), shapeFunctions(refEl2%NGauss2D,refEl1%Nnodes2D,3)
-    REAL*8                                      :: error2(SIZE(T2,1)), sol_norm(SIZE(T2,1)), dom_area(SIZE(T2,1))
-    REAL*8                                      :: Xe_p1(refEl1%Nnodes2D, SIZE(X1,2)), Xe_p2(refEl2%Nnodes2D, SIZE(X2,2))
-    REAL*8                                      :: ue_p1(refEl1%Nnodes2D), ue_p2(refEl2%Nnodes2D)
-    INTEGER                                     :: ind_p1(refEl1%Nnodes2D), ind_p2(refEl2%Nnodes2D)
-    INTEGER                                     :: nnodes_p1, nnodes_p2, n_elements, iElem, i
-    REAL*8                                      :: elem_area, elem_sol_norm, elem_error, totals(3)
+    REAL*8 :: interpolation(reconstruction_ref_el%Nnodes2D,refElPol%Nnodes2D)
+    REAL*8 :: nodal_shapes(refElPol%Nnodes2D,reconstruction_ref_el%NGauss2D,3)
+    REAL*8 :: gauss_shapes(reconstruction_ref_el%NGauss2D,refElPol%Nnodes2D,3)
+    REAL*8 :: cell_x(refElPol%Nnodes2D,SIZE(X,2)), reconstruction_x(reconstruction_ref_el%Nnodes2D,SIZE(X,2))
+    REAL*8 :: error2(SIZE(T,1)), sol_norm(SIZE(T,1)), dom_area(SIZE(T,1)), totals(3)
+    INTEGER :: nodes, reconstruction_nodes, cell, offset, reconstruction_offset, component
+    LOGICAL :: use_sound
 #ifdef PARALL
-      INTEGER                                     :: ierr
+    INTEGER :: ierr
 #endif
 
-    use_sound = .FALSE.
-    IF (PRESENT(local_sound)) use_sound = local_sound
-    error2 = 0.
-    sol_norm = 0.
-    dom_area = 0.
+    nodes = refElPol%Nnodes2D
+    reconstruction_nodes = reconstruction_ref_el%Nnodes2D
+    use_sound = adapt%velocity_local_sound .AND. field==2
+    CALL compute_shape_functions_at_interp_points(refElPol,reconstruction_ref_el,interpolation)
+    CALL compute_shape_functions_at_points(refElPol,reconstruction_ref_el%gauss_points2D,nodal_shapes)
+    DO component=1,3
+       gauss_shapes(:,:,component) = TRANSPOSE(nodal_shapes(:,:,component))
+    END DO
 
-    CALL compute_shape_functions_at_interp_points(refEl1%nDeg,refEl2%nDeg,refEl1%elemType,shapeFunctions_post)
-
-    n_elements = SIZE(T2,1)
-
-    nnodes_p1 = refEl1%Nnodes2D
-    nnodes_p2 = refEl2%Nnodes2D
-
-    CALL compute_shape_functions_at_points(refEl1, refEl2%gauss_points2D, shapeFunctions_temp)
-
-    shapeFunctions(:,:,1) = TRANSPOSE(shapeFunctions_temp(:,:,1))
-    shapeFunctions(:,:,2) = TRANSPOSE(shapeFunctions_temp(:,:,2))
-    shapeFunctions(:,:,3) = TRANSPOSE(shapeFunctions_temp(:,:,3))
-
-    DO iElem = 1, n_elements
-
-       Xe_p2 = MATMUL(shapeFunctions_post,X2(T2(ielem,:),:))
-       Xe_p1 = X1(T1(ielem,:),:)
-
-       ind_p1 =  (/(i, i=(ielem-1)*nnodes_p1+1,ielem*nnodes_p1)/)
-       ind_p2 =  (/(i, i=(ielem-1)*nnodes_p2+1,ielem*nnodes_p2)/)
-
-       ue_p1 = u1(ind_p1)
-       ue_p2 = u2(ind_p2)
-
-       CALL compute_elemental_error(ue_p2,ue_p1,refEl2,refEl1,Xe_p2,Xe_p1,shapeFunctions,refEl2%gauss_points2D, elem_error, elem_sol_norm, elem_area)
-
-       dom_area(ielem) = elem_area
-       IF (use_sound) elem_sol_norm = integrated_sound_speed_squared(ielem, Xe_p1, refEl1)
-       sol_norm(ielem) = elem_sol_norm
-       error2(ielem) = elem_error
-
-    ENDDO
+    DO cell=1,SIZE(T,1)
+       cell_x = X(T(cell,:),:)
+       reconstruction_x = MATMUL(interpolation,cell_x)
+       offset = (cell-1)*nodes
+       reconstruction_offset = (cell-1)*reconstruction_nodes
+       CALL compute_elemental_error(u_star_sol(reconstruction_offset+1:reconstruction_offset+reconstruction_nodes,field), &
+            u_sol(offset+1:offset+nodes,field),reconstruction_ref_el,refElPol,reconstruction_x,cell_x, &
+            gauss_shapes,reconstruction_ref_el%gauss_points2D,error2(cell),sol_norm(cell),dom_area(cell))
+       IF (use_sound) sol_norm(cell) = integrated_sound_speed_squared(cell,cell_x,refElPol)
+    END DO
 
 #ifdef PARALL
     ! Ghost values are needed locally, but global norms must count each element once.
@@ -358,9 +315,8 @@ CONTAINS
        STOP
     ENDIF
 
-    eg = SQRT(totals(1)/totals(3))
-
-  ENDSUBROUTINE calculate_L2_error_two_sols_different_p_scalar
+    global_error = SQRT(totals(1)/totals(3))
+  END SUBROUTINE estimate_field_error
 
   FUNCTION integrated_sound_speed_squared(element, coordinates, ref) RESULT(integral)
     USE physics, ONLY: cons2phys

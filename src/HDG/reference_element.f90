@@ -769,7 +769,7 @@ CONTAINS
   END SUBROUTINE compute_shape_functions_quads
 
   FUNCTION permutation_quads(refEl) RESULT(perm)
-    TYPE(Reference_element_type), INTENT(INOUT) :: refEl
+    TYPE(Reference_element_type), INTENT(IN) :: refEl
     INTEGER :: perm(refEl%Nnodes2D)
     SELECT CASE (refEl%Nnodes2D)
     CASE (4)
@@ -1398,7 +1398,7 @@ CONTAINS
   ! Vandermonde matrix for quadrilateral elements.
   ! Added 12/09/2018
   SUBROUTINE vandermonde_qua(V, refEl)
-    TYPE(Reference_element_type), INTENT(INOUT) :: refEl
+    TYPE(Reference_element_type), INTENT(IN) :: refEl
     REAL*8, INTENT(out) :: V(refEl%Nnodes2D, refEl%Nnodes2D)
     REAL*8 :: px(refEl%Nnodes1D), py(refEl%Nnodes1D)
     REAL*8 :: aux(refEl%Nnodes2D, refEl%Nnodes2D)
@@ -1976,56 +1976,27 @@ CONTAINS
 
   END SUBROUTINE generate_fekete_nodes
 
-  SUBROUTINE compute_shape_functions_at_interp_points(n_deg1,n_deg2,elemType, shapeFunctions)
+  SUBROUTINE compute_shape_functions_at_interp_points(refEl1,refEl2,shapeFunctions)
+    TYPE(Reference_element_type), INTENT(IN) :: refEl1, refEl2
+    REAL*8, INTENT(OUT) :: shapeFunctions(:,:)
+    REAL*8 :: vand(refEl1%Nnodes2D,refEl1%Nnodes2D), vand_trans(refEl1%Nnodes2D,refEl1%Nnodes2D)
+    REAL*8 :: p(refEl1%Nnodes2D), sf(refEl1%Nnodes2D)
+    INTEGER :: i
 
-    IMPLICIT NONE
-    TYPE(Reference_element_type)                :: refEl1
-    TYPE(Reference_element_type)                :: refEl2
-    INTEGER, INTENT(IN)                         :: n_deg1, n_deg2, elemType
-    REAL*8, INTENT(OUT)                         :: shapeFunctions(:,:)
-    REAL*8, ALLOCATABLE                         :: p(:), sf(:)
-    REAL*8, ALLOCATABLE                         :: Vand(:,:), Vand_trans(:,:)
-    INTEGER                                     :: n_points1, n_points2
-    INTEGER                                     :: i
-
-    CALL create_reference_element(refEl1,2,n_deg1, verbose = 0)
-    CALL create_reference_element(refEl2,2,n_deg2, verbose = 0)
-    n_points1 = refEl1%Nnodes2D
-    n_points2 = refEl2%Nnodes2D
-
-    ALLOCATE(Vand(n_points1,n_points1))
-    ALLOCATE(Vand_trans(n_points1,n_points1))
-    ALLOCATE(sf(n_points1))
-    ALLOCATE(p(n_points1))
-
-
-    IF(elemType .EQ. 0) THEN
-       CALL vandermonde_2d(Vand, refEl1)
-    ELSEIF(elemType .EQ. 1) THEN
-       CALL vandermonde_qua(Vand, refEl1)
-    ELSE
-       WRITE (6, *) "Vandermonde matrix for this element type not coded yet"
-       STOP
-    ENDIF
-
-    Vand_trans = TRANSPOSE(Vand)
-
-    ! Compute shape functions at interpolation points
-
-    DO i = 1, n_points2
-       CALL orthopoly2d(refEl2%coord2d(i, 1), refEl2%coord2d(i, 2), refEl1%Nnodes2D, n_deg1, p)
-       CALL solve_linear_system_sing(Vand_trans, p, sf)
-       shapeFunctions(i, :) = sf
-    ENDDO
-
-    DEALLOCATE(Vand)
-    DEALLOCATE(Vand_trans)
-    DEALLOCATE(sf)
-    DEALLOCATE(p)
-
-    CALL free_reference_element_pol(refEl1)
-    CALL free_reference_element_pol(refEl2)
-
+    SELECT CASE (refEl1%elemType)
+    CASE (0)
+       CALL vandermonde_2d(vand,refEl1)
+    CASE (1)
+       CALL vandermonde_qua(vand,refEl1)
+    CASE DEFAULT
+       ERROR STOP 'Interpolation requires a triangle or quadrilateral'
+    END SELECT
+    vand_trans = TRANSPOSE(vand)
+    DO i=1,refEl2%Nnodes2D
+       CALL orthopoly2d(refEl2%coord2d(i,1),refEl2%coord2d(i,2),refEl1%Nnodes2D,refEl1%Ndeg,p)
+       CALL solve_linear_system_sing(vand_trans,p,sf)
+       shapeFunctions(i,:) = sf
+    END DO
   END SUBROUTINE compute_shape_functions_at_interp_points
 
   PURE FUNCTION bernstein_basis(b,p) RESULT(basis)

@@ -3,7 +3,7 @@ PROGRAM test_adaptivity_estimator
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
   USE adaptivity_estimator_module, ONLY: reconstruct_conservative_fields, apply_estimator, &
-       calculate_L2_error_two_sols_different_p_scalar_general, post_process_matrix_solution, estimator_size_factors
+       estimate_field_error, post_process_matrix_solution, estimator_size_factors
   USE adaptivity_common_module, ONLY: combine_h_target_ind_est, calculate_h_map_elements
   USE mpi, ONLY: MPI_INIT, MPI_FINALIZE, MPI_COMM_RANK, MPI_COMM_SIZE, MPI_COMM_WORLD
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
@@ -378,11 +378,11 @@ CONTAINS
     ! Zero HDG gradients give a constant reconstruction of the varying density.
     sol%q = 0.d0
     adapt%tol_est = 1.d-5
-    CALL post_process_matrix_solution(Mesh%X,Mesh%T,sol%u,sol%q,low,high)
+    CALL post_process_matrix_solution(Mesh%X,Mesh%T,sol%u,sol%q,reconstruction_ref_el,low,high)
     worst_error = 0.d0
     DO field=1,SIZE(adapt%param_est)
-       CALL calculate_L2_error_two_sols_different_p_scalar_general(Mesh%X,Mesh%T,adapt%param_est(field), &
-            low,high,error,global_error)
+       CALL estimate_field_error(Mesh%X,Mesh%T,adapt%param_est(field), &
+            reconstruction_ref_el,low,high,error,global_error)
        worst_error = MAX(worst_error,error(1))
     ENDDO
     IF (worst_error<=adapt%tol_est) ERROR STOP 'fixture must request refinement'
@@ -427,13 +427,13 @@ CONTAINS
     DO mode=0,1
        adapt%difference = mode
        adapt%velocity_local_sound = .FALSE.
-       CALL calculate_L2_error_two_sols_different_p_scalar_general(coordinates,cells,2,low,high,error,global_error)
+       CALL estimate_field_error(coordinates,cells,2,reconstruction_ref_el,low,high,error,global_error)
        IF (MAXVAL(ABS(error-1.d0))>1.d-11) ERROR STOP 'default velocity norm'
        adapt%velocity_local_sound = .TRUE.
-       CALL calculate_L2_error_two_sols_different_p_scalar_general(coordinates,cells,2,low,high,error,global_error)
+       CALL estimate_field_error(coordinates,cells,2,reconstruction_ref_el,low,high,error,global_error)
        IF (MAXVAL(ABS(error-1.d0/SQRT([5.d0,9.d0])))>1.d-11) ERROR STOP 'local RMS sound speed'
        IF (ABS(global_error-1.d0)>1.d-11) ERROR STOP 'global RMS reconstruction error'
-       CALL calculate_L2_error_two_sols_different_p_scalar_general(coordinates,cells,1,low,high,error,global_error)
+       CALL estimate_field_error(coordinates,cells,1,reconstruction_ref_el,low,high,error,global_error)
        expected_density = [0.5d0,0.25d0]
        IF (mode==1) expected_density = 2.d0/SQRT(40.d0)
        IF (MAXVAL(ABS(error-expected_density))>1.d-11) ERROR STOP 'density follows difference'
