@@ -83,7 +83,7 @@ CONTAINS
     ENDIF
     CALL gm%model%mesh%getElementQualities(tags,quality,'minSJ')
     folded = .NOT.ieee_is_finite(quality) .OR. quality<=0.d0
-    IF (ANY(folded)) CALL recheck_flagged_triangles(gm,triangle_type,order,nodes,folded)
+    IF (ANY(folded)) CALL recheck_flagged_triangles(gm,order,nodes,folded)
     ALLOCATE(corners(3,COUNT(folded)))
     IF (SIZE(corners,2)==0) RETURN
     nodes_per_triangle = SIZE(nodes)/SIZE(tags)
@@ -92,20 +92,17 @@ CONTAINS
     END DO
   END SUBROUTINE folded_triangle_corners
 
-  SUBROUTINE recheck_flagged_triangles(gm,triangle_type,order,nodes,folded)
+  SUBROUTINE recheck_flagged_triangles(gm,order,nodes,folded)
     TYPE(gmsh_t), INTENT(IN) :: gm
-    INTEGER, INTENT(IN) :: triangle_type,order
+    INTEGER, INTENT(IN) :: order
     INTEGER(c_size_t), INTENT(IN) :: nodes(:)
     LOGICAL, INTENT(INOUT) :: folded(:)
-    CHARACTER(:), ALLOCATABLE :: name
-    REAL*8, ALLOCATABLE :: reference_nodes(:),barycentric(:,:),transform(:,:),xy(:,:),point(:),parametric(:)
-    INTEGER :: dim,degree,n,primary,cell,node,entity
+    REAL*8, ALLOCATABLE :: transform(:,:),xy(:,:),point(:),parametric(:)
+    INTEGER :: dim,n,cell,node,entity
 
-    CALL gm%model%mesh%getElementProperties(triangle_type,name,dim,degree,n,reference_nodes,primary)
-    ALLOCATE(barycentric(n,3),transform(n,n),xy(n,2))
-    barycentric(:,1:2) = TRANSPOSE(RESHAPE(reference_nodes,[2,n]))
-    barycentric(:,3) = 1.d0-SUM(barycentric(:,1:2),DIM=2)
-    CALL invert_matrix(bernstein_basis(barycentric,order),transform)
+    n = SIZE(nodes)/SIZE(folded)
+    ALLOCATE(transform(n,n),xy(n,2))
+    CALL invert_matrix(bernstein_basis(gmsh_triangle_nodes(order),order),transform)
 
     DO cell=1,SIZE(folded)
        IF (.NOT.folded(cell)) CYCLE
@@ -116,6 +113,38 @@ CONTAINS
        folded(cell) = .NOT.positive_triangle_jacobian(order,transform,xy)
     ENDDO
   END SUBROUTINE recheck_flagged_triangles
+
+  ! Complete Gmsh triangles number each ring by its three vertices and then
+  ! by the interior nodes of its three directed edges. One lattice step inwards
+  ! starts a triangle of degree p-3 with the same ordering.
+  PURE FUNCTION gmsh_triangle_nodes(p) RESULT(barycentric)
+    INTEGER, INTENT(IN) :: p
+    REAL*8 :: barycentric((p+1)*(p+2)/2,3)
+    INTEGER :: inset,side,corners(2,3),edge,next,step,node
+
+    node = 0
+    DO inset=0,p/3
+       side = p-3*inset
+       corners(:,1) = [inset,inset]
+       corners(:,2) = [inset+side,inset]
+       corners(:,3) = [inset,inset+side]
+       IF (side==0) THEN
+          barycentric(node+1,1:2) = corners(:,1)
+          EXIT
+       ENDIF
+       barycentric(node+1:node+3,1:2) = TRANSPOSE(corners)
+       node = node+3
+       DO edge=1,3
+          next = MOD(edge,3)+1
+          DO step=1,side-1
+             node = node+1
+             barycentric(node,1:2) = corners(:,edge)+step*((corners(:,next)-corners(:,edge))/side)
+          ENDDO
+       ENDDO
+    ENDDO
+    barycentric(:,1:2) = barycentric(:,1:2)*(1.d0/p)
+    barycentric(:,3) = 1.d0-SUM(barycentric(:,1:2),DIM=2)
+  END FUNCTION gmsh_triangle_nodes
 
   ! Each Jacobian column is a convex combination of its Bernstein derivative
   ! controls. Positive determinants for every pair certify the entire triangle.
