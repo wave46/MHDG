@@ -85,6 +85,7 @@ MODULE types
      REAL*8, ALLOCATABLE :: Nxi3D(:, :)    ! Derivative with respect to xi of the shape functions 3D at the Gauss points
      REAL*8, ALLOCATABLE :: Neta3D(:, :)   ! Derivative with respect to eta of the shape functions 3D at the Gauss points
      REAL*8, ALLOCATABLE :: Nzeta3D(:, :)  ! Derivative with respect to zeta of the shape functions 3D at the Gauss points
+     REAL*8, ALLOCATABLE :: nodal_to_modal(:,:) ! Inverse Vandermonde at the 2D reference nodes
      REAL*8, ALLOCATABLE :: N2D(:, :)      ! Shape functions 2D at the Gauss points
      REAL*8, ALLOCATABLE :: Nxi2D(:, :)    ! Derivative with respect to xi of the shape functions 2D at the Gauss points
      REAL*8, ALLOCATABLE :: Neta2D(:, :)   ! Derivative with respect to eta of the shape functions 2D at the Gauss points

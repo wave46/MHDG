@@ -1360,6 +1360,23 @@ CONTAINS
 
   END SUBROUTINE vandermonde_1d
 
+  SUBROUTINE prepare_nodal_to_modal(refEl)
+    TYPE(Reference_element_type), INTENT(INOUT) :: refEl
+    REAL*8 :: vand(refEl%Nnodes2D,refEl%Nnodes2D)
+
+    IF (ALLOCATED(refEl%nodal_to_modal)) RETURN
+    SELECT CASE (refEl%elemType)
+    CASE (0)
+       CALL vandermonde_2d(vand,refEl)
+    CASE (1)
+       CALL vandermonde_qua(vand,refEl)
+    CASE DEFAULT
+       ERROR STOP 'Nodal to modal transform requires a triangle or quadrilateral'
+    END SELECT
+    ALLOCATE(refEl%nodal_to_modal(refEl%Nnodes2D,refEl%Nnodes2D))
+    CALL invert_matrix(vand,refEl%nodal_to_modal)
+  END SUBROUTINE prepare_nodal_to_modal
+
   SUBROUTINE vandermonde_2d(V, refEl)
     TYPE(Reference_element_type), INTENT(IN) :: refEl
 

@@ -22,12 +22,16 @@ def main():
         (scratch / "positionFeketeNodesTri2D.h5").symlink_to(
             repository / "test/positionFeketeNodesTri2D.h5"
         )
-        commands = [[str(executable), "1"]]
+        commands = [([str(executable), "1"], "50.00" if sys.argv[2] == "parall" else "66.67")]
         if sys.argv[2] == "parall":
             launcher = shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi"))
-            commands.append([*launcher, "-n", "2", str(executable), "2"])
-        for command in commands:
+            commands.append(([*launcher, "-n", "2", str(executable), "2"], "66.67"))
+        for command, expected_percent in commands:
             subprocess.run(command, cwd=scratch, env=environment, check=True, timeout=60)
+            result = subprocess.run([*command, "indicator"], cwd=scratch, env=environment, check=True,
+                                    capture_output=True, text=True, timeout=60)
+            fractions = re.findall(r"by indicator:\s*([0-9.]+)%", result.stdout)
+            assert fractions == [expected_percent], result.stdout
         template = (repository / "test/param_initial.txt").read_text()
         # Exercise omitted defaults even when the example declares the settings.
         template = re.sub(

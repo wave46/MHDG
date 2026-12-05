@@ -441,14 +441,13 @@ CONTAINS
   !
   !****************************************************************************************
   SUBROUTINE HDG_ShockCapturing()
-    USE reference_element, ONLY: vandermonde_2d, vandermonde_qua
+    USE reference_element, ONLY: prepare_nodal_to_modal
     INTEGER*4             :: iel, i, Ndim, Neq, Nel, Np, ct, Nf, Nfp, ctgl, inod
     REAL*8                :: diff(Mesh%Nelems), maxdiff
     REAL*8                :: tol = 1e-12
     INTEGER               :: els(SIZE(Mesh%N, 2))
     REAL*8                :: auxones(Mesh%Nnodesperelem), diffnod(Mesh%Nnodesperelem), diffver(refElPol%Nvertices)
     LOGICAL               :: check
-    REAL*8                :: Vand(refElPol%Nnodes2D, refElPol%Nnodes2D), invVand(refElPol%Nnodes2D, refElPol%Nnodes2D)
 #ifdef PARALL
     INTEGER               :: ierr
 #endif
@@ -474,21 +473,8 @@ CONTAINS
     ! Reset flags for shock capturing
     Mesh%flag_elems_sc = 0
 
-    !******* Find shock capturing coefficient in each element
-    ! Vandermonde matrix
-    IF (refElPol%elemType == 0) THEN
-       ! Triangles
-       CALL vandermonde_2d(Vand, refElPol)
-    ELSEIF (refElPol%elemType == 1) THEN
-       ! Quadrilaterals
-       CALL vandermonde_qua(Vand, refElPol)
-    ELSE
-       WRITE (6, *) "Vandermonde matrix for this element type not coded yet"
-       STOP
-    END IF
-    ! Invert Vandermonde matrix
-    CALL invert_matrix(Vand, invVand)
-    CALL findCoeffShockCaptur(1.e-1, diff, invVand)
+    CALL prepare_nodal_to_modal(refElPol)
+    CALL findCoeffShockCaptur(1.e-1, diff, refElPol%nodal_to_modal)
     ! *****
     ! First loop in elements to allocate
     ct = 0

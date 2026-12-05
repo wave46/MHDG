@@ -30,84 +30,53 @@ CONTAINS
   SUBROUTINE find_oscillations_elements(eps_element,oscillations)
    REAL*8, INTENT(OUT)           :: eps_element(:)
    REAL*8, INTENT(OUT), OPTIONAL :: oscillations(:)
-   REAL*8                        :: Vand(refElPol%Nnodes2D, refElPol%Nnodes2D), invVand(refElPol%Nnodes2D, refElPol%Nnodes2D)
 
-   !******* Find shock capturing coefficient in each element
-    ! Vandermonde matrix
-   IF (refElPol%elemType == 0) THEN
-      ! Triangles
-      CALL vandermonde_2d(Vand, refElPol)
-   ELSEIF (refElPol%elemType == 1) THEN
-      ! Quadrilaterals
-      CALL vandermonde_qua(Vand, refElPol)
-   ELSE
-      WRITE (6, *) "Vandermonde matrix for this element type not coded yet"
-      STOP
-   END IF
-   ! Invert Vandermonde matrix
-   CALL invert_matrix(Vand, invVand)
-
-   CALL find_coeff_shock_capturing_adapt(adapt%thr_ind, eps_element, invVand, oscillations)
-
+   CALL prepare_nodal_to_modal(refElPol)
+   CALL find_coeff_shock_capturing_adapt(adapt%thr_ind, eps_element, refElPol%nodal_to_modal, oscillations)
    END SUBROUTINE find_oscillations_elements
 
    SUBROUTINE refine_h_map(h_map_elements, eps_element,h_target_elements)
       REAL*8, INTENT(IN) :: h_map_elements(:)
       REAL*8, INTENT(IN)    :: eps_element(:)
       REAL*8, INTENT(INOUT)   :: h_target_elements(:)
-      INTEGER               :: unstable_elements
-      INTEGER               :: i
-  
-      unstable_elements = 0
-      h_target_elements = h_map_elements
-  
-      DO i = 1, SIZE(h_target_elements)
-          SELECT CASE (adapt%shockcp_adapt)
-          CASE (1)
-              CALL refine_if_oscillating(h_target_elements(i), eps_element(i), unstable_elements)
-          CASE (2)
-              CALL refine_if_neighbors_oscillating(h_target_elements(i), eps_element, i, unstable_elements)
-          CASE DEFAULT
-              WRITE(*,*) "Option of shockcp_adapt not allowed. STOP."
-              STOP
-          END SELECT
-      ENDDO
-  
-      WRITE(*,'(A, F5.2, A)') "********** Percentage of refined elements on previous mesh by indicator: ", REAL(unstable_elements*100)/REAL(SIZE(h_map_elements)), "%"
-  
-  END SUBROUTINE refine_h_map
-  
-  SUBROUTINE refine_if_oscillating(h_map_element, eps_element, unstable_elements)
-      REAL*8, INTENT(INOUT) :: h_map_element
-      REAL*8, INTENT(IN)    :: eps_element
-      INTEGER, INTENT(INOUT) :: unstable_elements
-  
-      IF (eps_element .GT. 1e-10) THEN
-          h_map_element = h_map_element * 0.5
-          unstable_elements = unstable_elements + 1
-      END IF
-  END SUBROUTINE refine_if_oscillating
-  
-  SUBROUTINE refine_if_neighbors_oscillating(h_map_element, eps_element, i, unstable_elements)
-      REAL*8, INTENT(INOUT) :: h_map_element
-      REAL*8, INTENT(IN)    :: eps_element(:)
-      INTEGER, INTENT(IN)   :: i
-      INTEGER, INTENT(INOUT) :: unstable_elements
-      INTEGER               :: inod, els(SIZE(Mesh%N, 2))
-  
-      DO inod = 1, refElPol%Nvertices
-          els = Mesh%N(Mesh%Tlin(i, inod), :)
-          IF (ANY(eps_element(PACK(els, els /= 0)) .GT. 1e-10)) THEN
-              h_map_element = h_map_element * 0.5
-              unstable_elements = unstable_elements + 1
-              EXIT
-          END IF
-      END DO
-  END SUBROUTINE refine_if_neighbors_oscillating
+      LOGICAL :: marked(SIZE(eps_element))
+      INTEGER :: cell, corner
+      INTEGER :: counts(2)
+#ifdef PARALL
+      INTEGER :: local_counts(2), ierr
+#endif
 
-  SUBROUTINE compute_error_oscillations(oscillations, min_osc, max_osc, n_osc, ir, ir_check, Mesh_prec, checkpoint_allowed)
-    REAL*8, ALLOCATABLE, INTENT(OUT)  :: oscillations(:)
-    REAL*8, INTENT(OUT)               :: min_osc, max_osc
+      SELECT CASE (adapt%shockcp_adapt)
+      CASE (1)
+         marked = eps_element > 1.e-10
+      CASE (2)
+         marked = .FALSE.
+         DO cell=1,SIZE(marked)
+            DO corner=1,refElPol%Nvertices
+               ASSOCIATE (neighbors => Mesh%N(Mesh%Tlin(cell,corner),:))
+                  marked(cell) = ANY(eps_element(PACK(neighbors,neighbors/=0)) > 1.e-10)
+               END ASSOCIATE
+               IF (marked(cell)) EXIT
+            END DO
+         END DO
+      CASE DEFAULT
+         ERROR STOP 'Unknown oscillation refinement mode'
+      END SELECT
+      h_target_elements = MERGE(0.5d0*h_map_elements,h_map_elements,marked)
+
+#ifdef PARALL
+      local_counts = [COUNT(marked .AND. Mesh%ghostElems==0), COUNT(Mesh%ghostElems==0)]
+      CALL MPI_Reduce(local_counts,counts,2,MPI_INTEGER,MPI_SUM,0,MPI_COMM_WORLD,ierr)
+#else
+      counts = [COUNT(marked),SIZE(marked)]
+#endif
+      IF (MPIvar%glob_id == 0) WRITE(*,'(A,F6.2,A)') "Percentage of refined elements on previous mesh by indicator: ", &
+           100.d0*counts(1)/counts(2),"%"
+  END SUBROUTINE refine_h_map
+
+  SUBROUTINE compute_error_oscillations(oscillations, max_osc, n_osc, ir, ir_check, Mesh_prec, checkpoint_allowed)
+    REAL*8, ALLOCATABLE, INTENT(INOUT) :: oscillations(:)
+    REAL*8, INTENT(OUT)               :: max_osc
     INTEGER, INTENT(IN)               :: ir
     INTEGER, INTENT(OUT)              :: n_osc
     INTEGER, INTENT(INOUT)            :: ir_check ! Retain the previous iteration when no checkpoint is accepted.
@@ -134,27 +103,22 @@ CONTAINS
     CALL check_oscillations(oscillations)
 
     max_osc = -HUGE(max_osc)
-    min_osc = HUGE(min_osc)
     n_osc = 0
     DO cell = 1, SIZE(oscillations)
 #ifdef PARALL
        IF (Mesh%ghostElems(cell) /= 0) CYCLE
 #endif
        max_osc = MAX(max_osc, oscillations(cell))
-       min_osc = MIN(min_osc, oscillations(cell))
        IF (oscillations(cell) > -100.d0 .AND. oscillations(cell) < 0.d0) n_osc = n_osc + 1
     END DO
 
 #ifdef PARALL
-    CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
     CALL MPI_Allreduce(MPI_IN_PLACE, max_osc, 1, MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
-    CALL MPI_Allreduce(MPI_IN_PLACE, min_osc, 1, MPI_REAL8, MPI_MIN, MPI_COMM_WORLD, ierr)
     CALL MPI_Allreduce(MPI_IN_PLACE, n_osc, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD, ierr)
 #endif
 
     IF(MPIvar%glob_id .EQ. 0) THEN
        WRITE(*,*) "MAX ERROR OSCILLATION:       ", max_osc
-       !WRITE(*,*) "MIN ERROR OSCILLATION:       ", min_osc
        WRITE(*,*) "NUMBER OF OSCILLATIONS:      ", n_osc
     ENDIF
 
@@ -201,9 +165,9 @@ CONTAINS
     REAL*8, OPTIONAL, INTENT(OUT) :: oscillations(:)
     REAL*8, INTENT(IN)            :: invV(refElPol%Nnodes2D, refElPol%Nnodes2D)
     INTEGER*4                     :: Ndim, Neq, Nel, Np, Npm1, i, j, counter1, first_u, first_q, start, ending
-    REAL*8                        :: se(Mesh%Nelems), s0
+    REAL*8                        :: modal_energy, score, s0
     REAL*8, ALLOCATABLE           :: up(:, :),grad_mag(:, :), udet(:)
-    REAL*8, ALLOCATABLE           :: um(:, :), umho(:, :)
+    REAL*8, ALLOCATABLE           :: um(:, :)
     REAL*8, PARAMETER             :: tol = 1e-12
     REAL*8                        :: grad(Mesh%ndim,phys%npv)
 
@@ -218,7 +182,8 @@ CONTAINS
     ALLOCATE (up(Mesh%Nelems*refElPol%Nnodes2D, phys%npv))
     ALLOCATE (udet(Mesh%Nelems*refElPol%Nnodes2D))
     ALLOCATE (um(refElPol%Nnodes2D, Mesh%Nelems))
-    ALLOCATE (umho(refElPol%Nnodes2D, Mesh%Nelems))
+    Npm1 = refElPol%Ndeg*(refElPol%Ndeg + 1)/2
+    s0 = LOG10(1./refElPol%Ndeg**4)
 
     CALL cons2phys(TRANSPOSE(RESHAPE(sol%u, (/neq, Nel*Np/))), up)
 
@@ -261,35 +226,20 @@ CONTAINS
 
 
           ! Convert solution into modal expansion
-          um = 0
-          um = MATMUL(invV, RESHAPE(udet, (/Np, Nel/)))
-
-          ! Solution with only the ho mode
-          Npm1 = refElPol%Ndeg*(refElPol%Ndeg + 1)/2
-          umho = 0.
-          umho(Npm1 + 1:Np, :) = um(Npm1 + 1:Np, :)
-
-          ! Shock detector
-          se = LOG10(tol + SUM(umho**2, 1)/(SUM(um**2, 1) + tol))
-
-          ! coefficients
-          s0 = LOG10(1./refElPol%Ndeg**4)
-
+          um = MATMUL(invV, RESHAPE(udet, [Np,Nel]))
           DO i = 1, Nel
-             IF (SUM(um(:, i)**2) .LT. thresh) THEN
-                se(i) = -100.
-             END IF
-             IF (se(i) .GT. s0) THEN
+             modal_energy = SUM(um(:,i)**2)
+             IF (modal_energy < thresh) CYCLE
+             score = LOG10(tol + SUM(um(Npm1+1:,i)**2)/(modal_energy + tol))
+             IF (score > s0) THEN
                 eps(i) = 1
-                IF(PRESENT(oscillations)) THEN
-                   oscillations(i) = MAX(oscillations(i),se(i))
-                ENDIF
+                IF (PRESENT(oscillations)) oscillations(i) = MAX(oscillations(i),score)
              END IF
           END DO
        ENDDO
     ENDDO
 
-    DEALLOCATE (up, udet, um, umho)
+    DEALLOCATE (up, udet, um)
   END SUBROUTINE find_coeff_shock_capturing_adapt
 
 ENDMODULE adaptivity_indicator_module

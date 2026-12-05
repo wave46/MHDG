@@ -13,7 +13,7 @@ PROGRAM test_divergence_refinement
   USE globals
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
-  USE adaptivity_indicator_module, ONLY: compute_error_oscillations
+  USE adaptivity_indicator_module, ONLY: compute_error_oscillations, refine_h_map
   USE mpi, ONLY: MPI_INIT, MPI_FINALIZE, MPI_COMM_RANK, MPI_COMM_SIZE, MPI_COMM_WORLD
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   IMPLICIT NONE
@@ -41,6 +41,11 @@ PROGRAM test_divergence_refinement
     WRITE(*,'(A,1X,I0)') 'OSC_REFINEMENT_LIMIT',adapt%max_oscillation_refinements
     WRITE(*,'(A,1X,I0)') 'ADAPTIVE_ELEMENT_LIMIT',adapt%max_elements
     WRITE(*,'(A,1X,L1)') 'CHECK_NEUTRAL_POSITIVITY',numer%check_neutral_positivity
+    CALL MPI_FINALIZE(ierr_test)
+    STOP
+  ENDIF
+  IF (mode_argument == 'indicator') THEN
+    CALL check_indicator_count()
     CALL MPI_FINALIZE(ierr_test)
     STOP
   ENDIF
@@ -593,10 +598,24 @@ CONTAINS
     CALL assert_physical_state_unchanged()
   END SUBROUTINE check_refinement_budgets
 
+  SUBROUTINE check_indicator_count()
+    REAL*8 :: flags(3), widths(3)
+    adapt%shockcp_adapt = 1
+    flags = [0.d0,1.d0,1.d0]
+#ifdef PARALL
+    ALLOCATE(Mesh%ghostElems(3))
+    ! Rank zero owns the first two cells. The second rank owns the third.
+    Mesh%ghostElems = [0,0,1]
+    IF (MPIvar%glob_id == 1) Mesh%ghostElems = [1,1,0]
+#endif
+    CALL refine_h_map([1.d0,1.d0,1.d0],flags,widths)
+    IF (ANY(widths/=[1.d0,0.5d0,0.5d0])) ERROR STOP 'indicator local marking'
+  END SUBROUTINE check_indicator_count
+
   SUBROUTINE check_oscillation_checkpoint_selection()
     TYPE(Mesh_type) :: checkpoint_mesh
     REAL*8, ALLOCATABLE :: oscillations(:)
-    REAL*8 :: minimum, maximum
+    REAL*8 :: maximum
     INTEGER :: n_osc, checkpoint_iteration, point
     LOGICAL :: allowed
     Mesh%Ndim = 2
@@ -632,7 +651,7 @@ CONTAINS
     ! must retain the previous checkpoint, its mesh and its iteration.
     IF (MPIvar%glob_id == MPIvar%glob_size-1) sol%u(4) = -1.d-8
     allowed = physical_solution_is_admissible(sol%u)
-    CALL compute_error_oscillations(oscillations,minimum,maximum,n_osc,8,checkpoint_iteration, &
+    CALL compute_error_oscillations(oscillations,maximum,n_osc,8,checkpoint_iteration, &
          checkpoint_mesh,checkpoint_allowed=allowed)
     IF (maximum > adapt%osc_check) ERROR STOP 'checkpoint gate fixture is not smooth'
     IF (checkpoint_iteration /= 7 .OR. checkpoint_mesh%Nelems /= 77) &
@@ -641,7 +660,7 @@ CONTAINS
          ERROR STOP 'invalid smooth iterate overwrote oscillation checkpoint'
     ! Omitting the optional gate retains the existing checkpoint behavior.
     sol%u(4) = 3.d0
-    CALL compute_error_oscillations(oscillations,minimum,maximum,n_osc,9,checkpoint_iteration,checkpoint_mesh)
+    CALL compute_error_oscillations(oscillations,maximum,n_osc,9,checkpoint_iteration,checkpoint_mesh)
     IF (checkpoint_iteration /= 9 .OR. checkpoint_mesh%Nelems /= Mesh%Nelems) &
          ERROR STOP 'default oscillation checkpoint behavior changed'
     IF (ANY(sol%u_conv /= sol%u) .OR. ANY(sol%q_conv /= sol%q)) &
@@ -652,7 +671,7 @@ CONTAINS
     numer%check_neutral_positivity = .FALSE.
     allowed = physical_solution_is_admissible(sol%u)
     IF (.NOT. allowed) ERROR STOP 'relaxed neutral policy rejected smooth checkpoint'
-    CALL compute_error_oscillations(oscillations,minimum,maximum,n_osc,10,checkpoint_iteration, &
+    CALL compute_error_oscillations(oscillations,maximum,n_osc,10,checkpoint_iteration, &
          checkpoint_mesh,checkpoint_allowed=allowed)
     IF (checkpoint_iteration /= 10 .OR. ANY(sol%u_conv /= sol%u)) &
          ERROR STOP 'relaxed oscillation checkpoint lost raw neutral values'

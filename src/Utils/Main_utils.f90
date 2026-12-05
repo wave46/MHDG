@@ -114,7 +114,7 @@ MODULE Main_utils
   INTEGER                      :: clock_rate,clock_start, clock_end
   REAL*8                       :: time_start, time_finish
   REAL*8, ALLOCATABLE          :: oscillations(:)
-  REAL*8                       :: max_osc = -100., min_osc = -100.
+  REAL*8                       :: max_osc = -100.
   INTEGER,ALLOCATABLE          :: vector_nodes_unique(:,:)
   INTEGER                      :: N_n_vertex, n_osc
   INTEGER*8                    :: file_id
@@ -976,7 +976,7 @@ CONTAINS
     IF (.NOT. physical_iterate_valid .AND. MPIvar%glob_id .EQ. 0) &
          WRITE(*,*) 'NR iterate is not physically admissible; recovery checkpoint retained.'
     IF (adapt%adaptivity) THEN
-       CALL compute_error_oscillations(oscillations, min_osc, max_osc, n_osc, ir, ir_check, Mesh_prec, &
+       CALL compute_error_oscillations(oscillations, max_osc, n_osc, ir, ir_check, Mesh_prec, &
             checkpoint_allowed=physical_iterate_valid)
     ENDIF
     ! Save solution
