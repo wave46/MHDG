@@ -172,9 +172,10 @@ CONTAINS
   END SUBROUTINE check_curved_triangle_jacobian
 
   SUBROUTINE check_gradient_sizing()
+    USE adaptivity_alignment_module, ONLY: checkpoint_vertex_shapes
     USE adaptivity_general_module, ONLY: calculate_mesh_targets
     USE adaptivity_common_module, ONLY: vertex_target_widths
-    REAL*8, ALLOCATABLE :: shape(:,:), base_width(:), estimator_width(:)
+    REAL*8, ALLOCATABLE :: shape(:,:), base_width(:), estimator_width(:), inverse_length(:)
     REAL*8 :: cell_width(1), width(n), shared_width(4)
     INTEGER :: corners(2,3)
 
@@ -214,6 +215,9 @@ CONTAINS
 
     adapt%gradient_spacing_ratio = 0.1d0
     adapt%align_mesh = .FALSE.
+    CALL checkpoint_vertex_shapes(shape,inverse_length)
+    IF (ALLOCATED(shape)) ERROR STOP 'isotropic checkpoint allocated vertex shapes'
+    IF (MAXVAL(ABS(inverse_length(:3)-4.d0))>1.d-12) ERROR STOP 'isotropic checkpoint gradient length'
     CALL calculate_mesh_targets(4,cell_width,shape,base_width,estimator_width)
     CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
     IF (ALLOCATED(shape) .OR. MAXVAL(ABS(width(:3)-0.04d0))>1.d-12) ERROR STOP 'isotropic half-width'

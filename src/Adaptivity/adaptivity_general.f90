@@ -79,7 +79,6 @@ CONTAINS
         ENDIF
 
         CALL checkpoint_vertex_shapes(shape,inverse_length)
-        IF (.NOT.adapt%align_mesh) DEALLOCATE(shape)
         ALLOCATE(gradient_width(SIZE(inverse_length)),source=adapt%mesh_size_max)
         WHERE (inverse_length>0.d0) gradient_width = order*adapt%gradient_spacing_ratio/inverse_length
         element_targets = adapt%mesh_size_max
