@@ -646,7 +646,7 @@ CONTAINS
     ! Magnetic field norm and direction at Gauss points
      Bmod = MATMUL(refElPol%N1d,Bmod_nod)
      b = MATMUL(refElPol%N1d,b_nod)
-    IF (input%element_flux_direction) THEN
+    IF (input%field_direction_from_element_flux) THEN
       CALL apply_face_flux_direction(b,Bmod,xyg(:,1),xyDer, &
            refElPol%Nxi1D,phys%magnetic_flux(Mesh%T(iel,nod)), &
            poloidal_field_fit%applied_alpha/simpar%refval_length**2)

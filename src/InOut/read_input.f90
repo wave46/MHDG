@@ -88,7 +88,9 @@ SUBROUTINE READ_input()
   CHARACTER(len = 1000) :: field_path, jtor_path,save_folder, geometry_path,puff_path, target_density_path,target_density_xpr_path, zeff_path
   CHARACTER(len = 1000) :: transport_model_path = 'transport_model.nml', impurity_model_path = 'impurity_model.nml'
   INTEGER               :: field_dimensions(1:2), jtor_dimensions(1:2),puff_dimension, target_density_dimension,target_density_xpr_dimension, zeff_dimension
-  LOGICAL               :: field_from_grid, compute_from_flux, element_flux_direction, divide_by_2pi
+  LOGICAL               :: field_from_grid, compute_from_flux, field_direction_from_element_flux, divide_by_2pi
+
+  LOGICAL               :: supports_element_flux_direction
 
   ! RMP and Ripple
   LOGICAL               :: RMP, Ripple
@@ -147,7 +149,7 @@ SUBROUTINE READ_input()
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
        & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
        & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d,saveNR_debug
-  NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,element_flux_direction,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
+  NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,field_direction_from_element_flux,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
@@ -208,7 +210,7 @@ SUBROUTINE READ_input()
   max_oscillation_refinements = 10
   check_neutral_positivity = .TRUE.
   compute_from_flux = .TRUE.
-  element_flux_direction = .FALSE.
+  field_direction_from_element_flux = .TRUE.
   divide_by_2pi = .FALSE.
   jtor_path = ''
   puff_path = ''
@@ -300,6 +302,22 @@ SUBROUTINE READ_input()
   OPEN (uinput, file='param.txt', status='unknown')
   READ (uinput, SWITCH_LST)
   READ (uinput, INPUT_LST)
+#ifdef TOR3D
+  supports_element_flux_direction = .FALSE.
+#else
+  supports_element_flux_direction = testcase >= 50 .AND. testcase <= 59 .AND. axisym .AND. &
+       .NOT. RMP .AND. .NOT. Ripple .AND. field_from_grid .AND. compute_from_flux
+#endif
+  IF (.NOT. supports_element_flux_direction .AND. field_direction_from_element_flux) THEN
+     ! The grid and flux switches are themselves in INPUT_LST. Read it with the
+     ! ineligible default to distinguish an omitted key from an explicit request.
+     field_direction_from_element_flux = .FALSE.
+     REWIND (uinput)
+     READ (uinput, SWITCH_LST)
+     READ (uinput, INPUT_LST)
+     IF (field_direction_from_element_flux) &
+          ERROR STOP 'field_direction_from_element_flux requires an unperturbed axisymmetric 2D flux-derived grid equilibrium'
+  ENDIF
   READ (uinput, NUMER_LST)
   READ (uinput, ADAPT_LST)
   READ (uinput, GEOM_LST)
@@ -553,14 +571,6 @@ SUBROUTINE READ_input()
         STOP 1
      ENDIF
   ENDIF
-  IF (element_flux_direction) THEN
-#ifdef TOR3D
-     ERROR STOP 'element_flux_direction requires a 2D build'
-#endif
-     IF (.NOT.(axisym .AND. compute_from_flux .AND. field_from_grid) .OR. &
-          testcase < 50 .OR. testcase > 59 .OR. RMP .OR. Ripple) &
-          ERROR STOP 'element_flux_direction requires an unperturbed axisymmetric flux-derived grid equilibrium'
-  ENDIF
   CALL hdg_residual%configure(residual_diagnostics_mode)
   SELECT CASE(TRIM(newton_convergence))
   CASE('update','residual','both')
@@ -639,7 +649,7 @@ SUBROUTINE READ_input()
   input%field_dimensions  = field_dimensions
   input%field_from_grid   = field_from_grid
   input%compute_from_flux = compute_from_flux
-  input%element_flux_direction = element_flux_direction
+  input%field_direction_from_element_flux = field_direction_from_element_flux
   ! Accepted only so old namelists remain readable.
   IF (divide_by_2pi .AND. MPIvar%glob_id == 0) WRITE(6,'(A)') &
        'WARNING: divide_by_2pi is obsolete and ignored; provide cocos when reference fitting is unavailable.'

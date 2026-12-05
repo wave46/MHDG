@@ -1381,7 +1381,7 @@ CONTAINS
     ! Magnetic field norm and direction at Gauss points
     Bmod = MATMUL(refElPol%N2D,Bmod_nod)
     b = MATMUL(refElPol%N2D,b_nod)
-    IF (input%element_flux_direction) CALL apply_volume_flux_direction(b,Bmod,xy(:,1), &
+    IF (input%field_direction_from_element_flux) CALL apply_volume_flux_direction(b,Bmod,xy(:,1), &
          dshape_dr,dshape_dz,fluxel,poloidal_field_fit%applied_alpha/simpar%refval_length**2)
 
     ! omega and q_cyl at Gauss points
@@ -1616,7 +1616,7 @@ CONTAINS
 
       gradbmod(1) = DOT_PRODUCT(Nxg,Bmod_nod)
       gradbmod(2) = DOT_PRODUCT(Nyg,Bmod_nod)
-      IF (input%element_flux_direction) THEN
+      IF (input%field_direction_from_element_flux) THEN
         ! The rotated flux gradient gives div(B)=0 in cylindrical geometry.
         divbg = -DOT_PRODUCT(b(g,1:2),gradbmod(1:2))/Bmod(g)
       ELSE
@@ -1942,7 +1942,7 @@ CONTAINS
     ! Magnetic field norm and direction at Gauss points
     Bmod = matmul(refElPol%N1D,Bmod_nod)
     b = matmul(refElPol%N1D,b_nod)
-    IF (input%element_flux_direction) THEN
+    IF (input%field_direction_from_element_flux) THEN
       CALL apply_face_flux_direction(b,Bmod,xyf(:,1),xyDer, &
            refElPol%Nxi1D,phys%magnetic_flux(Mesh%T(iel,refElPol%face_nodes(ifa,:))), &
            poloidal_field_fit%applied_alpha/simpar%refval_length**2)
@@ -2134,7 +2134,7 @@ CONTAINS
     b = MATMUL(refElPol%N1D,b_nod)
     xyf = MATMUL(refElPol%N1D,Xfl)
     xyDer = MATMUL(refElPol%Nxi1D,Xfl)
-    IF (input%element_flux_direction) THEN
+    IF (input%field_direction_from_element_flux) THEN
       CALL apply_face_flux_direction(b,Bmod,xyf(:,1),xyDer, &
            refElPol%Nxi1D,phys%magnetic_flux(Mesh%T(iel,refElPol%face_nodes(ifa,:))), &
            poloidal_field_fit%applied_alpha/simpar%refval_length**2)

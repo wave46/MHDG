@@ -93,7 +93,7 @@ CONTAINS
 
     toroidal_squared = 1.d0 - b(:,1)**2 - b(:,2)**2
     IF (ANY(toroidal_squared < -64.d0*EPSILON(1.d0))) &
-         ERROR STOP 'element_flux_direction: reconstructed poloidal field exceeds interpolated field magnitude'
+         ERROR STOP 'field_direction_from_element_flux: reconstructed poloidal field exceeds interpolated field magnitude'
     b(:,3) = SIGN(SQRT(MAX(0.d0,toroidal_squared)),b(:,3))
   END SUBROUTINE complete_flux_direction
 

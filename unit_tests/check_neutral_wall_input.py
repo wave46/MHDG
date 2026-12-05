@@ -118,6 +118,15 @@ def main():
         ("INPUT_LST","heat_missing_geometry","field_from_grid=.false.","Closed-surface heat geometry currently uses an equilibrium grid"),
         ("PHYS_LST","heat_bad_power","core_heat_conduction_mode='neoclassical',epn=2","requires epn=2.5"),
     ])
+    flux_key = "field_direction_from_element_flux"
+    template = re.sub(rf"(?mi)^\s*{flux_key}\s*=[^\n]*\n", "", template)
+    cases.extend([
+        ("INPUT_LST", "flux_default", "", (1.0, 1.0)),
+        ("INPUT_LST", "flux_disabled", f"{flux_key}=.false.", (1.0, 1.0)),
+        ("INPUT_LST", "flux_stored_requested", f"compute_from_flux=.false., {flux_key}=.true.",
+         f"{flux_key} requires an unperturbed axisymmetric 2D flux-derived grid equilibrium"),
+        ("SWITCH_LST", "flux_perturbed_default", "RMP=.true.", (1.0, 1.0)),
+    ])
     with tempfile.TemporaryDirectory(prefix="mhdg-neutral-wall-input-") as scratch:
         for namelist, name, entries, expected in cases:
             directory = Path(scratch) / name
@@ -163,6 +172,9 @@ def main():
                 choice = {"heat_neoclassical": "neoclassical", "heat_mean_free_path": "mean_free_path",
                           "heat_stored_field": "neoclassical"}.get(name, "off")
                 passed = mode is not None and mode[1] == choice
+            if passed and name in ("flux_default", "flux_disabled", "heat_stored_field", "flux_perturbed_default"):
+                expected_flag = "T" if name == "flux_default" else "F"
+                passed = f"FIELD_DIRECTION_FROM_ELEMENT_FLUX {expected_flag}" in output.splitlines()
             if passed and name == "stabilization_prescribed":
                 selected = re.search(r"^STABILIZATION_TYPE\s+(\d+)", output, re.M)
                 prescribed = re.search(r"^STABILIZATION_TAU\s+(.+)$", output, re.M)
