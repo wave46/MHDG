@@ -656,7 +656,7 @@ CONTAINS
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, OPTIONAL, INTENT(IN) :: predicted
-    LOGICAL :: use_prediction, species_rejected, restart_refinement, refine_failed_trial
+    LOGICAL :: use_prediction, species_rejected, restart_refinement, refine_failed_trial, first_update_pending
     INTEGER :: next_ir
     TYPE(hdg_residual_t) :: residual
 
@@ -669,6 +669,7 @@ CONTAINS
     ! A rejected prediction retries from the accepted fields on the same mesh first.
     refine_failed_trial = adaptive_diffusion_active() .AND. .NOT.use_prediction
     IF (.NOT. use_prediction) CALL update_uiter()
+    first_update_pending = .TRUE.
     errNR = HUGE(1.d0)
     ir = 1
     DO WHILE (ir <= numer%nrp)
@@ -707,8 +708,19 @@ CONTAINS
           RETURN
        ENDIF
 #endif
+       IF (restart_refinement) THEN
+          ! Projection supplies the initial state for NR 1 on the new mesh.
+          CALL record_newton_iterate(0)
+          CALL update_newton_reference()
+          errNR = HUGE(1.d0)
+          ir = 1
+          CYCLE
+       ENDIF
        CALL check_newton_convergence(result%status)
-       IF (result%iterations == 1) result%first_error = errNR
+       IF (first_update_pending) THEN
+          result%first_error = errNR
+          first_update_pending = .FALSE.
+       ENDIF
        IF (result%status%outcome /= solve_success) THEN
           IF (refine_failed_trial .AND. result%status%outcome == solve_retry) THEN
              IF (recover_newton_divergence(accepted,result%status)) CYCLE
@@ -853,10 +865,6 @@ CONTAINS
 #endif
     IF (adapt%adaptivity .AND. restart_adapt) THEN
        CALL adaptivity(accepted=accepted,status=status)
-       IF (status%outcome /= solve_success) RETURN
-       DEALLOCATE(uiter)
-       ALLOCATE(uiter(SIZE(sol%u)))
-       uiter = 0.
     ENDIF
   END SUBROUTINE compute_newton_update
 
@@ -968,25 +976,27 @@ CONTAINS
     CALL agree_solver_status(status)
   END SUBROUTINE check_newton_values
 
-  SUBROUTINE check_newton_convergence(status)
-    TYPE(solver_status_t), INTENT(OUT) :: status
+  SUBROUTINE record_newton_iterate(checkpoint_iteration)
+    INTEGER, INTENT(IN) :: checkpoint_iteration
 
-    status = solver_status_t()
-    ! Compute error on oscillations, print max value of oscillation and save solution as check-point if oscillations are lower than threshold
     physical_iterate_valid = physical_solution_is_admissible(sol%u)
     IF (.NOT. physical_iterate_valid .AND. MPIvar%glob_id .EQ. 0) &
          WRITE(*,*) 'NR iterate is not physically admissible; recovery checkpoint retained.'
     IF (adapt%adaptivity) THEN
-       CALL compute_error_oscillations(oscillations, max_osc, n_osc, ir, ir_check, Mesh_prec, &
+       CALL compute_error_oscillations(oscillations, max_osc, n_osc, checkpoint_iteration, ir_check, Mesh_prec, &
             checkpoint_allowed=physical_iterate_valid)
     ENDIF
-    ! Save solution
     IF (switch%saveNR .OR. switch%saveNR_debug) THEN
        CALL setSolName(save_name, mesh_name, ir, .FALSE., .TRUE.)
        CALL HDF5_save_solution(save_name, keep_existing=switch%saveNR_debug)
     END IF
+  END SUBROUTINE record_newton_iterate
 
-    ! Check convergence of Newton-Raphson
+  SUBROUTINE check_newton_convergence(status)
+    TYPE(solver_status_t), INTENT(OUT) :: status
+
+    status = solver_status_t()
+    CALL record_newton_iterate(ir)
     errNR = computeResidual(sol%u, uiter, 1.)
     errNR = errNR/numer%dumpnr
 
