@@ -21,8 +21,11 @@ boundary faces. Gradients remain element quantities. The neutral limiter
 uses $(U,Q)$ in the volume and $(\widehat U,Q)$ on faces, including its
 optional pressure-transport contribution.
 
-$D_k$, $\phi$ and stabilization $\tau$ remain lagged in the nonlinear
-linearization. Stabilization uses unlimited diffusion and acts on the jump
+$D_k$ and the neutral limiter $\phi$ remain lagged in the nonlinear
+linearization. Automatic stabilization differentiates its trace-state
+coefficients for the five-equation 2D plasma–neutral model; outside that path
+the coefficients remain frozen. See [thermal stabilization](thermal-stabilization.md).
+Stabilization uses unlimited diffusion and acts on the jump
 $U-\widehat U$. Neither convergence nor weak numerical-flux continuity
 requires this jump to vanish. Recycling is described in the
 [wall model](../models/wall-recycling.md).
