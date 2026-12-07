@@ -38,8 +38,8 @@ and limited to the guides listed below.
 
 ## Numerical utilities
 
-- [Mesh adaptivity](numerics/adaptivity.md): optional element-count limit and
-  its interaction with Newton recovery and accepted timesteps.
+- [Mesh adaptivity](numerics/adaptivity.md): directional mesh sizing, transfer positivity,
+  element-count limits and the [known BAMG insertion error](numerics/adaptivity.md#known-issue-with-bamg-point-insertion-error-1001).
 
 - [Newton formulation](numerics/newton-formulation.md): equivalent absolute and
   incremental solves, local elimination and boundary handling.

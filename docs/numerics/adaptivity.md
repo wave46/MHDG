@@ -51,6 +51,60 @@ after the initial candidate (default 3). With zero retries the solver still
 checks the candidate and rejects it if folded. Each attempt checks `max_elements`.
 Only an accepted candidate is written to disk.
 
+### Known issue with BAMG point insertion (error 1001)
+
+On very fine directional meshes, Gmsh 4.14.1 can report `PB insert point`,
+followed by `Fatal error in the meshgenerator 1001` and `BAMG failed`. In one
+reproduced case, single-precision rounding placed a proposed interior point
+just outside a wall segment during linear triangle generation. Increasing
+`max_boundary_repairs` cannot help at this stage. Those retries begin after
+BAMG has produced a linear mesh.
+
+MHDG already reduces sensitivity to coordinate roundoff by centering BAMG's
+geometry and sizing field near the boundary points with the smallest requested
+widths. It restores the physical coordinates before exporting the mesh. This
+translation is available for Gmsh's built-in geometry kernel. If the geometry
+cannot be translated as a whole, MHDG uses the original coordinates.
+
+If the same insertion error persists, the following optional change for **Gmsh
+4.14.1** evaluates the edge-crossing weights in double precision. It resolved
+the reproduced insertion failure. Very fine meshes can still fail with error
+1001 after applying it.
+
+For an existing shared-library build, set the paths below to the original
+source and configured build directories. Check the install prefix before
+installing over the library used by MHDG.
+
+```bash
+gmsh_src="$HOME/libs/gmsh-4.14.1-source"
+gmsh_build="$gmsh_src/build"
+grep -E '^(CMAKE_HOME_DIRECTORY|CMAKE_INSTALL_PREFIX):' "$gmsh_build/CMakeCache.txt"
+```
+
+Apply the one-line change once from the source tree, then build and install.
+
+```bash
+patch --forward -d "$gmsh_src" -p1 <<'PATCH'
+--- a/contrib/bamg/bamglib/Mesh2.cpp
++++ b/contrib/bamg/bamglib/Mesh2.cpp
+@@ -721,7 +721,7 @@
+     else { // next triangle by  adjacent by edge ocut
+       deti = dt[i];
+       detj = dt[j];
+-      Real4 dij = detj-deti;
++      Real8 dij = detj-deti;
+       ba[i] =  detj/dij;
+       ba[j] = -deti/dij;
+       ba[3-i-j ] = 0;
+PATCH
+cmake --build "$gmsh_build" --target shared && cmake --install "$gmsh_build"
+```
+
+From the run directory, use `ldd ./MHDG-NGammaTiTeNeutral-parall-2D | grep libgmsh`
+(substitute your executable name) to check which library the run will load.
+When it resolves to the installation just updated, the next launch of the
+same dynamically linked MHDG executable picks up the change.
+
 ## Gradient-length sizing
 
 Set `evaluator=3` or `4` and a positive `gradient_spacing_ratio` ($\eta$) to size a mesh from the
