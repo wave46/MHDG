@@ -137,6 +137,7 @@ PROGRAM test_adaptive_element_limit
      phys%lscale = 1.d0
      sol%q_conv(7::10) = 480.d0
      sol%q_conv(8::10) = -480.d0
+     IF (mode=='gradient_aligned') CALL check_gradient_metric()
      CALL adaptively_refine_mesh(mesh_name,1,8,status)
      IF (status%outcome/=solve_success) ERROR STOP 'gradient-length remesh from input'
      sol%q_conv = 0.d0
@@ -245,6 +246,22 @@ PROGRAM test_adaptive_element_limit
   IF (MPIvar%glob_id == 0) WRITE(*,'(A)') 'ADAPTIVE_ELEMENT_LIMIT_PASS'
   CALL MPI_FINALIZE(ierr)
 CONTAINS
+  SUBROUTINE check_gradient_metric()
+    USE adaptivity_general_module, ONLY: calculate_mesh_targets
+    USE adaptivity_common_module, ONLY: vertex_target_widths
+    REAL*8, ALLOCATABLE :: shape(:,:), gradient_width(:), estimator_targets(:)
+    REAL*8 :: cell_targets(2), width(4), expected_width
+    ! grad(log Te) = (160,-160) /m. At cap 10 the normalized shape has
+    ! eigenvalues 1 along (1,-1) and 0.01 along (1,1).
+    CALL calculate_mesh_targets(8,cell_targets,shape,gradient_width,estimator_targets)
+    CALL vertex_target_widths(cell_targets,Mesh%T,width,gradient_width)
+    expected_width = 8.d0*0.10d0/(160.d0*SQRT(2.d0))
+    expected_width = MAX(adapt%mesh_size_min,MIN(adapt%mesh_size_max,expected_width))
+    IF (.NOT.ALL(ABS(width-expected_width)<1.d-12)) ERROR STOP 'wrong gradient width at a square corner'
+    IF (.NOT.ALL(ABS(shape-SPREAD([0.505d0,-0.495d0,0.505d0],2,4))<1.d-12)) &
+         ERROR STOP 'wrong gradient shape at a square corner'
+  END SUBROUTINE check_gradient_metric
+
   SUBROUTINE check_boundary_repair()
     REAL*8, ALLOCATABLE :: quality(:)
     INTEGER :: element_type

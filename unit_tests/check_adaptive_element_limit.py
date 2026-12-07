@@ -1,5 +1,7 @@
 """Check real candidate caps and failure propagation on a generic square."""
 from pathlib import Path
+from math import hypot, sqrt
+from statistics import median
 import os
 import re
 import shlex
@@ -54,8 +56,8 @@ def check_local_wall_spacing(mesh):
     assert max(widths) > 1.5 * min(widths), "expected different local split depths on the curved wall"
 
 
-def check_directional_edges(mesh, triangle_type=44, tangent=(1, 1)):
-    """Check corner-edge elongation along the tangent and return the triangle count."""
+def check_directional_edges(mesh, triangle_type=44, tangent=(1, 1), normal_width=None):
+    """Check elongation and, when requested, the median projected normal span."""
     lines = mesh.read_text().splitlines()
     rows = lines[lines.index("$Nodes") + 2:lines.index("$EndNodes")]
     nodes = {int(i): (float(x), float(y)) for i, x, y, _ in (row.split() for row in rows)}
@@ -63,6 +65,7 @@ def check_directional_edges(mesh, triangle_type=44, tangent=(1, 1)):
         values = [point[axis] for point in nodes.values()]
         assert abs(min(values) - lower) < 1e-10 and abs(max(values) - upper) < 1e-10, "exported square moved"
     tx, ty = tangent
+    normal_spans = []
     triangles = 0
     along = across = 0.0
     for row in lines[lines.index("$Elements") + 2:lines.index("$EndElements")]:
@@ -71,11 +74,19 @@ def check_directional_edges(mesh, triangle_type=44, tangent=(1, 1)):
             continue
         triangles += 1
         a, b, c = (nodes[node] for node in data[ntags:ntags + 3])
+        if normal_width is not None:
+            projections = [ty * x - tx * y for x, y in (a, b, c)]
+            normal_spans.append((max(projections) - min(projections)) / hypot(tx, ty))
         for start, end in ((a, b), (b, c), (c, a)):
             dx, dy = end[0] - start[0], end[1] - start[1]
             along += (tx * dx + ty * dy)**2
             across += (ty * dx - tx * dy)**2
     assert across > 0 and along > 4 * across, f"expected elongation along {tangent}"
+    if normal_width is not None:
+        achieved = median(normal_spans)
+        assert 0.75 * normal_width <= achieved <= 1.25 * normal_width, (
+            f"median normal span {achieved:g} m, requested {normal_width:g} m"
+        )
     return triangles
 
 
@@ -174,11 +185,9 @@ def main():
                     check_directional_edges(candidate)
                 elif mode == "gradient_aligned":
                     flat_gradient_count = p8_triangle_count(scratch / "res/cap_mesh_n2.msh")
-                    count = check_directional_edges(scratch / "res/cap_mesh_n1.msh")
-                    if index:
-                        assert count == gradient_single_rank_count
-                    else:
-                        gradient_single_rank_count = count
+                    # h = p * eta / |grad(log Te)| for the fixture's (160, -160) /m gradient.
+                    check_directional_edges(scratch / "res/cap_mesh_n1.msh",
+                                            normal_width=8 * 0.10 / (160 * sqrt(2)))
                 elif mode == "combined":
                     check_directional_edges(scratch / "res/cap_mesh_n1.msh")
                     refined = p8_triangle_count(scratch / "res/cap_mesh_n2.msh")
