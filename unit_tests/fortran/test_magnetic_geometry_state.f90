@@ -206,16 +206,20 @@ CONTAINS
     REAL*8, PARAMETER :: length_scale = 2.d0
     REAL*8 :: r(nr), z(nz), psi(nz, nr), jtor, expected, alpha
     REAL*8 :: mu0, grad_shafranov_psi
-    INTEGER :: ierr
+    INTEGER :: ierr, ir
     LOGICAL :: is_valid
     CHARACTER(LEN=256) :: message
 
     CALL fill_circular_flux(r0, r, z, psi)
+    ! psi = (R - R0)^2 + 3 Z^2 gives distinct radial and vertical curvatures.
+    DO ir = 1, nr
+       psi(:, ir) = psi(:, ir) + 2.d0*z**2
+    ENDDO
     CALL geometry%init(r, z, psi, ierr, message)
     CALL assert_ok(ierr, message)
     alpha = 1.d0/(2.d0*ACOS(-1.d0))
     mu0 = 4.d-7*ACOS(-1.d0)
-    grad_shafranov_psi = 4.d0 - 2.d0*(r_eval - r0)/r_eval
+    grad_shafranov_psi = 8.d0 - 2.d0*(r_eval - r0)/r_eval
     expected = -alpha*grad_shafranov_psi/ &
          (mu0*r_eval*length_scale**3)
 
