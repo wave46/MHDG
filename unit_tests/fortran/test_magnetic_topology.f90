@@ -1,4 +1,5 @@
 PROGRAM test_magnetic_topology
+  USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   USE magnetic_topology
   IMPLICIT NONE
 
@@ -370,7 +371,8 @@ CONTAINS
   SUBROUTINE assert_close(value, expected, tolerance, label)
     REAL*8, INTENT(IN) :: value, expected, tolerance
     CHARACTER(LEN=*), INTENT(IN) :: label
-    IF (ABS(value - expected) > tolerance) THEN
+    IF (.NOT. ieee_is_finite(value) .OR. .NOT. ieee_is_finite(expected) .OR. &
+         ABS(value - expected) > tolerance) THEN
        WRITE (*, '(3A,3ES16.7)') 'FAIL: ', TRIM(label), ': ', value, expected, tolerance
        ERROR STOP 1
     ENDIF

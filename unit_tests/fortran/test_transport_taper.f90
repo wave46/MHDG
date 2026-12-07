@@ -1,4 +1,5 @@
 PROGRAM test_transport_taper
+  USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   USE transport_models_1d_config, ONLY: transport_model_config_t, &
        tm1d_config_reset, tm1d_config_apply, tm1d_particle_taper_factor
   IMPLICIT NONE
@@ -28,7 +29,8 @@ CONTAINS
     REAL*8, INTENT(IN) :: value, expected
     CHARACTER(LEN=*), INTENT(IN) :: label
 
-    IF (ABS(value - expected) > 1.d-12) THEN
+    IF (.NOT. ieee_is_finite(value) .OR. .NOT. ieee_is_finite(expected) .OR. &
+         ABS(value - expected) > 1.d-12) THEN
        WRITE (*, '(A,1X,A,2(1X,ES12.4))') 'FAIL:', TRIM(label), value, expected
        ERROR STOP 1
     ENDIF

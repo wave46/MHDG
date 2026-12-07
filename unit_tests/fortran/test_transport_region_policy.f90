@@ -1,4 +1,5 @@
 PROGRAM test_transport_region_policy
+  USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   USE magnetic_topology, ONLY: magnetic_region_undefined, magnetic_region_core, &
        magnetic_region_main_sol, magnetic_region_private_flux
   USE transport_models_1d_config
@@ -60,6 +61,7 @@ PROGRAM test_transport_region_policy
 
   CALL tm1d_build_pinch_velocity(2.d0, policy, [0.d0, 1.d0], &
        [0.d0, 0.d0], velocity)
+  CALL assert_true(ALL(ieee_is_finite(velocity)), 'finite null-normal pinch velocity')
   CALL assert_close(NORM2(velocity), 0.d0, 'null topology normal suppresses pinch')
 
   CALL tm1d_build_pinch_velocity(2.d0, transport_region_legacy_all_regions, &
@@ -83,7 +85,8 @@ CONTAINS
     REAL*8, INTENT(IN) :: value, expected
     CHARACTER(LEN=*), INTENT(IN) :: label
 
-    IF (ABS(value - expected) > 1.d-12) THEN
+    IF (.NOT. ieee_is_finite(value) .OR. .NOT. ieee_is_finite(expected) .OR. &
+         ABS(value - expected) > 1.d-12) THEN
        WRITE (*, '(A,1X,A,2(1X,ES12.4))') 'FAIL:', TRIM(label), value, expected
        ERROR STOP 1
     ENDIF

@@ -108,7 +108,12 @@ bdf_coefficients_routine.F : $(SDIR)/HDG/hdg_ComputeJacobian.f90
 
 check-bdf-coefficients : MHDG bdf_coefficients_routine.F
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_bdf_coefficients.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o bdf_coefficients_check $(LIB)
-	./bdf_coefficients_check
+	@output=$$(./bdf_coefficients_check); status=$$?; \
+	printf '%s\n' "$$output"; \
+	test "$$status" -eq 0 || exit "$$status"; \
+	printf '%s\n' "$$output" | grep -Fxq 'BDF1-6 coefficients, fresh/restart history and reseeding: PASS' || { \
+	  printf '%s\n' 'BDF check exited without reaching its completion marker' >&2; exit 1; \
+	}
 
 check-strong-dirichlet : MHDG
 	python3 ../unit_tests/extract_strong_dirichlet.py $(SDIR)/HDG/hdg_ComputeJacobian.f90 $(SDIR)/HDG/hdg_BC.f90
@@ -120,20 +125,21 @@ check-neoclassical-heat : $(PHYSICS_CHECK_OBJECTS)
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all -ffpe-trap=invalid,zero,overflow ../unit_tests/fortran/test_neoclassical_heat.f90 $^ -Wl,--gc-sections -o neoclassical_heat_check
 	./neoclassical_heat_check
 
+# Compile these test drivers without fast math so their IEEE checks detect NaN.
 check-magnetic-topology : interpolation.o magnetic_topology.o
-	$(FC) $(FCFLAGS) $(INC) -I. ../unit_tests/fortran/test_magnetic_topology.f90 interpolation.o magnetic_topology.o -o magnetic_topology_check
+	$(FC) $(FCFLAGS) $(INC) -I. -fno-fast-math ../unit_tests/fortran/test_magnetic_topology.f90 interpolation.o magnetic_topology.o -o magnetic_topology_check
 	./magnetic_topology_check
 
 check-magnetic-geometry : interpolation.o magnetic_topology.o magnetic_geometry_state.o
-	$(FC) $(FCFLAGS) $(INC) -I. ../unit_tests/fortran/test_magnetic_geometry_state.f90 interpolation.o magnetic_topology.o magnetic_geometry_state.o -o magnetic_geometry_check
+	$(FC) $(FCFLAGS) $(INC) -I. -fno-fast-math ../unit_tests/fortran/test_magnetic_geometry_state.f90 interpolation.o magnetic_topology.o magnetic_geometry_state.o -o magnetic_geometry_check
 	./magnetic_geometry_check
 
 check-transport-region-policy : interpolation.o magnetic_topology.o transport_models_1d_config.o
-	$(FC) $(FCFLAGS) $(INC) -I. ../unit_tests/fortran/test_transport_region_policy.f90 interpolation.o magnetic_topology.o transport_models_1d_config.o -o transport_region_policy_check
+	$(FC) $(FCFLAGS) $(INC) -I. -fno-fast-math ../unit_tests/fortran/test_transport_region_policy.f90 interpolation.o magnetic_topology.o transport_models_1d_config.o -o transport_region_policy_check
 	./transport_region_policy_check
 
 check-transport-taper : interpolation.o magnetic_topology.o transport_models_1d_config.o
-	$(FC) $(FCFLAGS) $(INC) -I. ../unit_tests/fortran/test_transport_taper.f90 interpolation.o magnetic_topology.o transport_models_1d_config.o -o transport_taper_check
+	$(FC) $(FCFLAGS) $(INC) -I. -fno-fast-math ../unit_tests/fortran/test_transport_taper.f90 interpolation.o magnetic_topology.o transport_models_1d_config.o -o transport_taper_check
 	./transport_taper_check
 
 check-transport-pinch : MHDG

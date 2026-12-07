@@ -1,4 +1,5 @@
 PROGRAM test_magnetic_geometry_state
+  USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   USE magnetic_topology
   USE magnetic_geometry_state
   IMPLICIT NONE
@@ -29,6 +30,7 @@ CONTAINS
     reversed = b
     CALL apply_face_flux_direction(b,[2.d0],[3.d0],dx,shape_derivative,flux,0.5d0)
     CALL apply_face_flux_direction(reversed,[2.d0],[3.d0],-dx,shape_derivative,flux(2:1:-1)+64.d0,0.5d0)
+    CALL assert_true(ALL(ieee_is_finite(b)) .AND. ALL(ieee_is_finite(reversed)), 'finite face directions')
     target = -0.5d0*2.d0/(3.d0*2.d0*5.d0)
     CALL assert_close(DOT_PRODUCT(b(1,1:2),normal),target,1.d-14,'shared flux normal')
     CALL assert_close(DOT_PRODUCT(b(1,1:2)-before,tangent),0.d0,1.d-14,'preserve face tangent')
@@ -349,7 +351,8 @@ CONTAINS
   SUBROUTINE assert_close(value, expected, tolerance, label)
     REAL*8, INTENT(IN) :: value, expected, tolerance
     CHARACTER(LEN=*), INTENT(IN) :: label
-    IF (ABS(value - expected) > tolerance) THEN
+    IF (.NOT. ieee_is_finite(value) .OR. .NOT. ieee_is_finite(expected) .OR. &
+         ABS(value - expected) > tolerance) THEN
        WRITE (*, '(3A,3ES16.7)') 'FAIL: ', TRIM(label), ': ', &
             value, expected, tolerance
        ERROR STOP 1
