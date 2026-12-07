@@ -47,6 +47,8 @@ PROGRAM test_adaptive_element_limit
      IF (mode=='native' .AND. adapt%alignment_max_stretch/=10.d0) ERROR STOP 'default stretch'
      DEALLOCATE(adapt%n_quant_ind)
   END SELECT
+  ! These mesher fixtures supply synthetic nodal fields without a background flux grid.
+  input%field_direction_from_element_flux=.FALSE.
   utils%timing = .FALSE.
   utils%printint = 0
   Mesh%ndim = 2

@@ -9,6 +9,7 @@
 
 MODULE magnetic_field
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
+  USE adaptivity_field, ONLY: retain_repair_field,clear_repair_field
   USE input_files, ONLY: resolve_input_filename, numbered_stem, numbered_filename, last_numbered_frame
   USE rectangular_series_io, ONLY: locate_series_time
   USE equilibrium_series, ONLY: equilibrium_series_t, equilibrium_sample_t
@@ -210,6 +211,7 @@ CONTAINS
   END SUBROUTINE abort_on_equilibrium_error
 
   SUBROUTINE close_magnetic_input()
+    CALL clear_repair_field()
     CALL equilibrium_input%clear()
     IF (ALLOCATED(equilibrium_times)) DEALLOCATE(equilibrium_times)
     equilibrium_input_open = .FALSE.
@@ -649,7 +651,11 @@ CONTAINS
        END DO
 #endif
     END DO
-    DEALLOCATE (Bphi_dx2D, Bphi_dy2D, Bphi_dxy2D)
+    IF (input%field_direction_from_element_flux .AND. adapt%adaptivity .AND. MPIvar%glob_id==0) THEN
+       CALL retain_repair_field(Bphi2D,Bphi_dx2D,Bphi_dy2D,Bphi_dxy2D)
+    ELSE
+       DEALLOCATE(Bphi_dx2D,Bphi_dy2D,Bphi_dxy2D)
+    ENDIF
 
     phys%Flux2Dmax = MAXVAL(phys%magnetic_flux)
 
@@ -665,7 +671,8 @@ CONTAINS
     ENDIF
     ! Free memory
     IF (ALLOCATED(Br2D)) DEALLOCATE(Br2D, Bz2D)
-    DEALLOCATE (Bphi2D, xvec, yvec)
+    IF (ALLOCATED(Bphi2D)) DEALLOCATE(Bphi2D)
+    DEALLOCATE(xvec,yvec)
     DEALLOCATE (flux2D)
 
   END SUBROUTINE load_magnetic_field_grid

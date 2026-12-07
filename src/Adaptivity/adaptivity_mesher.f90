@@ -7,7 +7,8 @@ MODULE adaptivity_mesher_module
   USE solver_status, ONLY: solver_status_t,solve_retry,solve_success
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: generate_candidate,positive_triangle_jacobian
+  PUBLIC :: generate_candidate,positive_triangle_jacobian,gmsh_triangle_nodes
+  PUBLIC :: gmsh_bernstein_transform, triangle_control_differences, bernstein_index
   TYPE :: curve_spacing
      REAL*8, ALLOCATABLE :: u(:),length(:)
   END TYPE
@@ -102,7 +103,7 @@ CONTAINS
 
     n = SIZE(nodes)/SIZE(folded)
     ALLOCATE(transform(n,n),xy(n,2))
-    CALL invert_matrix(bernstein_basis(gmsh_triangle_nodes(order),order),transform)
+    CALL gmsh_bernstein_transform(order,transform)
 
     DO cell=1,SIZE(folded)
        IF (.NOT.folded(cell)) CYCLE
@@ -146,33 +147,60 @@ CONTAINS
     barycentric(:,3) = 1.d0-SUM(barycentric(:,1:2),DIM=2)
   END FUNCTION gmsh_triangle_nodes
 
+  SUBROUTINE gmsh_bernstein_transform(order,transform,nodes)
+    INTEGER, INTENT(IN) :: order
+    REAL*8, INTENT(OUT) :: transform(:,:)
+    REAL*8, INTENT(OUT), OPTIONAL :: nodes(:,:)
+    REAL*8 :: barycentric(SIZE(transform,1),3)
+
+    barycentric = gmsh_triangle_nodes(order)
+    CALL invert_matrix(bernstein_basis(barycentric,order),transform)
+    IF (PRESENT(nodes)) nodes = barycentric
+  END SUBROUTINE
+
+  ! Differences of adjacent Bernstein controls, in the two reference directions.
+  ! Multiply by the polynomial degree to obtain derivative controls.
+  PURE SUBROUTINE triangle_control_differences(order,transform,local_xy,delta_r,delta_s,powers)
+    INTEGER, INTENT(IN) :: order
+    REAL*8, INTENT(IN) :: transform(:,:), local_xy(:,:)
+    REAL*8, INTENT(OUT) :: delta_r(:,:), delta_s(:,:)
+    INTEGER, OPTIONAL, INTENT(OUT) :: powers(:,:)
+    REAL*8 :: controls(SIZE(local_xy,1),2)
+    INTEGER :: power_r, power_s, term, origin
+
+    controls = MATMUL(transform,local_xy)
+    DO power_r = 0,order-1
+       DO power_s = 0,order-1-power_r
+          term = bernstein_index(order-1,power_r,power_s)
+          origin = bernstein_index(order,power_r,power_s)
+          delta_r(:,term) = controls(origin+order-power_r+1,:) - controls(origin,:)
+          delta_s(:,term) = controls(origin+1,:) - controls(origin,:)
+          IF (PRESENT(powers)) powers(:,term) = [power_r,power_s]
+       ENDDO
+    ENDDO
+  END SUBROUTINE
+
+  PURE INTEGER FUNCTION bernstein_index(degree,power_r,power_s)
+    INTEGER, INTENT(IN) :: degree, power_r, power_s
+    ! Row power_r contains degree-power_r+1 coefficients, in increasing power_s.
+    bernstein_index = 1 + power_r*(degree+1)-power_r*(power_r-1)/2 + power_s
+  END FUNCTION
+
   ! Each Jacobian column is a convex combination of its Bernstein derivative
   ! controls. Positive determinants for every pair certify the entire triangle.
   PURE LOGICAL FUNCTION positive_triangle_jacobian(order,transform,xy) RESULT(positive)
     INTEGER, INTENT(IN) :: order
     REAL*8, INTENT(IN) :: transform(:,:),xy(:,:)
-    REAL*8 :: controls(SIZE(xy,1),2),dr(order*(order+1)/2,2),ds(order*(order+1)/2,2)
+    REAL*8 :: dr(2,order*(order+1)/2),ds(2,order*(order+1)/2)
     REAL*8 :: margin,local_xy(SIZE(xy,1),2)
-    INTEGER :: i,j,row,column
+    INTEGER :: term
 
     local_xy = xy-SPREAD(xy(1,:),1,SIZE(xy,1))
-    controls = MATMUL(transform,local_xy)
-    column = 0
-    row = 0
-    DO i=0,order-1
-       DO j=0,order-i-1
-          row = row+1
-          column = column+1
-          ! The common positive factor order cancels in the sign test.
-          dr(row,:) = controls(column+order-i+1,:)-controls(column,:)
-          ds(row,:) = controls(column+1,:)-controls(column,:)
-       ENDDO
-       column = column+1
-    ENDDO
+    CALL triangle_control_differences(order,transform,local_xy,dr,ds)
     margin = 64.d0*EPSILON(1.d0)*SIZE(xy,1)*MAXVAL(SUM(ABS(transform),DIM=2))*MAXVAL(ABS(local_xy))**2
     positive = .FALSE.
-    DO row=1,SIZE(dr,1)
-       IF (.NOT.ALL(dr(row,1)*ds(:,2)-dr(row,2)*ds(:,1)>margin)) RETURN
+    DO term=1,SIZE(dr,2)
+       IF (.NOT.ALL(dr(1,term)*ds(2,:)-dr(2,term)*ds(1,:)>margin)) RETURN
     ENDDO
     positive = .TRUE.
   END FUNCTION positive_triangle_jacobian

@@ -92,6 +92,33 @@ directions at quadrature points instead. Other configurations default to
 With the flag enabled, post-processing volume parallel gradients requires the
 element flux derivative and the interpolated nodal field magnitude.
 
+With adaptive meshing and element-flux directions enabled, MHDG checks each new
+mesh before transferring the solution. For each triangle it compares the
+reconstructed poloidal **vector** with the derivative of the background
+bicubic flux at the same volume and face quadrature points. The maximum
+vector difference must be within 5% of the largest background poloidal field
+in that triangle. The denominator includes a roundoff allowance of 64 machine
+epsilons times the largest interpolated total field magnitude. The reconstructed
+poloidal field must also fit within the interpolated total field at each point.
+
+For a failing patch, MHDG can move its interior vertices perpendicular to the
+longest side of its worst triangle and bisect failing triangles along their
+longest sides. Adjacent triangles share the split. Curved boundary segments
+retain the parent polynomial geometry. MHDG tries up to six progressively
+wider openings with six bisection rounds each. If all six fail, it retries
+with a limit of ten rounds. The first passing repair must respect
+`max_elements`, have positive curved Jacobians and have corner altitudes of
+at least `mesh_size_min` in the changed patch. Thin triangles elsewhere can
+pass the field check. An exhausted repair leaves the donor available and
+reports the failing location in metres. The log gives the check time and,
+for an accepted repair, the added triangles and final field discrepancy.
+
+The repair runs when MHDG generates an adaptive mesh candidate. A mesh supplied
+at startup, including one embedded in a checkpoint, goes directly through
+initialization. With adaptivity off, a discrepancy above 5% can therefore go
+undetected. A reconstructed poloidal fraction above unity beyond roundoff
+still triggers the field-direction error during evaluation.
+
 ## Single-file HDF5 format
 
 The same layout represents fixed and moving equilibria. The shapes below are

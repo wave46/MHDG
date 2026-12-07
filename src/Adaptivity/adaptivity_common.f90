@@ -7,13 +7,14 @@
 
 MODULE adaptivity_common_module
   USE, INTRINSIC :: iso_c_binding, ONLY: c_double, c_int, c_size_t
+  USE field_repair, ONLY: check_adaptive_field
   USE adaptivity_mesher_module, ONLY: generate_candidate
-  USE globals, ONLY: adapt, evaluator_gradient_length, evaluator_gradient_estimator, free_mesh, geom, Mesh, phys, refElPol, switch
+  USE globals, ONLY: adapt, input, evaluator_gradient_length, evaluator_gradient_estimator, free_mesh, geom, Mesh, phys, refElPol, switch
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
   USE gmsh, ONLY: gmsh_t
   USE GMSH_io_module, ONLY: load_gmsh_mesh
-  USE solver_status, ONLY: solver_status_t, solve_success
+  USE solver_status, ONLY: solver_status_t, solve_success, solve_retry
   IMPLICIT NONE
   PRIVATE
 
@@ -594,14 +595,36 @@ CONTAINS
       CALL set_meshing_options(gm,use_bamg)
       CALL set_background_view(gm,vertices_coordinates,connectivity,width,origin,shape)
       CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status,coordinates,boundary_faces)
-      IF (status%outcome==solve_success) THEN
-         IF (ANY(origin/=0.d0)) CALL gm%model%mesh%affineTransform( &
-              [1.d0,0.d0,0.d0,origin(1), 0.d0,1.d0,0.d0,origin(2), 0.d0,0.d0,1.d0,0.d0])
-         CALL gm%option%setNumber('Mesh.MshFileVersion',2.2d0)
-         CALL gm%write('./res/temp.msh')
-      ENDIF
+      IF (status%outcome == solve_success) CALL export_adaptive_candidate(gm,origin,p_order,status)
       CALL gm%finalize()
   END SUBROUTINE gmsh_create_from_widths
+
+  SUBROUTINE export_adaptive_candidate(gm,origin,degree,status)
+      TYPE(gmsh_t), INTENT(IN) :: gm
+      REAL*8, INTENT(IN) :: origin(2)
+      INTEGER, INTENT(IN) :: degree
+      TYPE(solver_status_t), INTENT(INOUT) :: status
+      CHARACTER(*), PARAMETER :: pending="./res/temp_field_pending.msh", candidate="./res/temp.msh"
+      INTEGER :: io_status, unit
+
+      IF (ANY(origin/=0.d0)) CALL gm%model%mesh%affineTransform( &
+           [1.d0,0.d0,0.d0,origin(1), 0.d0,1.d0,0.d0,origin(2), 0.d0,0.d0,1.d0,0.d0])
+      CALL gm%option%setNumber('Mesh.MshFileVersion',2.2d0)
+      IF (.NOT.input%field_direction_from_element_flux) THEN
+         CALL gm%write(candidate)
+         RETURN
+      ENDIF
+
+      CALL gm%write(pending,io_status)
+      IF (io_status == 0) CALL check_adaptive_field(pending,degree,gm%model%mesh%getElementType('Triangle',degree), &
+           gm%model%mesh%getElementType('Line',degree),adapt%mesh_size_min,adapt%max_elements,status)
+      IF (io_status == 0 .AND. status%outcome == solve_success) CALL RENAME(pending,candidate,io_status)
+      IF (io_status /= 0) status = solver_status_t(solve_retry,io_status,'Could not write the adaptive magnetic mesh candidate')
+      IF (status%outcome == solve_success) RETURN
+
+      OPEN(NEWUNIT=unit,FILE=pending,STATUS='old',IOSTAT=io_status)
+      IF (io_status == 0) CLOSE(unit,STATUS='delete')
+  END SUBROUTINE export_adaptive_candidate
 
   SUBROUTINE open_remesh_geometry(gm,use_bamg,x,width,faces,origin)
       TYPE(gmsh_t), INTENT(IN) :: gm

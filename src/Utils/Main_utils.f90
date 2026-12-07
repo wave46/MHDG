@@ -1423,6 +1423,7 @@ CONTAINS
   END SUBROUTINE update_reduced_transport_profiles
 
   SUBROUTINE adaptivity(preserve_history, accepted, status)
+    USE field_repair, ONLY: field_repair_exhausted
 #ifdef WITH_PASTIX
     USE solve_pastix, only: terminate_mat_PASTIX
 #endif
@@ -1478,7 +1479,7 @@ CONTAINS
 
     ! Free elmat, mat, magnetic field, Jtor, puff (to save some memory for the adaptivity)
     ! Keep derived state available when a candidate can be rejected.
-    keep_donor = adapt%max_elements>0 .OR. adapt%align_mesh .OR. uses_gradient_sizing(adapt%evaluator)
+    keep_donor = input%field_direction_from_element_flux .OR. adapt%max_elements>0 .OR. adapt%align_mesh .OR. uses_gradient_sizing(adapt%evaluator)
     IF (.NOT.keep_donor) CALL free_before_adaptivity()
     CALL adaptively_refine_mesh(mesh_name,count_adapt,order,adaptation_status)
     IF (adaptation_status%outcome /= solve_success) THEN
@@ -1502,6 +1503,7 @@ CONTAINS
        IF (PRESENT(status)) THEN
           status = adaptation_status
        ELSE
+          IF (adaptation_status%backend_code==field_repair_exhausted) RETURN
           ! Between-step callers have already committed their output/history.
           CALL stop_on_solver_failure(adaptation_status,'Periodic mesh adaptation')
        ENDIF
