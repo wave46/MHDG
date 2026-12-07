@@ -50,7 +50,7 @@ SUBROUTINE READ_input()
   REAL*8                :: thr_ind, tol_est, osc_tol, osc_check
   REAL*8                :: alignment_max_stretch, gradient_spacing_ratio, mesh_size_min, mesh_size_max
   INTEGER, ALLOCATABLE  :: gradient_fields(:)
-  LOGICAL               :: align_mesh, velocity_local_sound, limit_transfer
+  LOGICAL               :: align_mesh, velocity_local_sound, limit_transfer, repair_initial_mesh
   LOGICAL               :: newton_positivity_backtracking
   REAL*8                :: newton_backtrack_min
   REAL*8                :: projection_recovery_distance_ratio
@@ -153,7 +153,7 @@ SUBROUTINE READ_input()
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
-       projection_recovery_distance_ratio, align_mesh, alignment_max_stretch, velocity_local_sound, limit_transfer, &
+       projection_recovery_distance_ratio, align_mesh, alignment_max_stretch, velocity_local_sound, limit_transfer, repair_initial_mesh, &
        gradient_spacing_ratio, gradient_fields, mesh_size_min, mesh_size_max, max_boundary_repairs
   NAMELIST /GEOM_LST/ R0, q
   NAMELIST /MAGN_LST/ amp_rmp,nbCoils_rmp,torElongCoils_rmp,parite,nbRow,amp_ripple,nbCoils_ripple,triang,ellip ! RMP and Ripple
@@ -204,6 +204,8 @@ SUBROUTINE READ_input()
   alignment_max_stretch = 10.d0
   velocity_local_sound = .FALSE.
   limit_transfer = .FALSE.
+  repair_initial_mesh = .FALSE.
+  geometry_path = ''
   newton_positivity_backtracking = .FALSE.
   newton_backtrack_min = 0.1d0
   projection_recovery_distance_ratio = 1.d-2 ! Preserve the historical limit when omitted.
@@ -759,6 +761,7 @@ SUBROUTINE READ_input()
   adapt%alignment_max_stretch = alignment_max_stretch
   adapt%velocity_local_sound = velocity_local_sound
   adapt%limit_transfer = limit_transfer
+  adapt%repair_initial_mesh = repair_initial_mesh
   adapt%projection_recovery_distance_ratio = projection_recovery_distance_ratio
   adapt%shockcp_adapt     = shockcp_adapt
   num_param_est        = COUNT(param_est /= -1)

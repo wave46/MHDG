@@ -92,7 +92,7 @@ CONTAINS
     REAL*8 :: point(2), tangent(2), length, flux_derivative, total, poloidal(2)
     INTEGER :: gauss, face, nodes(refElPol%Nfacenodes)
     valid = .FALSE.
-    DO face = 1,3
+    DO face = 1,refElPol%Nfaces
        nodes = refElPol%face_nodes(face,:)
        DO gauss = 1,SIZE(refElPol%N1D,1)
           point = origin + MATMUL(refElPol%N1D(gauss,:),coordinates(nodes,:))

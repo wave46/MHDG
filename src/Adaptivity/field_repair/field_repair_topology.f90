@@ -5,9 +5,9 @@ MODULE field_repair_topology
   PUBLIC :: candidate_mesh, edge_table, subdivide, move_mesh, find_edge, build_edges
 
   TYPE candidate_mesh
-     REAL*8, ALLOCATABLE :: xy(:,:,:) ! Gmsh node, coordinate, triangle
+     REAL*8, ALLOCATABLE :: xy(:,:,:) ! local node, coordinate, triangle
      INTEGER, ALLOCATABLE :: vertex(:,:), tags(:,:), wall(:,:) ! Wall columns hold two endpoints, physical tag, entity tag.
-     INTEGER :: triangle_type, line_type
+     INTEGER :: triangle_type = 0, line_type = 0
      REAL*8, ALLOCATABLE :: error(:)
      LOGICAL, ALLOCATABLE :: changed(:)
   END TYPE

@@ -32,6 +32,7 @@ MODULE Main_utils
   USE newton_predictor_module, ONLY: newton_predictor_t
   USE adaptivity_common_module, ONLY: set_order_mesh, load_new_mesh_gmsh
   USE adaptivity_projection_module, ONLY: mesh_transfer_t
+  USE startup_field_repair, ONLY: prepare_startup_mesh, native_mesh_data
   USE external_heating
 #ifdef WITH_PETSC
    USE solve_petsc, only: matPETSC, InitPETSC, FinalizePETSC
@@ -121,7 +122,7 @@ MODULE Main_utils
   TYPE(Mesh_type)              :: Mesh_prec
   LOGICAL                      :: restart_adapt
 #ifdef PARALL
-  TYPE(Mesh_type)              :: Mesh_glob
+  TYPE(Mesh_type), TARGET      :: Mesh_glob
   REAL*8, POINTER              :: X_glob(:,:) => NULL(), B_glob(:,:) => NULL()
   REAL*8, POINTER              :: u_glob(:) => NULL(), q_glob(:) => NULL(), magnetic_flux_glob(:) => NULL(), u_tilde_glob(:) => NULL()
   INTEGER, POINTER             :: T_glob(:,:) => NULL(), Tb_glob(:,:) => NULL(), F_glob(:,:) => NULL(), N_glob(:,:) => NULL(), flipface_glob(:,:) => NULL(), Tlin_glob(:,:) => NULL(), &
@@ -1274,7 +1275,8 @@ CONTAINS
   END SUBROUTINE update_heating_for_step
 
 #ifdef PARALL
-  SUBROUTINE domain_decomposition()
+  SUBROUTINE domain_decomposition(write_partitions)
+    LOGICAL, OPTIONAL, INTENT(IN) :: write_partitions
     IF(MPIvar%glob_size .GT. 1) THEN
        ! split the mesh
        
@@ -1284,6 +1286,10 @@ CONTAINS
       CALL split_mesh(MPIvar%glob_size, 3 , .FALSE.)
       CALL mesh_preprocess(ierr)
 
+      ! The repaired mesh is saved with the solution. Keep the input partitions intact.
+      IF (PRESENT(write_partitions)) THEN
+         IF (.NOT.write_partitions) RETURN
+      ENDIF
       WRITE (nid, *) MPIvar%glob_id + 1
       WRITE (npr, *) MPIvar%glob_size
       h5_filename = TRIM(ADJUSTL(mesh_name)) // '_' // TRIM(ADJUSTL(nid)) // '_' // TRIM(ADJUSTL(npr)) // '.h5'
@@ -1421,6 +1427,118 @@ CONTAINS
          transport_model_1d%config%transport_1d_relaxation, '; max relative coefficient defect=', &
          MAXVAL(transport_model_1d%profile_relative_defect)
   END SUBROUTINE update_reduced_transport_profiles
+
+  SUBROUTINE check_startup_mesh()
+    USE adaptivity_field, ONLY: clear_repair_field
+    TYPE(native_mesh_data) :: grid
+    TYPE(solver_status_t) :: status
+    TYPE(Mesh_type), POINTER :: donor
+    REAL*8 :: length_scale
+    INTEGER :: counts(3)
+    REAL*8, ALLOCATABLE :: donor_xy(:,:)
+    INTEGER, ALLOCATABLE :: donor_cells(:,:)
+    REAL*8, POINTER :: donor_u(:),donor_q(:)
+
+    ! The original full mesh is still available after initial partitioning.
+    donor => Mesh
+    length_scale = phys%lscale
+#ifdef PARALL
+    IF (MPIvar%glob_size > 1) THEN
+       donor => Mesh_glob
+       length_scale = 1.d0  ! domain_decomposition keeps this copy in metres
+    ENDIF
+#endif
+    counts = 0
+    IF (MPIvar%glob_id == 0) THEN
+       CALL prepare_startup_mesh(donor%X*length_scale,donor%T,donor%Tb,donor%boundaryFlag,grid,status)
+       IF (ALLOCATED(grid%xy)) counts = [SIZE(grid%xy,1),SIZE(grid%cells,1),SIZE(grid%flags)]
+       IF (.NOT.adapt%adaptivity) CALL clear_repair_field()
+    ENDIF
+#ifdef PARALL
+    CALL agree_solver_status(status)
+    CALL MPI_BCAST(counts,3,MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+#endif
+    CALL stop_on_solver_failure(status,'Startup magnetic check')
+    IF (counts(1) == 0) RETURN
+
+    IF (nb_args == 2) THEN
+       donor_cells = donor%T
+       donor_xy = donor%X*length_scale
+#ifdef PARALL
+       CALL gather_solution(Mesh,Mesh%Nnodesperelem,u_in=sol%u,q_in=sol%q,u_glob=donor_u,q_glob=donor_q)
+#else
+       ALLOCATE(donor_u,source=sol%u)
+       ALLOCATE(donor_q,source=sol%q)
+#endif
+    ENDIF
+    CALL install_startup_mesh(grid,counts)
+    IF (nb_args == 2) THEN
+       CALL transfer_startup_solution(donor_cells,donor_xy,donor_u,donor_q,grid%parents)
+       DEALLOCATE(donor_u,donor_q)
+    ENDIF
+    CALL initialize_magnetic_field()
+    CALL load_magnetic_field_Jtor()
+  END SUBROUTINE
+
+  SUBROUTINE install_startup_mesh(grid,counts)
+    TYPE(native_mesh_data), INTENT(INOUT) :: grid
+    INTEGER, INTENT(IN) :: counts(3)
+#ifdef PARALL
+    IF (MPIvar%glob_id /= 0) THEN
+       ALLOCATE(grid%xy(counts(1),2),grid%cells(counts(2),refElPol%Nnodes2D), &
+            grid%boundaries(counts(3),refElPol%Nfacenodes),grid%flags(counts(3)),grid%parents(counts(2)))
+    ENDIF
+    CALL MPI_BCAST(grid%xy,SIZE(grid%xy),MPI_REAL8,0,MPI_COMM_WORLD,ierr)
+    CALL MPI_BCAST(grid%cells,SIZE(grid%cells),MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+    CALL MPI_BCAST(grid%boundaries,SIZE(grid%boundaries),MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+    CALL MPI_BCAST(grid%parents,SIZE(grid%parents),MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+    CALL MPI_BCAST(grid%flags,SIZE(grid%flags),MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+#endif
+    CALL free_before_adaptivity()
+    CALL free_mesh()
+    Mesh%Nnodes = counts(1)
+    Mesh%Nelems = counts(2)
+    Mesh%Nextfaces = counts(3)
+    ALLOCATE(Mesh%X,source=grid%xy/phys%lscale)
+    ALLOCATE(Mesh%T,source=grid%cells)
+    ALLOCATE(Mesh%Tb,source=grid%boundaries)
+    ALLOCATE(Mesh%boundaryFlag,source=grid%flags)
+    Mesh%xmin = MINVAL(Mesh%X(:,1))
+    Mesh%xmax = MAXVAL(Mesh%X(:,1))
+    Mesh%ymin = MINVAL(Mesh%X(:,2))
+    Mesh%ymax = MAXVAL(Mesh%X(:,2))
+    CALL mesh_preprocess_serial(ierr)
+    IF (ierr == 0) ERROR STOP 'Invalid repaired startup mesh connectivity'
+#ifdef PARALL
+    CALL domain_decomposition(write_partitions=.FALSE.)
+#endif
+    DEALLOCATE(mkelms)
+    ALLOCATE(mkelms(Mesh%Nelems),source=.FALSE.)
+  END SUBROUTINE
+
+  SUBROUTINE transfer_startup_solution(donor_cells,donor_xy,donor_u,donor_q,parents)
+    INTEGER, INTENT(IN) :: donor_cells(:,:),parents(:)
+    REAL*8, INTENT(IN) :: donor_xy(:,:)
+    REAL*8, POINTER, INTENT(IN) :: donor_u(:),donor_q(:)
+    TYPE(mesh_transfer_t) :: transfer
+    TYPE(solver_status_t) :: status
+#ifdef PARALL
+    CALL transfer%build(donor_cells,donor_xy,Mesh%T,Mesh%X*phys%lscale,parents(Mesh%loc2glob_el))
+#else
+    CALL transfer%build(donor_cells,donor_xy,Mesh%T,Mesh%X*phys%lscale,parents)
+#endif
+    CALL transfer%apply_to_pointers(donor_u,sol%u,donor_q,sol%q)
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    IF (adapt%limit_transfer) THEN
+       CALL limit_transferred_state(sol%u,sol%q,status)
+       CALL stop_on_solver_failure(status,'Startup solution transfer')
+    ENDIF
+#endif
+    DEALLOCATE(sol%u_tilde,sol%u_tilde0)
+    ALLOCATE(sol%u_tilde(phys%neq*Mesh%Nfaces*Mesh%Nnodesperface))
+    CALL extractFaceSolution()
+    ALLOCATE(sol%u_tilde0,source=sol%u_tilde)
+  END SUBROUTINE
 
   SUBROUTINE adaptivity(preserve_history, accepted, status)
     USE field_repair, ONLY: field_repair_exhausted

@@ -125,6 +125,7 @@
 /
 
 &ADAPT_LST
+    repair_initial_mesh = .false. ! Allow one startup field repair with matching geometry_path
     align_mesh = .false.  ! Use BAMG for directional triangles; isotropic meshes use Delaunay
     max_boundary_repairs = 3  ! High-order remesh retries after the first candidate; 0 disables retries
     alignment_max_stretch = 10.0  ! Maximum requested stretch when aligned; 1 gives isotropic triangles

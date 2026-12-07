@@ -7,6 +7,12 @@ MODULE field_repair_mesh
   PUBLIC :: candidate_mesh, triangle_basis, edge_table, read_candidate, write_candidate, &
        build_edges, subdivide, init_basis, map_nodes, move_mesh, certified, edge_lengths, cross, find_edge, determinant_coefficients
 
+  PUBLIC :: native_mesh_data, export_native_mesh
+  TYPE native_mesh_data
+     REAL*8, ALLOCATABLE :: xy(:,:)
+     INTEGER, ALLOCATABLE :: cells(:,:), boundaries(:,:), flags(:), parents(:)
+  END TYPE
+
   TYPE msh_numbering
      REAL*8, ALLOCATABLE :: xy(:,:)
      INTEGER, ALLOCATABLE :: corners(:), edge_nodes(:,:), cells(:,:)
@@ -143,6 +149,35 @@ CONTAINS
     CLOSE(unit,IOSTAT=close_status)
     IF (io_status == 0) io_status = close_status
     IF (io_status == 0) CALL RENAME(path//'.repaired',path,io_status)
+  END SUBROUTINE
+
+  ! Both nodal layouts start with corners and oriented edge nodes.
+  ! Interior nodes are private to each cell and retain their input ordering.
+  SUBROUTINE export_native_mesh(mesh,degree,output)
+    TYPE(candidate_mesh), INTENT(IN) :: mesh
+    INTEGER, INTENT(IN) :: degree
+    TYPE(native_mesh_data), INTENT(OUT) :: output
+    TYPE(edge_table) :: edges
+    TYPE(msh_numbering) :: numbers
+    INTEGER :: segment, edge, ends(2)
+
+    CALL build_edges(mesh,edges)
+    CALL number_mesh_nodes(mesh,degree,edges,numbers)
+    CALL MOVE_ALLOC(numbers%xy,output%xy)
+    output%cells = TRANSPOSE(numbers%cells)
+    output%flags = mesh%wall(3,:)
+    output%parents = mesh%tags(1,:)
+    ALLOCATE(output%boundaries(SIZE(output%flags),degree+1))
+    DO segment = 1,SIZE(output%flags)
+       ends = mesh%wall(1:2,segment)
+       edge = edges%lookup(ends(1),ends(2))
+       output%boundaries(segment,[1,degree+1]) = numbers%corners(ends)
+       IF (ends(1) == edges%ends(1,edge)) THEN
+          output%boundaries(segment,2:degree) = numbers%edge_nodes(:,edge)
+       ELSE
+          output%boundaries(segment,2:degree) = numbers%edge_nodes(degree-1:1:-1,edge)
+       ENDIF
+    ENDDO
   END SUBROUTINE
 
   SUBROUTINE number_mesh_nodes(mesh,degree,edges,numbers)

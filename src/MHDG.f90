@@ -130,7 +130,8 @@ PROGRAM MHDG
   CALL exit_if_restart_complete()
 
   CALL initialize_magnetic_field()
-  CALL load_magnetic_field_Jtor()
+  CALL load_magnetic_field_Jtor(startup_check=input%field_direction_from_element_flux)
+  IF (input%field_direction_from_element_flux) CALL check_startup_mesh()
   IF (nb_args .EQ. 1) CALL initialize_solution()
 
   IF (switch%external_heating) THEN

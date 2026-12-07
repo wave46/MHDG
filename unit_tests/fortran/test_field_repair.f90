@@ -1,11 +1,12 @@
 ! A quadratic flux on a linear mesh gives a resolution-dependent field error.
 PROGRAM test_field_repair
-  USE globals, ONLY: phys, simpar, Mesh, refElPol
+  USE globals, ONLY: phys, simpar, Mesh, refElPol, adapt, geom
   USE reference_element, ONLY: create_reference_element
   USE magnetic_geometry_state, ONLY: equilibrium => magnetic_equilibrium, poloidal_field_fit
   USE adaptivity_field, ONLY: retain_repair_field, candidate_field_error
   USE field_repair
   USE field_repair_mesh
+  USE startup_field_repair, ONLY: prepare_startup_mesh
   USE field_repair_motion, ONLY: widen_patch
   USE solver_status
   IMPLICIT NONE
@@ -19,6 +20,7 @@ PROGRAM test_field_repair
   CALL check_rejection_at_cell_limit()
   CALL check_refined_square()
   CALL check_corner_motion()
+  CALL check_startup_policy()
   WRITE(*,*) 'FIELD_REPAIR_PASS'
 CONTAINS
   SUBROUTINE initialize_test_equilibrium()
@@ -104,6 +106,45 @@ CONTAINS
        count_wall = COUNT(refined%wall(4,:) == 10+side .AND. refined%wall(3,:) == MERGE(side,5,side<4))
        IF (count_wall == 0 .OR. count_wall /= COUNT(refined%wall(4,:) == 10+side)) ERROR STOP 'boundary tags changed'
     ENDDO
+  END SUBROUTINE
+
+  SUBROUTINE check_startup_policy()
+    REAL*8 :: coordinates(4,2)
+    INTEGER, PARAMETER :: cells(2,3) = RESHAPE([1,1,2,3,3,4],[2,3])
+    INTEGER, PARAMETER :: walls(4,2) = RESHAPE([1,2,3,4,2,3,4,1],[4,2])
+    INTEGER, PARAMETER :: flags(4) = [9,9,9,9]
+    INTEGER :: unit
+    TYPE(native_mesh_data) :: output, second
+    TYPE(solver_status_t) :: status
+
+    coordinates(:,1) = [2.d0,3.d0,3.d0,2.d0]
+    coordinates(:,2) = [0.d0,0.d0,1.d0,1.d0]
+    geom%R0 = 0.d0
+    adapt%geometry_path = ''
+    CALL prepare_startup_mesh(coordinates,cells,walls,flags,output,status)
+    IF (status%outcome /= solve_success .OR. ALLOCATED(output%xy)) ERROR STOP 'default modified the startup mesh'
+    adapt%repair_initial_mesh = .TRUE.
+    CALL prepare_startup_mesh(coordinates,cells,walls,flags,output,status)
+    IF (status%outcome /= solve_fatal .OR. ALLOCATED(output%xy)) ERROR STOP 'missing startup CAD accepted'
+
+    OPEN(NEWUNIT=unit,FILE='square.geo',STATUS='new')
+    WRITE(unit,'(A)') 'Point(1)={2,0,0}; Point(2)={3,0,0}; Point(3)={3,1,0}; Point(4)={2,1,0};', &
+         'Line(1)={1,2}; Line(2)={2,3}; Line(3)={3,4}; Line(4)={4,1};', &
+         'Curve Loop(1)={1,2,3,4}; Plane Surface(1)={1}; Physical Curve(2)={1,2,3,4}; Physical Surface(4)={1};'
+    CLOSE(unit)
+    adapt%geometry_path = 'square.geo'
+    adapt%max_elements = 512
+    CALL prepare_startup_mesh(coordinates,cells,walls,flags,output,status)
+    IF (status%outcome /= solve_success .OR. .NOT.ALLOCATED(output%xy)) ERROR STOP 'startup mesh repair failed'
+    IF (SIZE(output%cells,1) <= 2 .OR. ANY(output%flags /= 9)) ERROR STOP 'startup connectivity or wall flags lost'
+    CALL prepare_startup_mesh(output%xy,output%cells,output%boundaries,output%flags,second,status)
+    IF (status%outcome /= solve_success .OR. ALLOCATED(second%xy)) ERROR STOP 'passing startup mesh modified'
+
+    coordinates(:,2) = coordinates(:,2)+.1d0
+    CALL prepare_startup_mesh(coordinates,cells,walls,flags,second,status)
+    IF (status%outcome /= solve_fatal .OR. ALLOCATED(second%xy)) ERROR STOP 'mismatched startup CAD accepted'
+    OPEN(NEWUNIT=unit,FILE='square.geo',STATUS='old')
+    CLOSE(unit,STATUS='delete')
   END SUBROUTINE
 
   SUBROUTINE check_corner_motion()

@@ -1283,6 +1283,7 @@ CONTAINS
            SIZE(adapt%gradient_fields),'gradient_fields')
       CALL HDF5_logical_saving(group_id2, adapt%velocity_local_sound, 'velocity_local_sound')
       CALL HDF5_logical_saving(group_id2, adapt%limit_transfer, 'limit_transfer')
+      CALL HDF5_logical_saving(group_id2, adapt%repair_initial_mesh, 'repair_initial_mesh')
       CALL HDF5_real_saving(group_id2, adapt%projection_recovery_distance_ratio, &
            'projection_recovery_distance_ratio')
       CALL HDF5_group_close(group_id2, ierr)

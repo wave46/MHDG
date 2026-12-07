@@ -58,13 +58,15 @@ CONTAINS
     CALL transfer%apply(u1, u2, q1, q2)
   END SUBROUTINE projectSolutionDifferentMeshes_general_arrays
 
-  SUBROUTINE build_mesh_transfer(this, old_connectivity, old_coordinates, new_connectivity, new_coordinates)
+  SUBROUTINE build_mesh_transfer(this, old_connectivity, old_coordinates, new_connectivity, new_coordinates, parents)
     CLASS(mesh_transfer_t), INTENT(INOUT) :: this
     INTEGER, INTENT(IN) :: old_connectivity(:,:), new_connectivity(:,:)
     REAL*8, INTENT(IN) :: old_coordinates(:,:), new_coordinates(:,:)
     REAL*8 :: target_points(SIZE(new_connectivity),2), reference_points(SIZE(new_connectivity),2)
     INTEGER :: point_elements(SIZE(new_connectivity)), nearest_elements(SIZE(new_connectivity))
     REAL*8 :: nearest_distances(SIZE(new_connectivity)), nearest_sizes(SIZE(new_connectivity))
+    INTEGER, OPTIONAL, INTENT(IN) :: parents(:)
+    INTEGER, ALLOCATABLE :: exact_nodes(:)
     INTEGER :: global_missing
 
     CALL this%clear()
@@ -74,7 +76,13 @@ CONTAINS
 
     point_elements = 0
     reference_points = HUGE(1.d0)
-    CALL assign_linear_projection_candidates(target_points, old_connectivity, old_coordinates, point_elements, &
+    IF (PRESENT(parents)) THEN
+       IF (SIZE(parents) /= SIZE(new_connectivity,1) .OR. ANY(parents < 1) .OR. ANY(parents > SIZE(old_connectivity,1))) &
+            ERROR STOP 'Invalid checkpoint parents for startup projection'
+       ALLOCATE(exact_nodes(SIZE(point_elements)),source=0)
+       CALL locate_in_parent_cells(parents,target_points,old_connectivity,old_coordinates,point_elements,reference_points,exact_nodes)
+    ENDIF
+    IF (ANY(point_elements == 0)) CALL assign_linear_projection_candidates(target_points, old_connectivity, old_coordinates, point_elements, &
          reference_points)
     IF(ANY(point_elements .EQ. 0)) THEN
        CALL assign_curved_projection_candidates(target_points, old_connectivity, old_coordinates, point_elements, &
@@ -96,7 +104,7 @@ CONTAINS
     this%nodes_per_element = SIZE(old_connectivity,2)
     this%old_points = SIZE(old_connectivity)
     this%new_points = SIZE(new_connectivity)
-    CALL cache_projection_weights(this, reference_points, point_elements, SIZE(old_connectivity,1))
+    CALL cache_projection_weights(this, reference_points, point_elements, SIZE(old_connectivity,1),exact_nodes)
   END SUBROUTINE build_mesh_transfer
 
   SUBROUTINE apply_mesh_transfer_to_pointers(this, u_old, u_new, q_old, q_new)
@@ -151,6 +159,33 @@ CONTAINS
     this%old_points = 0
     this%new_points = 0
   END SUBROUTINE clear_mesh_transfer
+
+  ! An HDG field can jump across a shared face. During local repair its parent
+  ! selects the donor side. Moved nodes outside the parent use the normal search.
+  SUBROUTINE locate_in_parent_cells(parents,targets,cells,xy,owners,reference,exact_nodes)
+    INTEGER, INTENT(IN) :: parents(:),cells(:,:)
+    REAL*8, INTENT(IN) :: targets(:,:),xy(:,:)
+    INTEGER, INTENT(INOUT) :: owners(:),exact_nodes(:)
+    REAL*8, INTENT(INOUT) :: reference(:,:)
+    REAL*8 :: parent_xy(SIZE(cells,2),2),roundoff
+    INTEGER :: element,parent,node,point
+    LOGICAL :: owned
+    DO element = 1,SIZE(parents)
+       parent = parents(element)
+       parent_xy = xy(cells(parent,:),:)
+       roundoff = 8*EPSILON(1.d0)*MAX(1.d0,MAXVAL(ABS(parent_xy)))
+       DO node = 1,SIZE(cells,2)
+          point = (element-1)*SIZE(cells,2)+node
+          IF (MAXVAL(ABS(targets(point,:)-parent_xy(node,:))) <= roundoff) THEN
+             exact_nodes(point) = node
+             owners(point) = parent
+          ELSE
+             CALL confirm_curved_element_ownership(targets(point,:),parent_xy,reference(point,:),owned)
+             IF (owned) owners(point) = parent
+          ENDIF
+       ENDDO
+    ENDDO
+  END SUBROUTINE
 
   SUBROUTINE assign_linear_projection_candidates(target_points, old_connectivity, old_coordinates, point_elements, &
        reference_points)
@@ -355,33 +390,61 @@ CONTAINS
     ENDDO
   ENDSUBROUTINE report_unmatched_projection_points
 
-  SUBROUTINE cache_projection_weights(this, reference_points, point_elements, old_elements)
+  SUBROUTINE cache_projection_weights(this,reference_points,point_elements,old_elements,exact_nodes)
     CLASS(mesh_transfer_t), INTENT(INOUT) :: this
     REAL*8, INTENT(IN) :: reference_points(:,:)
-    INTEGER, INTENT(IN) :: point_elements(:), old_elements
+    INTEGER, INTENT(IN) :: point_elements(:),old_elements
+    INTEGER, OPTIONAL, INTENT(IN) :: exact_nodes(:)
     REAL*8, ALLOCATABLE :: shape_functions(:,:,:)
-    INTEGER, ALLOCATABLE :: indices(:)
-    INTEGER :: element, first_point, last_point
+    INTEGER, ALLOCATABLE :: slots(:)
+    INTEGER :: element,slot,start,finish,node
 
-    ALLOCATE(this%element_offsets(old_elements+1), this%point_indices(this%new_points))
+    CALL group_points_by_donor(this,point_elements,old_elements)
     ALLOCATE(this%weights(this%nodes_per_element,this%new_points))
-    first_point = 1
-    DO element = 1, old_elements
-       this%element_offsets(element) = first_point
-       CALL find_matching_indices(point_elements, element, indices)
-       last_point = first_point+SIZE(indices)-1
-       IF (SIZE(indices) > 0) THEN
-          ALLOCATE(shape_functions(this%nodes_per_element,SIZE(indices),3))
-          shape_functions = 0.d0
-          CALL compute_shape_functions_at_points(refElPol, reference_points(indices,:), shape_functions)
-          this%point_indices(first_point:last_point) = indices
-          this%weights(:,first_point:last_point) = shape_functions(:,:,1)
-          DEALLOCATE(shape_functions)
+    DO element = 1,old_elements
+       start = this%element_offsets(element)
+       finish = this%element_offsets(element+1)-1
+       IF (finish < start) CYCLE
+       slots = [(slot,slot=start,finish)]
+       IF (PRESENT(exact_nodes)) THEN
+          DO slot = start,finish
+             node = exact_nodes(this%point_indices(slot))
+             IF (node == 0) CYCLE
+             this%weights(:,slot) = 0.d0
+             this%weights(node,slot) = 1.d0
+          ENDDO
+          slots = PACK(slots,exact_nodes(this%point_indices(slots))==0)
        ENDIF
-       first_point = last_point+1
+       IF (SIZE(slots)==0) CYCLE
+       ALLOCATE(shape_functions(this%nodes_per_element,SIZE(slots),3),source=0.d0)
+       CALL compute_shape_functions_at_points(refElPol,reference_points(this%point_indices(slots),:),shape_functions)
+       this%weights(:,slots) = shape_functions(:,:,1)
+       DEALLOCATE(shape_functions)
     ENDDO
-    this%element_offsets(old_elements+1) = first_point
   END SUBROUTINE cache_projection_weights
+
+  SUBROUTINE group_points_by_donor(this,point_elements,old_elements)
+    CLASS(mesh_transfer_t), INTENT(INOUT) :: this
+    INTEGER, INTENT(IN) :: point_elements(:),old_elements
+    INTEGER :: next_slot(old_elements),point,element
+    ! Group targets by donor in their original order, in one pass over the points.
+    ALLOCATE(this%element_offsets(old_elements+1),source=0)
+    DO point = 1,this%new_points
+       element = point_elements(point)
+       this%element_offsets(element+1) = this%element_offsets(element+1)+1
+    ENDDO
+    this%element_offsets(1) = 1
+    DO element = 1,old_elements
+       this%element_offsets(element+1) = this%element_offsets(element+1)+this%element_offsets(element)
+    ENDDO
+    next_slot = this%element_offsets(:old_elements)
+    ALLOCATE(this%point_indices(this%new_points))
+    DO point = 1,this%new_points
+       element = point_elements(point)
+       this%point_indices(next_slot(element)) = point
+       next_slot(element) = next_slot(element)+1
+    ENDDO
+  END SUBROUTINE
 
   SUBROUTINE apply_mesh_transfer_fields(this, u_old, u_new, q_old, q_new)
     CLASS(mesh_transfer_t), INTENT(IN) :: this
@@ -471,21 +534,6 @@ CONTAINS
     linear_triangle_size = MIN(SQRT(SUM((vertices(1,:)-vertices(2,:))**2)), &
          SQRT(SUM((vertices(1,:)-vertices(3,:))**2)), SQRT(SUM((vertices(2,:)-vertices(3,:))**2)))
   ENDFUNCTION linear_triangle_size
-
-  PURE SUBROUTINE find_matching_indices(values, target_value, indices)
-    INTEGER, INTENT(IN)                    :: values(:), target_value
-    INTEGER, ALLOCATABLE, INTENT(OUT)      :: indices(:)
-    INTEGER                                :: point, match
-
-    ALLOCATE(indices(COUNT(values .EQ. target_value)))
-    match = 1
-    DO point = 1, SIZE(values)
-       IF(values(point) .EQ. target_value) THEN
-          indices(match) = point
-          match = match+1
-       ENDIF
-    ENDDO
-  ENDSUBROUTINE find_matching_indices
 
   SUBROUTINE unpack_flat_solution(flat_values, values)
     REAL*8, INTENT(IN)                     :: flat_values(:)

@@ -55,6 +55,27 @@ PROGRAM test_projection_recovery
   IF (MAXVAL(ABS(q_new(1::2)-7.d0)) > 1.d-7 .OR. &
       MAXVAL(ABS(q_new(2::2)-11.d0)) > 1.d-7) ERROR STOP 'Gradient transfer changed'
   CALL transfer%clear()
+  CALL check_dg_parent_side()
   IF (MPIvar%glob_id == 0) WRITE(*,'(A)') 'PROJECTION_RECOVERY_PASS'
   CALL MPI_FINALIZE(ierr)
+CONTAINS
+  SUBROUTINE check_dg_parent_side()
+    REAL*8 :: coordinates(2*nodes,2), donor(2*nodes), projected(2*nodes), targets(2*nodes,2)
+    INTEGER :: cells(2,nodes), local_node
+    cells(1,:) = [(local_node,local_node=1,nodes)]
+    cells(2,:) = nodes+cells(1,:)
+    coordinates(:nodes,:) = old_coordinates
+    coordinates(nodes+1:,1) = 1.d0-old_coordinates(:,1)
+    coordinates(nodes+1:,2) = 4.d0-old_coordinates(:,2)
+    donor(:nodes) = 1.d0
+    donor(nodes+1:) = 3.d0
+    targets = coordinates
+    ! Shrink the second triangle toward its first diagonal vertex. Its edge
+    ! nodes are shared geometrically, but retain the second parent's DG value.
+    targets(nodes+1:,:) = .5d0*(coordinates(nodes+1:,:)+SPREAD(coordinates(nodes+2,:),1,nodes))
+    CALL transfer%build(cells,coordinates,cells,targets,[1,2])
+    CALL transfer%apply(donor,projected)
+    IF (ANY(projected(:nodes) /= donor(:nodes))) ERROR STOP 'Unchanged donor values differ'
+    IF (MAXVAL(ABS(projected(nodes+1:)-3.d0)) > 1.d-10) ERROR STOP 'Shared-face node used the wrong checkpoint parent'
+  END SUBROUTINE
 END PROGRAM test_projection_recovery

@@ -113,11 +113,16 @@ pass the field check. An exhausted repair leaves the donor available and
 reports the failing location in metres. The log gives the check time and,
 for an accepted repair, the added triangles and final field discrepancy.
 
-The repair runs when MHDG generates an adaptive mesh candidate. A mesh supplied
-at startup, including one embedded in a checkpoint, goes directly through
-initialization. With adaptivity off, a discrepancy above 5% can therefore go
-undetected. A reconstructed poloidal fraction above unity beyond roundoff
-still triggers the field-direction error during evaluation.
+### Checking the initial mesh
+
+With `field_direction_from_element_flux = .true.`, MHDG checks the initial
+or restart mesh even with adaptivity off. By default, a poloidal-field error
+above 5% prints a warning and the run continues. An invalid mapping, invalid
+field or physically impossible poloidal fraction stops the run before assembly.
+
+To allow one-time repair, set `repair_initial_mesh = .true.` in `ADAPT_LST`
+and point `geometry_path` to the matching Gmsh geometry. If repair fails, the
+run stops. Use `readMeshFromSol = .true.` to resume from a repaired checkpoint.
 
 ## Single-file HDF5 format
 

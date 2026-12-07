@@ -6,16 +6,17 @@ MODULE field_repair
   USE field_repair_motion, ONLY: widen_patch
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: check_adaptive_field, field_repair_exhausted
+  PUBLIC :: check_adaptive_field, repair_initial_field, check_initial_field, field_repair_exhausted
 
   INTEGER, PARAMETER :: field_repair_exhausted = -501
   INTEGER, PARAMETER :: max_openings = 6, bisection_budgets(2) = [6, 10]
-  REAL*8, PARAMETER :: tolerance = .05d0
+  REAL*8, PARAMETER, PUBLIC :: field_tolerance = .05d0
 
   ! Shared by all patches on one candidate. Lengths are in metres.
   TYPE mesh_repair_context
      TYPE(triangle_basis) :: basis
      REAL*8 :: radial_shift, minimum_altitude
+     LOGICAL :: allow_fixed_vertex_trial = .FALSE.
      INTEGER :: cell_limit
   END TYPE
 
@@ -60,16 +61,10 @@ CONTAINS
     context%radial_shift = MERGE(geom%R0,0.d0,MINVAL(mesh%xy(:,1,:)) < 1.d-6)
     mesh%error = -1
     CALL evaluate_pending_cells(mesh,context,summary)
-    CALL cpu_time(checked)
-    WRITE(*,'(A,I0,A,I0,A,ES11.4,A,I0,A,I0,A,F8.2)') 'Adaptive magnetic check: cells=',SIZE(mesh%error), &
-         ', failed=',COUNT(mesh%error > tolerance),', worst relative poloidal field error=',summary%max_relative, &
-         ', Bpol above Btotal=',summary%impossible,', invalid samples or maps=',summary%invalid,', CPU seconds=',checked-started
-    IF (ALL(mesh%error <= tolerance)) RETURN
-
-    DO WHILE (ANY(mesh%error > tolerance))
-       CALL repair_worst_patch(mesh,context,status)
-       IF (status%outcome /= solve_success) RETURN
-    ENDDO
+    CALL report_check('Adaptive',mesh%error,summary,started)
+    IF (ALL(mesh%error <= field_tolerance)) RETURN
+    CALL repair_failing_cells(mesh,context,status)
+    IF (status%outcome /= solve_success) RETURN
     CALL write_candidate(path,context%basis,mesh,io_status)
     IF (io_status /= 0) THEN
        status = solver_status_t(solve_retry,io_status,'Could not save the repaired magnetic mesh')
@@ -78,6 +73,81 @@ CONTAINS
     CALL cpu_time(checked)
     WRITE(*,'(A,ES11.4,A,F8.2)') 'Repaired mesh: maximum relative poloidal field error=',MAXVAL(mesh%error), &
          ', CPU seconds=',checked-started
+  END SUBROUTINE
+
+  ! Audit the actual incoming Fekete nodes before allocating a repair candidate.
+  SUBROUTINE check_initial_field(x,cells,errors,unsafe)
+    REAL*8, INTENT(IN) :: x(:,:)
+    INTEGER, INTENT(IN) :: cells(:,:)
+    REAL*8, ALLOCATABLE, INTENT(OUT) :: errors(:)
+    LOGICAL, INTENT(OUT) :: unsafe
+    TYPE(field_check_summary) :: summary
+    REAL*8 :: started
+    INTEGER :: cell
+    CALL cpu_time(started)
+    ALLOCATE(errors(SIZE(cells,1)))
+    DO cell = 1,SIZE(cells,1)
+       errors(cell) = cell_score(x(cells(cell,:),:),summary)
+    ENDDO
+    unsafe = summary%impossible + summary%invalid > 0
+    CALL report_check('Startup',errors,summary,started)
+  END SUBROUTINE
+
+  ! The startup mesh already contains solver nodes in physical R,Z.
+  SUBROUTINE repair_initial_field(x,cells,boundaries,flags,errors,hmin,limit,repaired,status)
+    REAL*8, INTENT(IN) :: x(:,:), errors(:), hmin
+    INTEGER, INTENT(IN) :: cells(:,:), boundaries(:,:), flags(:), limit
+    TYPE(candidate_mesh), INTENT(OUT) :: repaired
+    TYPE(solver_status_t), INTENT(OUT) :: status
+    TYPE(mesh_repair_context) :: context
+    INTEGER :: cell
+
+    status = solver_status_t()
+    IF (.NOT.repair_field_available() .OR. refElPol%elemType /= 0) THEN
+       status = solver_status_t(solve_retry,0,'Startup magnetic repair requires a grid equilibrium and triangular mesh')
+       RETURN
+    ENDIF
+    context%minimum_altitude = hmin
+    context%cell_limit = limit
+    context%allow_fixed_vertex_trial = .TRUE.
+    context%radial_shift = 0.d0
+    CALL init_basis(context%basis,refElPol%nDeg,solver_nodes=.TRUE.)
+    repaired%vertex = TRANSPOSE(cells(:,1:3))
+    ALLOCATE(repaired%xy(SIZE(cells,2),2,SIZE(cells,1)),repaired%error(SIZE(cells,1)),repaired%changed(SIZE(cells,1)))
+    DO cell = 1,SIZE(cells,1)
+       repaired%xy(:,:,cell) = x(cells(cell,:),:)
+    ENDDO
+    ALLOCATE(repaired%tags(2,SIZE(cells,1)),source=0)
+    repaired%tags(1,:) = [(cell,cell=1,SIZE(cells,1))] ! Retain each child's checkpoint parent.
+    ALLOCATE(repaired%wall(4,SIZE(flags)),source=0)
+    repaired%wall(1,:) = boundaries(:,1)
+    repaired%wall(2,:) = boundaries(:,SIZE(boundaries,2))
+    repaired%wall(3,:) = flags
+    repaired%changed = .FALSE.
+    repaired%error = errors
+    CALL repair_failing_cells(repaired,context,status)
+  END SUBROUTINE
+
+  SUBROUTINE report_check(label,errors,summary,started)
+    CHARACTER(*), INTENT(IN) :: label
+    REAL*8, INTENT(IN) :: errors(:),started
+    TYPE(field_check_summary), INTENT(IN) :: summary
+    REAL*8 :: finished
+    CALL cpu_time(finished)
+    WRITE(*,'(A,I0,A,I0,A,ES11.4,A,I0,A,I0,A,F8.2)') TRIM(label)//' magnetic check: cells=',SIZE(errors), &
+         ', failed=',COUNT(errors > field_tolerance),', worst relative poloidal field error=',summary%max_relative, &
+         ', Bpol above Btotal=',summary%impossible,', invalid samples or maps=',summary%invalid,', CPU seconds=',finished-started
+  END SUBROUTINE
+
+  SUBROUTINE repair_failing_cells(mesh,context,status)
+    TYPE(candidate_mesh), INTENT(INOUT) :: mesh
+    TYPE(mesh_repair_context), INTENT(IN) :: context
+    TYPE(solver_status_t), INTENT(OUT) :: status
+    status = solver_status_t()
+    DO WHILE (ANY(mesh%error > field_tolerance))
+       CALL repair_worst_patch(mesh,context,status)
+       IF (status%outcome /= solve_success) RETURN
+    ENDDO
   END SUBROUTINE
 
   SUBROUTINE repair_worst_patch(mesh,context,status)
@@ -92,7 +162,7 @@ CONTAINS
     LOGICAL :: accepted
 
     status = solver_status_t()
-    failing = mesh%error > tolerance
+    failing = mesh%error > field_tolerance
     worst = MAXLOC(mesh%error,DIM=1)
     CALL select_patch(mesh,failing,context%minimum_altitude,worst,patch)
     openings = MERGE(max_openings,1,SIZE(patch%movable_vertices)>0)
@@ -110,6 +180,20 @@ CONTAINS
           RETURN
        ENDDO
     ENDDO
+    ! On an incoming mesh, a regular cell can underresolve the equilibrium.
+    ! Widening such a cell may be impossible even though bisection suffices.
+    IF (context%allow_fixed_vertex_trial .AND. SIZE(patch%movable_vertices)>0) THEN
+       trial = mesh
+       DEALLOCATE(patch%movable_vertices)
+       ALLOCATE(patch%movable_vertices(0))
+       CALL try_opening(trial,context,patch,failing,patch%initial_height,MAXVAL(bisection_budgets),rounds,min_height,accepted)
+       IF (accepted) THEN
+          WRITE(*,'(A,I0,A,I0)') 'Startup magnetic repair with fixed vertices: bisection rounds=',rounds, &
+               ', added cells=',SIZE(trial%error)-SIZE(mesh%error)
+          CALL move_mesh(trial,mesh)
+          RETURN
+       ENDIF
+    ENDIF
     status = solver_status_t(solve_retry,field_repair_exhausted,'')
     WRITE(status%message,'(A,I0,A,ES11.4,A,2ES13.5)') 'Adaptive magnetic repair exhausted: cell ',worst, &
          ', score ',mesh%error(worst),', corner R,Z [m] ',mesh%xy(1,:,worst)+[context%radial_shift,0.d0]
@@ -137,7 +221,7 @@ CONTAINS
     IF (.NOT.feasible) RETURN
     DO rounds = 0,budget
        CALL evaluate_pending_cells(trial,context)
-       needs_split = trial%changed .AND. trial%error > tolerance
+       needs_split = trial%changed .AND. trial%error > field_tolerance
        IF (.NOT.ANY(needs_split)) THEN
           accepted = patch_geometry_passes(trial,context,min_height)
           RETURN
@@ -169,26 +253,30 @@ CONTAINS
     TYPE(candidate_mesh), INTENT(INOUT) :: mesh
     TYPE(mesh_repair_context), INTENT(IN) :: context
     TYPE(field_check_summary), OPTIONAL, INTENT(OUT) :: summary
-    REAL*8 :: nodes(SIZE(context%basis%bary,1),2), error
+    REAL*8 :: nodes(SIZE(context%basis%bary,1),2)
     INTEGER :: cell
-    LOGICAL :: possible
 
     DO cell = 1,SIZE(mesh%error)
        IF (mesh%error(cell) >= 0) CYCLE
        nodes = map_nodes(context%basis%to_solver,mesh%xy(:,:,cell))
        nodes(:,1) = nodes(:,1) + context%radial_shift
-       error = candidate_field_error(nodes,possible)
-       IF (PRESENT(summary)) THEN
-          summary%max_relative = MAX(summary%max_relative,error)
-          IF (.NOT.possible) summary%impossible = summary%impossible + 1
-          IF (error < 0) summary%invalid = summary%invalid + 1
-       ENDIF
-       ! Rank an invalid mapping or an impossible poloidal fraction above tolerance.
-       IF (error < 0) error = HUGE(1.d0)
-       IF (.NOT.possible) error = MAX(1.d0,error)
-       mesh%error(cell) = error
+       mesh%error(cell) = cell_score(nodes,summary)
     ENDDO
   END SUBROUTINE
+
+  REAL*8 FUNCTION cell_score(nodes,summary) RESULT(error)
+    REAL*8, INTENT(IN) :: nodes(:,:)
+    TYPE(field_check_summary), OPTIONAL, INTENT(INOUT) :: summary
+    LOGICAL :: possible
+    error = candidate_field_error(nodes,possible)
+    IF (PRESENT(summary)) THEN
+       summary%max_relative = MAX(summary%max_relative,error)
+       IF (.NOT.possible) summary%impossible = summary%impossible + 1
+       IF (error < 0) summary%invalid = summary%invalid + 1
+    ENDIF
+    IF (error < 0) error = HUGE(1.d0)
+    IF (.NOT.possible) error = MAX(1.d0,error)
+  END FUNCTION
 
   SUBROUTINE select_patch(mesh,failing,hmin,seed,patch)
     TYPE(candidate_mesh), INTENT(IN) :: mesh

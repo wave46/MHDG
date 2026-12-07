@@ -310,9 +310,10 @@ CONTAINS
     END IF
   END SUBROUTINE initialize_magnetic_field
 
-  SUBROUTINE load_magnetic_field_Jtor(frame)
+  SUBROUTINE load_magnetic_field_Jtor(frame,startup_check)
       INTEGER, OPTIONAL, INTENT(IN) :: frame
-      CALL load_magnetic_field(frame)
+      LOGICAL, OPTIONAL, INTENT(IN) :: startup_check
+      CALL load_magnetic_field(frame,startup_check)
       IF (switch%ohmicsrc) CALL set_toroidal_current(frame)
       IF (uses_equilibrium_grid()) CALL report_equilibrium_ranges()
   ENDSUBROUTINE load_magnetic_field_Jtor
@@ -351,8 +352,9 @@ CONTAINS
   !**********************************************
   ! Load magnetic field in phys
   !**********************************************
-  SUBROUTINE load_magnetic_field(frame)
+  SUBROUTINE load_magnetic_field(frame,startup_check)
     INTEGER, OPTIONAL, INTENT(IN) :: frame
+    LOGICAL, OPTIONAL, INTENT(IN) :: startup_check
 
     CALL reset_magnetic_geometry_state()
     phys%B = 0.
@@ -372,7 +374,7 @@ CONTAINS
        ! Magnetic field loaded from file in a cartesian grid
        ! Interpolation is needed
        IF (input%field_from_grid) THEN
-          CALL load_magnetic_field_grid(frame)
+          CALL load_magnetic_field_grid(frame,startup_check)
        ELSE
           IF (MPIvar%glob_id == 0) THEN
              WRITE (6, *) 'WARNING: node-based equilibrium input has no PR03 topology cache; using stored magnetic data.'
@@ -511,8 +513,9 @@ CONTAINS
   !***********************************************************************
   ! Magnetic field loaded by a hdf5 file in a cartesian grid
   !***********************************************************************
-  SUBROUTINE load_magnetic_field_grid(frame)
+  SUBROUTINE load_magnetic_field_grid(frame,startup_check)
     INTEGER, OPTIONAL, INTENT(IN) :: frame
+    LOGICAL, OPTIONAL, INTENT(IN) :: startup_check
 
 
 
@@ -533,7 +536,7 @@ CONTAINS
 
     REAL*8                            :: q_cyl, omega,a
     REAL*8                            :: alpha
-    LOGICAL                           :: restart_mismatch
+    LOGICAL                           :: retain_grid, restart_mismatch
 
 
 
@@ -651,7 +654,9 @@ CONTAINS
        END DO
 #endif
     END DO
-    IF (input%field_direction_from_element_flux .AND. adapt%adaptivity .AND. MPIvar%glob_id==0) THEN
+    retain_grid = adapt%adaptivity
+    IF (PRESENT(startup_check)) retain_grid = retain_grid .OR. startup_check
+    IF (input%field_direction_from_element_flux .AND. retain_grid .AND. MPIvar%glob_id==0) THEN
        CALL retain_repair_field(Bphi2D,Bphi_dx2D,Bphi_dy2D,Bphi_dxy2D)
     ELSE
        DEALLOCATE(Bphi_dx2D,Bphi_dy2D,Bphi_dxy2D)
