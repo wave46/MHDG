@@ -22,6 +22,7 @@ import h5py
 FEKETE = "positionFeketeNodesTri2D.h5"
 PUFF = "simulation_parameters/physics/puff"
 TIME = "simulation_parameters/time"
+DEFAULT_RELATIVE_STEP = 0.30
 
 
 def scan(args, root, launcher):
@@ -46,13 +47,29 @@ def scan(args, root, launcher):
                      fekete=str(args.fekete), lower=args.lower, upper=args.upper, step=args.step,
                      min_step=args.min_step, max_step=args.max_step,
                      template_sha256=hashlib.sha256(render_param("@PUFF@").encode()).hexdigest())
+    state_path = root / "scan.json"
+    state = json.loads(state_path.read_text()) if state_path.exists() else None
+    relative_step = args.relative_step
+    absolute_options = (args.step, args.min_step, args.max_step)
+    # Older manifests store their step in particles/s, including when it was implicit.
+    resume_absolute = state is not None and "relative_step" not in state["config"]
+    if relative_step is None and all(option is None for option in absolute_options) and (
+        args.max_relative_step is not None or (seed_puff > 0 and not resume_absolute)
+    ):
+        maximum = args.max_relative_step if args.max_relative_step is not None else 1
+        relative_step = min(maximum, max(DEFAULT_RELATIVE_STEP, args.min_relative_step or 0))
+    relative = relative_step is not None
+    if relative:
+        if seed_puff == 0:
+            raise ValueError("Use an absolute step when the seed puff is zero")
+        signature["relative_step"] = relative_step
+        if args.max_relative_step is not None:
+            signature["max_relative_step"] = args.max_relative_step
     if args.min_relative_step is not None:
         signature["min_relative_step"] = args.min_relative_step
     if args.fallback:
         signature["fallback"] = args.fallback
-    state_path = root / "scan.json"
-    if state_path.exists():
-        state = json.loads(state_path.read_text())
+    if state is not None:
         if state["config"] != signature:
             raise ValueError("Scan settings changed. Use the original settings or a new --output directory.")
     else:
@@ -80,7 +97,7 @@ def scan(args, root, launcher):
                     dt = saved["proposed_dt_seconds"] if saved else args.fallback["dt0"]
                     print(f"  Timestep proposal {dt:g} s, horizon {args.fallback['t_final']:g} s")
             elif branch["status"] == "pending":
-                puff, _, _ = next_puff(branch, args.min_relative_step)
+                puff, _, _ = next_puff(branch, relative, args.min_relative_step)
                 print(f"{direction}: would try {puff:g} from {branch['checkpoint']}")
             else:
                 print(f"{direction}: {branch['status']}")
@@ -118,10 +135,12 @@ def scan(args, root, launcher):
             continue
 
         if recovery:
-            puff, distance = recovery["puff"], recovery["distance"]
+            puff, increment = recovery["puff"], recovery["distance"]
+            if relative:
+                increment /= branch["puff"]
             restart = recovery["checkpoint"]["solution"]
         else:
-            puff, distance, minimum = next_puff(branch, args.min_relative_step)
+            puff, increment, minimum = next_puff(branch, relative, args.min_relative_step)
             restart = branch["checkpoint"]
         if not Path(restart).is_file():
             raise ValueError(f"Missing accepted restart {restart}")
@@ -145,20 +164,21 @@ def scan(args, root, launcher):
         if recovery:
             attempt["stage"] = "steady_retry"
         if status == "accepted":
-            step = distance if recovery else 1.5 * distance
+            step = increment if recovery else 1.5 * increment
             branch.update(puff=puff, checkpoint=solution, step=min(branch["maximum"], step),
                           status="bound reached" if puff == branch["bound"] else "pending")
         elif status == "steady_retry_failed":
             branch["status"] = status
-        elif status == "rejected" and distance <= minimum:
+        elif status == "rejected" and increment <= minimum:
             if args.fallback:
+                distance = increment * branch["puff"] if relative else increment
                 branch.setdefault("fallbacks", []).append(dict(
                     status="transient_pending", puff=puff, distance=distance, seed=restart,
                     failed_attempt=work.name, launches=[]))
             else:
                 branch["status"] = "minimum step rejected"
         elif status == "rejected":
-            branch["step"] = max(minimum, distance / 2)
+            branch["step"] = max(minimum, increment / 2)
         if status != "error":
             state["next_direction"] = other
         save_state(state_path, state)
@@ -357,34 +377,47 @@ def advance_transient(root, command, direction, recovery, render, t_final, cap, 
 
 
 def start_state(args, signature, seed_puff):
+    relative_step = signature.get("relative_step")
+    if relative_step is not None:
+        minimum = args.min_relative_step if args.min_relative_step is not None else relative_step / 16
+        maximum = args.max_relative_step if args.max_relative_step is not None else min(4 * relative_step, 1)
+        if not 0 < minimum <= relative_step <= maximum <= 1:
+            raise ValueError("Require 0 < min-relative-step <= relative-step <= max-relative-step <= 1")
+        if args.lower == 0 and maximum < 1:
+            raise ValueError("To reach zero puff, use max-relative-step=1 or an absolute step")
     branches = {}
     for name, bound in (("down", args.lower), ("up", args.upper)):
         span = abs(bound - seed_puff)
-        step = args.step
-        if step is None:
-            step = max(span / 8, args.min_step or 0)
-            if args.max_step is not None:
-                step = min(step, args.max_step)
-        minimum = args.min_step if args.min_step is not None else step / 16
-        maximum = args.max_step if args.max_step is not None else step * 4
-        if span and not 0 < minimum <= step <= maximum < math.inf:
-            raise ValueError(f"{name}: require 0 < min-step <= step <= max-step")
+        if relative_step is not None:
+            step = relative_step
+        else:
+            step = args.step
+            if step is None:
+                step = max(span / 8, args.min_step or 0)
+                if args.max_step is not None:
+                    step = min(step, args.max_step)
+            minimum = args.min_step if args.min_step is not None else step / 16
+            maximum = args.max_step if args.max_step is not None else step * 4
+            if span and not 0 < minimum <= step <= maximum < math.inf:
+                raise ValueError(f"{name}: require 0 < min-step <= step <= max-step")
         branches[name] = dict(puff=seed_puff, checkpoint=str(args.seed), bound=bound,
                               step=step, minimum=minimum, maximum=maximum,
                               status="pending" if span else "bound reached")
     return dict(config=signature, next_direction="down", branches=branches, attempts=[])
 
 
-def next_puff(branch, min_relative_step):
+def next_puff(branch, relative, min_relative_step):
     current, bound = branch["puff"], branch["bound"]
+    scale = current if relative else 1
     minimum = branch["minimum"]
-    if min_relative_step is not None:
+    if not relative and min_relative_step is not None:
         minimum = min_relative_step * (current or bound)
     step = min(branch["maximum"], max(branch["step"], minimum))
     change = bound - current
-    if abs(change) <= step:
-        return bound, abs(change), minimum
-    puff = current + math.copysign(step, change)
+    distance = abs(change) / scale
+    if distance <= step:
+        return bound, distance, minimum
+    puff = current + math.copysign(step * scale, change)
     if puff == current:
         raise ValueError(f"Puff increment is below solver precision at {puff:g}")
     return puff, step, minimum
@@ -563,8 +596,8 @@ def read_config(path):
         raise ValueError("The scan configuration supports only [scan] and [fallback]")
     scan_settings = dict(config["scan"]) if "scan" in config else {}
     paths = {"exe", "param", "seed", "output", "mesh", "fekete"}
-    allowed = paths | {"lower", "upper", "step", "min_step", "min_relative_step", "max_step",
-                       "max_attempts", "launcher"}
+    allowed = paths | {"lower", "upper", "step", "min_step", "max_step", "relative_step",
+                       "min_relative_step", "max_relative_step", "max_attempts", "launcher"}
     if unknown := scan_settings.keys() - allowed:
         raise ValueError(f"Unknown [scan] options: {', '.join(sorted(unknown))}")
     for key in paths & scan_settings.keys():
@@ -604,11 +637,13 @@ def main():
     parser.add_argument("--output", type=Path, help="scan directory, reused to resume")
     parser.add_argument("--lower", type=float, help="lower puff bound in particles/s")
     parser.add_argument("--upper", type=float, help="upper puff bound in particles/s")
-    parser.add_argument("--step", type=float, help="initial step, default one eighth of each branch span")
+    parser.add_argument("--step", type=float, help="initial absolute step in particles/s")
+    parser.add_argument("--relative-step", type=float, help="initial step as a fraction of the last accepted puff (default 0.30)")
     minimum = parser.add_mutually_exclusive_group()
     minimum.add_argument("--min-step", type=float, help="absolute minimum step, default initial step / 16")
     minimum.add_argument("--min-relative-step", type=float, help="minimum step as a fraction of the last accepted puff")
     parser.add_argument("--max-step", type=float, help="maximum step, default initial step * 4")
+    parser.add_argument("--max-relative-step", type=float, help="maximum step as a fraction of puff (default min(4 * relative-step, 1))")
     parser.add_argument("--max-attempts", type=int, help="maximum launches this invocation (default unlimited)")
     parser.add_argument("--mesh", type=Path, help="mesh argument, defaults to seed when using its embedded mesh")
     parser.add_argument("--fekete", type=Path, help=f"{FEKETE} path, detected automatically if omitted")
@@ -627,9 +662,13 @@ def main():
             parser.error("supply " + ", ".join(f"--{key}" for key in missing) + " or set them in [scan]")
         if args.min_step is not None and args.min_relative_step is not None:
             parser.error("choose either --min-step or --min-relative-step, including [scan] settings")
+        absolute = (args.step, args.min_step, args.max_step)
+        relative = (args.relative_step, args.max_relative_step)
+        if any(value is not None for value in absolute) and any(value is not None for value in relative):
+            parser.error("choose either absolute step settings or --relative-step and --max-relative-step")
         if not args.dry_run and args.launcher is None and not os.environ.get("SLURM_JOB_ID"):
             raise ValueError("Run this wrapper inside an sbatch allocation or pass --launcher for a local run")
-        numbers = (args.lower, args.upper, args.step, args.min_step, args.min_relative_step, args.max_step)
+        numbers = (args.lower, args.upper, args.min_relative_step, *absolute, *relative)
         if any(number is not None and not math.isfinite(number) for number in numbers):
             raise ValueError("Scan bounds and step sizes must be finite")
         if args.min_relative_step is not None and args.min_relative_step <= 0:

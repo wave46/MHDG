@@ -244,14 +244,20 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
   `--launcher` to supply a different launcher. On a local workstation,
   pass an explicit launcher such as `--launcher 'mpirun -np 4'` or use
   `--launcher env` to run a serial executable directly.
-- The example expects a seed puff between the given bounds. By default,
-  each direction starts with one eighth of its distance to its bound.
-  `--min-relative-step 0.01` sets the minimum to 1% of the last accepted
-  puff in that direction. At zero puff, the directional bound sets the
-  scale. The maximum step and the puff bounds still cap each trial. If
-  you omit both minimum options, the minimum is one sixteenth of the
-  initial step. Use `--min-step` for an absolute minimum in particles/s.
-  The default maximum is four times the initial step.
+- For a positive seed, each direction starts with a trial increment of
+  30% of its last accepted puff by default, subject to the fraction limits
+  and the puff bound. Growth and
+  rejection update the fraction carried forward. Use `relative_step`
+  to set the initial fraction. The minimum (`min_relative_step`)
+  defaults to one sixteenth of the initial fraction, and the maximum
+  (`max_relative_step`) defaults to four times the initial fraction,
+  capped at 100%. A lower bound of zero requires a 100% maximum or
+  absolute steps so the scan can reach zero.
+- Set `step`, `min_step` or `max_step` for absolute steps in particles/s.
+  With an absolute step, `min_relative_step` can still specify a minimum
+  that scales with puff. With a zero seed and no step settings, the first
+  increment is one eighth of the upward span. Existing scans resume with
+  the step mode recorded in `scan.json`.
 - Optionally add `--max-attempts 2` to cap a trial invocation at two
   HDG launches, including fallback stages. The default has no attempt limit.
 - Use your stationary steady template. For steady trials, the wrapper edits

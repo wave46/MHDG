@@ -3,6 +3,7 @@
 
 import csv
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -69,7 +70,9 @@ if "time_mode = 'adaptive'" in params:
     if os.getenv("FINISH_AND_INTERRUPT"):
         os.kill(os.getppid(), signal.SIGKILL)
 else:
-    if os.getenv("FAIL_STEADY") or (not physical_restart and not os.getenv("CAP_DIRECT")):
+    reject_puff = os.getenv("REJECT_PUFF")
+    if (os.getenv("FAIL_STEADY") or (not physical_restart and not os.getenv("CAP_DIRECT"))
+            or (reject_puff and puff == float(reject_puff))):
         print("Failure outcome, backend code: 1 0")
         sys.exit(1)
     if physical_restart:
@@ -105,7 +108,8 @@ def main():
         ini = root / "scan.ini"
         ini.write_text(
             f"[scan]\nexe = mock.py\nparam = param.txt\nseed = seed.h5\n"
-            f"output = output\nlower = 100\nupper = 110\nstep = 10\nmin_relative_step = 0.1\n"
+            f"output = output\nlower = 100\nupper = 110\nrelative_step = 0.1\n"
+            f"min_relative_step = 0.1\nmax_relative_step = 0.1\n"
             f"launcher = {shlex.quote(sys.executable)}\n"
             "[fallback]\nenabled = true\nt_final = 0.04\ndt0 = 0.02\ndt_min = 0.001\ndt_max = 0.02\n"
         )
@@ -122,6 +126,8 @@ def main():
         preview = run("--dry-run")
         assert "would try 110" in preview.stdout and '"newton_predictor": true' in preview.stdout
         assert not output.exists()
+        invalid = run("--step", "10", "--dry-run", check=False)
+        assert invalid.returncode and "choose either absolute step settings" in invalid.stderr
         run("--max-attempts", "1")
         interrupted = run(check=False, INTERRUPT="1")
         assert interrupted.returncode == -9, interrupted.stderr
@@ -197,13 +203,32 @@ def main():
         assert len(state["branches"]["up"]["fallbacks"][0]["launches"]) == 1
 
         alternate = root / "legacy_steady"
-        legacy = [sys.executable, str(TOOLS / "puff_scan.py"), "--exe", str(root / "mock.py"),
-                  "--param", str(root / "param.txt"), "--seed", str(seed), "--output", str(alternate),
-                  "--lower", "100", "--upper", "110", "--launcher", shlex.quote(sys.executable)]
-        subprocess.run(legacy, env=dict(os.environ, CAP_DIRECT="1"), check=True, capture_output=True)
+        cli = [sys.executable, str(TOOLS / "puff_scan.py"), "--exe", str(root / "mock.py"),
+               "--param", str(root / "param.txt"), "--seed", str(seed), "--launcher", shlex.quote(sys.executable)]
+        legacy = [*cli, "--output", str(alternate), "--lower", "100", "--upper", "110"]
+        environment = dict(os.environ, CAP_DIRECT="1")
+        subprocess.run([*legacy, "--step", "1.25", "--max-attempts", "1"], env=environment,
+                       check=True, capture_output=True)
+        # An older scan could derive the same absolute step from its span.
         state = read_state(alternate)
-        assert "fallback" not in state["config"]
+        state["config"]["step"] = None
+        (alternate / "scan.json").write_text(json.dumps(state))
+        subprocess.run(legacy, env=environment, check=True, capture_output=True)
+        state = read_state(alternate)
+        assert "fallback" not in state["config"] and "relative_step" not in state["config"]
         assert all(attempt["reason"] == "Newton iteration limit" for attempt in state["attempts"])
+
+        alternate = root / "relative_default"
+        relative = [*cli, "--output", str(alternate), "--lower", "10", "--upper", "300", "--max-attempts", "3"]
+        preview = subprocess.check_output([*relative, "--max-relative-step", "0.2", "--dry-run"], text=True)
+        assert "would try 80" in preview and "would try 120" in preview
+        for _ in range(2):
+            subprocess.run(relative, env=dict(environment, REJECT_PUFF="130"), check=True, capture_output=True)
+        state = read_state(alternate)
+        assert state["config"]["relative_step"] == 0.30
+        assert [attempt["status"] for attempt in state["attempts"]] == ["accepted", "rejected"] + ["accepted"] * 4
+        assert all(math.isclose(attempt["puff"], puff) for attempt, puff in zip(
+            state["attempts"], (70, 130, 38.5, 115, 12.5125, 140.875)))
     print("Puff scan config, fallback and resume passed")
 
 
