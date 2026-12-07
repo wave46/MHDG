@@ -110,8 +110,8 @@ with a limit of ten rounds. The first passing repair must respect
 `max_elements`, have positive curved Jacobians and have corner altitudes of
 at least `mesh_size_min` in the changed patch. Thin triangles elsewhere can
 pass the field check. An exhausted repair leaves the donor available and
-reports the failing location in metres. The log gives the check time and,
-for an accepted repair, the added triangles and final field discrepancy.
+reports the failing location in metres. For an accepted repair, the log gives
+the number of added triangles and the final field discrepancy.
 
 ### Checking the initial mesh
 

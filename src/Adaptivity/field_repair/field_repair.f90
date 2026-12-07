@@ -40,10 +40,8 @@ CONTAINS
     TYPE(candidate_mesh) :: mesh
     TYPE(mesh_repair_context) :: context
     TYPE(field_check_summary) :: summary
-    REAL*8 :: started, checked
     INTEGER :: io_status
 
-    CALL cpu_time(started)
     status = solver_status_t()
     IF (.NOT.repair_field_available() .OR. refElPol%Ndeg /= order) THEN
        status = solver_status_t(solve_retry,0,'Adaptive magnetic check lacks the equilibrium or reference element')
@@ -61,7 +59,7 @@ CONTAINS
     context%radial_shift = MERGE(geom%R0,0.d0,MINVAL(mesh%xy(:,1,:)) < 1.d-6)
     mesh%error = -1
     CALL evaluate_pending_cells(mesh,context,summary)
-    CALL report_check('Adaptive',mesh%error,summary,started)
+    CALL report_check('Adaptive',mesh%error,summary)
     IF (ALL(mesh%error <= field_tolerance)) RETURN
     CALL repair_failing_cells(mesh,context,status)
     IF (status%outcome /= solve_success) RETURN
@@ -70,9 +68,7 @@ CONTAINS
        status = solver_status_t(solve_retry,io_status,'Could not save the repaired magnetic mesh')
        RETURN
     ENDIF
-    CALL cpu_time(checked)
-    WRITE(*,'(A,ES11.4,A,F8.2)') 'Repaired mesh: maximum relative poloidal field error=',MAXVAL(mesh%error), &
-         ', CPU seconds=',checked-started
+    WRITE(*,'(A,ES11.4)') 'Repaired mesh: maximum relative poloidal field error=',MAXVAL(mesh%error)
   END SUBROUTINE
 
   ! Audit the actual incoming Fekete nodes before allocating a repair candidate.
@@ -82,15 +78,13 @@ CONTAINS
     REAL*8, ALLOCATABLE, INTENT(OUT) :: errors(:)
     LOGICAL, INTENT(OUT) :: unsafe
     TYPE(field_check_summary) :: summary
-    REAL*8 :: started
     INTEGER :: cell
-    CALL cpu_time(started)
     ALLOCATE(errors(SIZE(cells,1)))
     DO cell = 1,SIZE(cells,1)
        errors(cell) = cell_score(x(cells(cell,:),:),summary)
     ENDDO
     unsafe = summary%impossible + summary%invalid > 0
-    CALL report_check('Startup',errors,summary,started)
+    CALL report_check('Startup',errors,summary)
   END SUBROUTINE
 
   ! The startup mesh already contains solver nodes in physical R,Z.
@@ -128,15 +122,13 @@ CONTAINS
     CALL repair_failing_cells(repaired,context,status)
   END SUBROUTINE
 
-  SUBROUTINE report_check(label,errors,summary,started)
+  SUBROUTINE report_check(label,errors,summary)
     CHARACTER(*), INTENT(IN) :: label
-    REAL*8, INTENT(IN) :: errors(:),started
+    REAL*8, INTENT(IN) :: errors(:)
     TYPE(field_check_summary), INTENT(IN) :: summary
-    REAL*8 :: finished
-    CALL cpu_time(finished)
-    WRITE(*,'(A,I0,A,I0,A,ES11.4,A,I0,A,I0,A,F8.2)') TRIM(label)//' magnetic check: cells=',SIZE(errors), &
+    WRITE(*,'(A,I0,A,I0,A,ES11.4,A,I0,A,I0)') TRIM(label)//' magnetic check: cells=',SIZE(errors), &
          ', failed=',COUNT(errors > field_tolerance),', worst relative poloidal field error=',summary%max_relative, &
-         ', Bpol above Btotal=',summary%impossible,', invalid samples or maps=',summary%invalid,', CPU seconds=',finished-started
+         ', Bpol above Btotal=',summary%impossible,', invalid samples or maps=',summary%invalid
   END SUBROUTINE
 
   SUBROUTINE repair_failing_cells(mesh,context,status)
