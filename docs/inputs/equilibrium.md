@@ -106,7 +106,9 @@ longest side of its worst triangle and bisect failing triangles along their
 longest sides. Adjacent triangles share the split. Curved boundary segments
 retain the parent polynomial geometry. MHDG tries up to six progressively
 wider openings with six bisection rounds each. If all six fail, it retries
-with a limit of ten rounds. The first passing repair must respect
+with a limit of ten rounds. If widening still fails, MHDG tries up to ten
+bisection rounds on the original patch with all existing corners fixed.
+The first passing repair must respect
 `max_elements`, have positive curved Jacobians and have corner altitudes of
 at least `mesh_size_min` in the changed patch. Thin triangles elsewhere can
 pass the field check. An exhausted repair leaves the donor available and

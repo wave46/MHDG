@@ -16,7 +16,6 @@ MODULE field_repair
   TYPE mesh_repair_context
      TYPE(triangle_basis) :: basis
      REAL*8 :: radial_shift, minimum_altitude
-     LOGICAL :: allow_fixed_vertex_trial = .FALSE.
      INTEGER :: cell_limit
   END TYPE
 
@@ -103,7 +102,6 @@ CONTAINS
     ENDIF
     context%minimum_altitude = hmin
     context%cell_limit = limit
-    context%allow_fixed_vertex_trial = .TRUE.
     context%radial_shift = 0.d0
     CALL init_basis(context%basis,refElPol%nDeg,solver_nodes=.TRUE.)
     repaired%vertex = TRANSPOSE(cells(:,1:3))
@@ -172,15 +170,15 @@ CONTAINS
           RETURN
        ENDDO
     ENDDO
-    ! On an incoming mesh, a regular cell can underresolve the equilibrium.
-    ! Widening such a cell may be impossible even though bisection suffices.
-    IF (context%allow_fixed_vertex_trial .AND. SIZE(patch%movable_vertices)>0) THEN
+    ! Bisection can resolve the field even when neighbors prevent widening.
+    ! A patch with no movable vertices already tried this in the opening loop.
+    IF (SIZE(patch%movable_vertices)>0) THEN
        trial = mesh
        DEALLOCATE(patch%movable_vertices)
        ALLOCATE(patch%movable_vertices(0))
        CALL try_opening(trial,context,patch,failing,patch%initial_height,MAXVAL(bisection_budgets),rounds,min_height,accepted)
        IF (accepted) THEN
-          WRITE(*,'(A,I0,A,I0)') 'Startup magnetic repair with fixed vertices: bisection rounds=',rounds, &
+          WRITE(*,'(A,I0,A,I0)') 'Magnetic repair with fixed vertices: bisection rounds=',rounds, &
                ', added cells=',SIZE(trial%error)-SIZE(mesh%error)
           CALL move_mesh(trial,mesh)
           RETURN
