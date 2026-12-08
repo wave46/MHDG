@@ -453,17 +453,17 @@ CONTAINS
     INTEGER :: i
 
     integral = 0.d0
+    IF (SIZE(values) == 0) RETURN
     previous = 0.d0
-    DO i = 1,SIZE(values)
+    IF (valid(1)) previous = values(1)
+    DO i = 2,SIZE(values)
        IF (.NOT. valid(i)) THEN
           previous = 0.d0
           CYCLE
        ENDIF
-       IF (i > 1) THEN
-          ! Retain the existing feedback length normalization and endpoint rule.
-          dl = SQRT((x(i)-x(i-1))**2+(y(i)-y(i-1))**2)*1.901d-3
-          integral = integral+0.5d0*(values(i)+previous)*dl
-       ENDIF
+       ! Retain the existing feedback length normalization and endpoint rule.
+       dl = SQRT((x(i)-x(i-1))**2+(y(i)-y(i-1))**2)*1.901d-3
+       integral = integral+0.5d0*(values(i)+previous)*dl
        previous = values(i)
     ENDDO
   END FUNCTION integrate_line_samples

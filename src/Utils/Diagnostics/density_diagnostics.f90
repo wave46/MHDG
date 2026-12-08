@@ -44,7 +44,8 @@ CONTAINS
     REAL*8 :: chord_length
     INTEGER :: i
 
-    elements = [(i,i=1,Mesh%Nelems)]
+    ALLOCATE(elements(Mesh%Nelems))
+    elements(:) = [(i,i=1,Mesh%Nelems)]
 #ifdef PARALL
     elements = PACK(elements,Mesh%ghostElems == 0)
 #endif
