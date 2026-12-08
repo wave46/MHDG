@@ -54,6 +54,8 @@ and limited to the guides listed below.
 
 - [Intentional exact real comparisons](development/real-comparisons.md): reviewed
   compiler warnings, their numerical and input-contract rationale, and review policy.
+- [Retained debug build warnings](development/debug-warnings.md) explains the
+  diagnostics for exact comparisons and shared model inputs.
 
 ## Other documentation
 
