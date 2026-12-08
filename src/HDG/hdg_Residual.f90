@@ -74,8 +74,12 @@ CONTAINS
     REAL*8 :: trace_local(refElPol%Nfaces*Mesh%Nnodesperface*phys%neq)
     REAL*8 :: trace_global(SIZE(trace_local))
     INTEGER(KIND=8) :: clock_start,clock_end,clock_rate
+    LOGICAL :: measure_timing
 
-    IF(utils%timing)CALL SYSTEM_CLOCK(clock_start,clock_rate)
+    measure_timing=utils%timing
+    clock_start=0
+    clock_rate=0
+    IF(measure_timing)CALL SYSTEM_CLOCK(clock_start,clock_rate)
     neq=phys%neq
     nv=neq*Mesh%Nnodesperelem;nq=Mesh%Ndim*nv
     block=neq*Mesh%Nnodesperface;nf=refElPol%Nfaces*block
@@ -100,7 +104,7 @@ CONTAINS
            ru=residual%u(:,e),rq=residual%q(:,e),rtrace=residual%trace(:,e))
     ENDDO
     !$OMP END PARALLEL DO
-    IF(utils%timing)THEN
+    IF(clock_rate>0)THEN
       CALL SYSTEM_CLOCK(clock_end)
       residual%evaluation_seconds=REAL(clock_end-clock_start,8)/REAL(clock_rate,8)
     ENDIF
@@ -268,12 +272,18 @@ CONTAINS
     REAL*8 :: gradient(refElPol%Ngauss2d),r(Mesh%Nnodesperelem)
     REAL*8 :: inverse_mass(Mesh%Nnodesperelem,Mesh%Nnodesperelem)
     REAL*8, ALLOCATABLE :: face_sum(:,:)
-    INTEGER :: e,j,k,nv,nq,neq,ndim,block,face,ierr,active_blocks
+    INTEGER :: e,j,k,nv,nq,neq,ndim,block,face,active_blocks
+#ifdef PARALL
+    INTEGER :: ierr
+#endif
     INTEGER :: mass_indices(Mesh%Nnodesperelem)
     INTEGER(KIND=8) :: clock_start,clock_end,clock_rate
-    LOGICAL :: owned
+    LOGICAL :: owned,measure_timing
 
-    IF(utils%timing)CALL SYSTEM_CLOCK(clock_start,clock_rate)
+    measure_timing=utils%timing
+    clock_start=0
+    clock_rate=0
+    IF(measure_timing)CALL SYSTEM_CLOCK(clock_start,clock_rate)
     CALL this%prepare_geometry()
     neq=phys%neq;ndim=Mesh%Ndim
     nv=SIZE(residual%u,1);nq=SIZE(residual%q,1);block=neq*Mesh%Nnodesperface
@@ -332,9 +342,12 @@ CONTAINS
     ENDDO
     active_blocks=COUNT(norms%measures>0.d0)
     IF(active_blocks>0)norms%total_rms=SQRT(SUM(norms%rms**2)/(neq*active_blocks))
-    IF(utils%timing)THEN
-      CALL SYSTEM_CLOCK(clock_end)
-      norms%evaluation_seconds=residual%evaluation_seconds+REAL(clock_end-clock_start,8)/REAL(clock_rate,8)
+    IF(measure_timing)THEN
+      norms%evaluation_seconds=residual%evaluation_seconds
+      IF(clock_rate>0)THEN
+        CALL SYSTEM_CLOCK(clock_end)
+        norms%evaluation_seconds=norms%evaluation_seconds+REAL(clock_end-clock_start,8)/REAL(clock_rate,8)
+      ENDIF
 #ifdef PARALL
       CALL MPI_ALLREDUCE(MPI_IN_PLACE,norms%evaluation_seconds,1,MPI_REAL8,MPI_MAX,MPI_COMM_WORLD,ierr)
 #endif

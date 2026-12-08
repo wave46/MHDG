@@ -10,7 +10,10 @@ CONTAINS
     REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)
     INTEGER, OPTIONAL, INTENT(IN) :: topology_region
     REAL*8, OPTIONAL, INTENT(IN) :: rho
-    REAL*8 :: advective,bn,bnorm,Etan,heat_part
+    REAL*8 :: advective,bn,bnorm,heat_part
+#ifdef NEUTRALGAMMA
+    REAL*8 :: Etan
+#endif
     REAL*8 :: dadvective(SIZE(uc)),dheat(SIZE(uc)),dneutral(SIZE(uc))
     TYPE(parallel_heat_conduction_flux) :: heat_flux
     INTEGER :: i
