@@ -99,6 +99,7 @@ CONTAINS
     IF (ALLOCATED(refElPol%Nzeta3D)) THEN
        DEALLOCATE (refElPol%Nzeta3D)
     END IF
+    IF (ALLOCATED(refElPol%triangle_basis)) DEALLOCATE(refElPol%triangle_basis)
     IF (ALLOCATED(refElPol%nodal_to_modal)) DEALLOCATE(refElPol%nodal_to_modal)
     IF (ALLOCATED(refElPol%N2D)) THEN
        DEALLOCATE (refElPol%N2D)
@@ -171,6 +172,7 @@ CONTAINS
     IF (ALLOCATED(refElTor%Nzeta3D)) THEN
        DEALLOCATE (refElTor%Nzeta3D)
     END IF
+    IF (ALLOCATED(refElTor%triangle_basis)) DEALLOCATE(refElTor%triangle_basis)
     IF (ALLOCATED(refElTor%nodal_to_modal)) DEALLOCATE(refElTor%nodal_to_modal)
     IF (ALLOCATED(refElTor%N2D)) THEN
        DEALLOCATE (refElTor%N2D)
@@ -805,6 +807,7 @@ END SUBROUTINE free_mesh_loc
     IF (ALLOCATED(refElPol%Nzeta3D)) THEN
        DEALLOCATE (refElPol%Nzeta3D)
     END IF
+    IF (ALLOCATED(refElPol%triangle_basis)) DEALLOCATE(refElPol%triangle_basis)
     IF (ALLOCATED(refElPol%nodal_to_modal)) DEALLOCATE(refElPol%nodal_to_modal)
     IF (ALLOCATED(refElPol%N2D)) THEN
        DEALLOCATE (refElPol%N2D)
@@ -880,6 +883,7 @@ END SUBROUTINE free_mesh_loc
     IF (ALLOCATED(refElTor%Nzeta3D)) THEN
        DEALLOCATE (refElTor%Nzeta3D)
     END IF
+    IF (ALLOCATED(refElTor%triangle_basis)) DEALLOCATE(refElTor%triangle_basis)
     IF (ALLOCATED(refElTor%nodal_to_modal)) DEALLOCATE(refElTor%nodal_to_modal)
     IF (ALLOCATED(refElTor%N2D)) THEN
        DEALLOCATE (refElTor%N2D)
@@ -957,6 +961,7 @@ END SUBROUTINE free_mesh_loc
     IF (ALLOCATED(RefEl%Nzeta3D)) THEN
        DEALLOCATE (RefEl%Nzeta3D)
     END IF
+    IF (ALLOCATED(RefEl%triangle_basis)) DEALLOCATE(RefEl%triangle_basis)
     IF (ALLOCATED(RefEl%nodal_to_modal)) DEALLOCATE(RefEl%nodal_to_modal)
     IF (ALLOCATED(RefEl%N2D)) THEN
        DEALLOCATE (RefEl%N2D)
@@ -1042,6 +1047,7 @@ END SUBROUTINE free_mesh_loc
     IF (ALLOCATED(RefEl%Nzeta3D)) THEN
        DEALLOCATE (RefEl%Nzeta3D)
     END IF
+    IF (ALLOCATED(RefEl%triangle_basis)) DEALLOCATE(RefEl%triangle_basis)
     IF (ALLOCATED(RefEl%nodal_to_modal)) DEALLOCATE(RefEl%nodal_to_modal)
     IF (ALLOCATED(RefEl%N2D)) THEN
        DEALLOCATE (RefEl%N2D)

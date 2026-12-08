@@ -49,6 +49,12 @@ MODULE types
   !*******************************************************
   ! Reference element
   !*******************************************************
+  TYPE :: triangle_basis_type
+     REAL*8, ALLOCATABLE :: inverse_lower(:,:), inverse_upper(:,:)
+     INTEGER, ALLOCATABLE :: permutation(:,:)
+     REAL*8, ALLOCATABLE :: inverse_transpose(:,:) ! Inverse of the transposed nodal Vandermonde
+  END TYPE triangle_basis_type
+
   TYPE :: Reference_element_type
      INTEGER*4 :: ndim          ! Number of dimensions of the reference element
      INTEGER*4 :: elemType      ! type of mesh elements (0 = triangles, 1 = quadrilaterals, 2 = thetrahedra, 3 = hexahedra)
@@ -85,6 +91,7 @@ MODULE types
      REAL*8, ALLOCATABLE :: Nxi3D(:, :)    ! Derivative with respect to xi of the shape functions 3D at the Gauss points
      REAL*8, ALLOCATABLE :: Neta3D(:, :)   ! Derivative with respect to eta of the shape functions 3D at the Gauss points
      REAL*8, ALLOCATABLE :: Nzeta3D(:, :)  ! Derivative with respect to zeta of the shape functions 3D at the Gauss points
+     TYPE(triangle_basis_type), ALLOCATABLE :: triangle_basis
      REAL*8, ALLOCATABLE :: nodal_to_modal(:,:) ! Inverse Vandermonde at the 2D reference nodes
      REAL*8, ALLOCATABLE :: N2D(:, :)      ! Shape functions 2D at the Gauss points
      REAL*8, ALLOCATABLE :: Nxi2D(:, :)    ! Derivative with respect to xi of the shape functions 2D at the Gauss points
@@ -1138,6 +1145,7 @@ CONTAINS
     TYPE(Reference_element_type), INTENT(IN)               :: refEl1
     TYPE(Reference_element_type), INTENT(OUT)              :: refEl2
 
+    IF (ALLOCATED(refEl1%triangle_basis)) refEl2%triangle_basis = refEl1%triangle_basis
     refEl2%ndim = refEl1%ndim
     refEl2%elemType = refEl1%elemType
     refEl2%Nvertices = refEl1%Nvertices
