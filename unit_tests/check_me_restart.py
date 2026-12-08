@@ -429,7 +429,13 @@ def check_time_input(executable, template, build_mode):
         run = subprocess.run([str(executable), "time-input"], cwd=directory, text=True, capture_output=True, timeout=20)
         assert run.returncode and "Set time_mode='adaptive' in TIME_LST" in run.stdout, run.stdout
         pseudo = pseudo.replace("!newton_predictor =", "newton_predictor =")
-        for minimum, error in [(None, None), (0., "diffred_min_decrement"), (0.5, "diffred_min_decrement")]:
+        bad_diffred = re.sub(r"(?mi)^(\s*diffred\s*=).*$", r"\1 NaN", pseudo)
+        (directory / "param.txt").write_text(bad_diffred)
+        run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
+                             text=True, capture_output=True, timeout=20)
+        assert run.returncode and "requires a representable fractional reduction" in run.stdout, run.stdout
+        for minimum, error in [(None, None), (0., "diffred_min_decrement"), (0.5, "diffred_min_decrement"),
+                               ("NaN", "diffred_min_decrement")]:
             case = pseudo if minimum is None else pseudo.replace("&SWITCH_LST", f"&SWITCH_LST\n diffred_min_decrement={minimum}")
             (directory / "param.txt").write_text(case)
             run = subprocess.run([str(executable), "time-input-init"], cwd=directory,

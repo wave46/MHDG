@@ -579,11 +579,14 @@ SUBROUTINE READ_input()
   CASE DEFAULT
     ERROR STOP 'newton_convergence must be update, residual or both'
   END SELECT
-  IF(.NOT.ieee_is_finite(residual_atol).OR.residual_atol<0.d0.OR. &
-       .NOT.ieee_is_finite(residual_rtol).OR.residual_rtol<0.d0.OR.residual_rtol>=1.d0) &
+  IF(.NOT.ieee_is_finite(residual_atol).OR..NOT.ieee_is_finite(residual_rtol)) &
+       ERROR STOP 'Residual tolerances require finite atol>=0 and 0<=rtol<1'
+  IF(residual_atol<0.d0.OR.residual_rtol<0.d0.OR.residual_rtol>=1.d0) &
        ERROR STOP 'Residual tolerances require finite atol>=0 and 0<=rtol<1'
   IF(residual_atol==0.d0.AND.residual_rtol==0.d0)ERROR STOP 'At least one residual tolerance must be positive'
-  IF(ANY(.NOT.ieee_is_finite(residual_scales)).OR.ANY(residual_scales<=0.d0)) &
+  IF(ANY(.NOT.ieee_is_finite(residual_scales))) &
+       ERROR STOP 'residual_scales must be finite and positive'
+  IF(ANY(residual_scales<=0.d0)) &
        ERROR STOP 'residual_scales must be finite and positive'
 #ifdef TOR3D
   IF(TRIM(newton_convergence)/='update')ERROR STOP 'HDG residual convergence currently supports 2D builds'
@@ -1345,10 +1348,14 @@ CONTAINS
             CALL invalid_time_input('Adaptive diffusion continuation requires steady=false and ME=false')
        IF (nts < 1 .OR. t_start /= 0.d0) &
             CALL invalid_time_input('Adaptive diffusion continuation requires positive nts and zero t_start')
-       IF (.NOT.ieee_is_finite(diffred) .OR. diffred <= 0.d0 .OR. diffred >= 1.d0 .OR. 1.d0-diffred == 1.d0) &
+       IF (.NOT.ieee_is_finite(diffred)) &
             CALL invalid_time_input('Adaptive diffusion continuation requires a representable fractional reduction (0 < diffred < 1)')
+       IF (diffred <= 0.d0 .OR. diffred >= 1.d0 .OR. 1.d0-diffred == 1.d0) &
+            CALL invalid_time_input('Adaptive diffusion continuation requires a representable fractional reduction (0 < diffred < 1)')
+       IF (.NOT.ieee_is_finite(diffred_min_decrement)) &
+            CALL invalid_time_input('diffred_min_decrement must be positive and at most 1-diffred')
        IF (diffred_min_decrement == time_input_unset) diffred_min_decrement = MIN(0.01d0,1.d0-diffred)
-       IF (.NOT.ieee_is_finite(diffred_min_decrement) .OR. 1.d0-diffred_min_decrement >= 1.d0 .OR. &
+       IF (1.d0-diffred_min_decrement >= 1.d0 .OR. &
             diffred+diffred_min_decrement > 1.d0) &
             CALL invalid_time_input('diffred_min_decrement must be positive and at most 1-diffred')
        ! Permit equivalent decimal inputs such as diffred=0.8 and decrement=0.2.

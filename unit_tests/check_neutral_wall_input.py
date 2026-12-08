@@ -98,6 +98,8 @@ def main():
         ("NUMER_LST", "residual_both", "newton_convergence='both'", (1.0, 1.0)),
         ("NUMER_LST", "residual_invalid_choice", "newton_convergence='unknown'", "newton_convergence must be"),
         ("NUMER_LST", "residual_negative_atol", "residual_atol=-1", "Residual tolerances require"),
+        ("NUMER_LST", "residual_nan_atol", "residual_atol=NaN", "Residual tolerances require"),
+        ("NUMER_LST", "residual_nan_rtol", "residual_rtol=NaN", "Residual tolerances require"),
         ("NUMER_LST", "residual_invalid_rtol", "residual_rtol=1", "Residual tolerances require"),
         ("NUMER_LST", "residual_zero_tolerances", "residual_atol=0,residual_rtol=0", "At least one residual tolerance"),
         ("NUMER_LST", "residual_invalid_scale", "residual_scales(4)=0", "residual_scales must be"),
