@@ -753,7 +753,7 @@ CONTAINS
         ! Non constant stabilization
         ! Compute tau in the Gauss points
 #ifdef TEMPERATURE
-        CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g(g,:),iel2,0., &
+        CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g(g,:),iel2, &
              xyf(g,:),tau,diff_iso_fac(:,:,g))
 #else
         CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,0.,xyf(g,:),tau)
@@ -893,7 +893,7 @@ CONTAINS
           ! Non constant stabilization
           ! Compute tau in the Gauss points
 #ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g(g,:),iel2,0., &
+          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g(g,:),iel2, &
                xyf(igpol,:),tau,diff_iso_fac(:,:,g))
 #else
           CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,0.,xyf(g,:),tau)
@@ -932,7 +932,9 @@ CONTAINS
     INTEGER*4,DIMENSION(Npfl) :: indf,ind_if,ind_jf,ind_kf
     INTEGER*4                 :: ind(Ng1Dpol)
     INTEGER*4                 :: permsing(Npfl)
+#ifndef TEMPERATURE
     REAL                      :: isext
+#endif
     REAL*8                    :: t_g(Ng1Dpol,2),n_g(Ngfl,3),bn
     REAL*8                    :: NNif(Npfl,Npfl),Nif(Npfl),Nfbn(Npfl)
     REAL*8,POINTER            :: Nfg(:)
@@ -1035,11 +1037,13 @@ CONTAINS
         Nfbn = bn*Nfg*dsurfg
 
         ! Compute the stabilization term
+#ifndef TEMPERATURE
         isext = 1.
 #ifdef PARALL
           IF (Mesh%boundaryFlag(Mesh%F(iel2,ifa - 1) - Mesh%Nintfaces) .EQ. 0) THEN
           isext = 0.
         END IF
+#endif
 #endif
         tau = 0.
         IF (numer%stab == stab_prescribed) THEN
@@ -1051,7 +1055,7 @@ CONTAINS
           ! Non constant stabilization
           ! Compute tau in the Gauss points
 #ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g(g,:),iel2,isext, &
+          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g(g,:),iel2, &
                xyf(igpol,:),tau,diff_iso_fac(:,:,g))
 #else
           CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:), b(g,:),n_g(g,:),iel2,isext,xyf(g,:),tau)
@@ -2041,7 +2045,7 @@ CONTAINS
         ! Non constant stabilization
         ! Compute tau in the Gauss points
 #ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g,iel,0.,xyf(g,:),tau,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
+          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g,iel,xyf(g,:),tau,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
           CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g,iel,0.,xyf(g,:),tau,diff_iso_tau(:,:,g))
 #endif
@@ -2092,7 +2096,9 @@ CONTAINS
     real*8                    :: qfg(Ng1d,neq*Ndim)
     integer*4                 :: ind_ff(Neq*Npfl),ind_fe(Neq*Npfl),ind_fg(Neq*Ndim*Npfl)
     integer*4,dimension(Npfl)  :: ind_asf,ind_ash
+#ifndef TEMPERATURE
     real                      :: isext
+#endif
     real*8                    :: t_g(ndim),n_g(ndim),bn
     real*8                    :: NNif(Npfl,Npfl),Nif(Npfl),Nfbn(Npfl)
     real*8                    :: tau(Neq,Neq)
@@ -2232,11 +2238,13 @@ CONTAINS
       n_g = [t_g(2),-t_g(1)]
 
       ! Compute the stabilization term
+#ifndef TEMPERATURE
       isext = 1.
 #ifdef PARALL
          IF (Mesh%boundaryFlag(Mesh%F(iel,ifa) - Mesh%Nintfaces) .EQ. 0) THEN
         isext = 0.
       END IF
+#endif
 #endif
       tau = 0.
       dtau_du = 0.d0
@@ -2249,7 +2257,7 @@ CONTAINS
         ! Non constant stabilization
         ! Compute tau in the Gauss points
 #ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g,iel,isext,xyf(g,:),tau,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
+          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g,iel,xyf(g,:),tau,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
           CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g,iel,isext,xyf(g,:),tau,diff_iso_tau(:,:,g))
 #endif

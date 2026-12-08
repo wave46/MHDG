@@ -346,7 +346,7 @@ CONTAINS
         IF (numer%stab /= stab_prescribed) THEN
           ! Compute tau in the Gauss points
 #ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upg(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g(g,:),iel,1., &
+          CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel, &
                xyf(igpol,:),tau_stab,diff_iso_fac(:,:,g))
 #else
           CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,1.,xyf(g,:),tau_stab)
@@ -476,7 +476,7 @@ CONTAINS
         IF (numer%stab /= stab_prescribed) THEN
           ! Compute tau in the Gauss points
 #ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upg(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g(g,:),iel,1., &
+          CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel, &
                xyf(igpol,:),tau_stab,diff_iso_fac(:,:,g))
 #else
           CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,1.,xyf(g,:),tau_stab)
@@ -863,7 +863,7 @@ CONTAINS
       !****************** Stabilization part******************************
       IF (numer%stab /= stab_prescribed) THEN
         ! Compute tau in the Gauss points
-        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),qfg(g,:),b(g,1:2),n_g,iel,1.,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
       ELSE
         tau_stab=0.
         DO i = 1,Neq
@@ -910,7 +910,7 @@ CONTAINS
       !****************** Stabilization part******************************
       IF (numer%stab /= stab_prescribed) THEN
         ! Compute tau in the Gauss points
-        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),qfg(g,:),b(g,1:2),n_g,iel,1.,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
       ELSE
         tau_stab=0.
         DO i = 1,Neq
@@ -1070,7 +1070,7 @@ CONTAINS
         END DO
       ELSE
 #ifdef TEMPERATURE
-        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),qfg(g,:),b(g,1:2),n_g,iel,1.,xyg(g,:),tau_stab,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),qfg(g,:),b(g,1:2),n_g,iel,1.,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
 #endif

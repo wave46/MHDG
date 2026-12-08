@@ -94,7 +94,7 @@ CONTAINS
     CHARACTER(*), INTENT(IN) :: label
     REAL*8 :: derivative(5,5),tp(5,5),tm(5,5),trial(5),scale,heat(2),di(5,5),da(5,5),adv
     INTEGER :: i,j
-    CALL get_tau(trace_state,gradient,tau,derivative)
+    CALL get_tau(trace_state,tau,derivative)
     CALL thermal_parts(trace_state,heat)
     CALL coefficients(trace_state,1.d0,di,da)
     adv=ABS(DOT_PRODUCT(b(1:2),n))*MAX( &
@@ -108,8 +108,8 @@ CONTAINS
     ENDDO
     DO j=1,5
       scale=MAX(ABS(trace_state(j)),1.d-4)
-      trial=trace_state;trial(j)=trace_state(j)+perturbation*scale;CALL get_tau(trial,gradient,tp)
-      trial(j)=trace_state(j)-perturbation*scale;CALL get_tau(trial,gradient,tm)
+      trial=trace_state;trial(j)=trace_state(j)+perturbation*scale;CALL get_tau(trial,tp)
+      trial(j)=trace_state(j)-perturbation*scale;CALL get_tau(trial,tm)
       DO i=1,5
         CALL close((tp(i,i)-tm(i,i))/(2*perturbation),derivative(i,j)*scale,label//' coefficient derivative',fd_tolerance)
       ENDDO
@@ -118,11 +118,9 @@ CONTAINS
     DO i=3,4
       CALL close(DOT_PRODUCT(derivative(i,:),trace_state),-heat(i-2),label//' thermal degree minus one')
     ENDDO
-    ! Q and physical limiter switches do not enter the coefficient.
-    CALL get_tau(trace_state,100*gradient,tp)
-    IF(ANY(tp/=tau)) ERROR STOP 'gradient entered stabilization'
+    ! The physical limiter switch does not enter the coefficient.
     switch%flux_limiter=.NOT.switch%flux_limiter
-    CALL get_tau(trace_state,gradient,tp)
+    CALL get_tau(trace_state,tp)
     IF(ANY(tp/=tau)) ERROR STOP 'heat limiter entered stabilization'
     switch%flux_limiter=.NOT.switch%flux_limiter
   END SUBROUTINE check_coefficients
@@ -162,7 +160,7 @@ CONTAINS
     INTEGER :: offsets(1),map(5),gradmap(10),i
     TYPE(balance_accumulator_type) :: diagnostics
     offsets=0;map=[1,2,3,4,5];gradmap=[(i,i=1,10)]
-    CALL get_tau(trace_state,gradient,tau,dt);CALL coefficients(trace_state,phi,di,da)
+    CALL get_tau(trace_state,tau,dt);CALL coefficients(trace_state,phi,di,da)
     elMat%Auu=0;elMat%Aul=0;elMat%Auq=0;elMat%S=0
     CALL assemblyExtFacesContribution(1,.TRUE.,offsets,offsets,map,map,gradmap,b,1.d0,n,di,da,phi, &
          RESHAPE([1.d0],[1,1]),[1.d0],[DOT_PRODUCT(b(1:2),n)],element_state,trace_state,gradient,tau,0,n,.FALSE.,diagnostics)
@@ -194,22 +192,22 @@ CONTAINS
       conserved(1,:)=trace_state;CALL cons2phys(conserved,physical)
       IF(row==3)phys%T_fluxlim_maxi=physical(1,7)
       IF(row==4)phys%T_fluxlim_maxe=physical(1,8)
-      CALL get_tau(trace_state,gradient,tau,dt)
+      CALL get_tau(trace_state,tau,dt)
       step=1.d-7;trial=trace_state;trial(row)=trace_state(row)-step
-      CALL get_tau(trial,gradient,tm)
+      CALL get_tau(trial,tm)
       CALL close(dt(row,row),(tau(row,row)-tm(row,row))/step,'one-sided derivative at cap',fd_tolerance)
     ENDDO
     trace_state=[1.d0,3.d0,6.d0,2.1d0,.1d0]
-    CALL get_tau(trace_state,gradient,tau,dt)
-    step=1.d-7;trial=trace_state;trial(4)=trace_state(4)+step;CALL get_tau(trial,gradient,tp)
-    trial(4)=trace_state(4)-step;CALL get_tau(trial,gradient,tm)
+    CALL get_tau(trace_state,tau,dt)
+    step=1.d-7;trial=trace_state;trial(4)=trace_state(4)+step;CALL get_tau(trial,tp)
+    trial(4)=trace_state(4)-step;CALL get_tau(trial,tm)
     slope_plus=(tp(1,1)-tau(1,1))/step;slope_minus=(tau(1,1)-tm(1,1))/step
     IF(ABS(slope_plus-slope_minus)<.1d0) ERROR STOP 'fixture missed spectral MAX tie'
     IF(MIN(ABS(dt(1,4)-slope_plus),ABS(dt(1,4)-slope_minus))>1.d-5) ERROR STOP 'spectral MAX tie derivative'
     ! Subtract the common advective derivative to isolate thermal floor behavior.
     DO row=3,4
       trace_state=[1.d0,0.d0,1.d0,1.d0,.1d0];trace_state(row)=-1.d-6
-      CALL get_tau(trace_state,gradient,tau,dt)
+      CALL get_tau(trace_state,tau,dt)
       CALL thermal_parts(trace_state,heat)
       CALL close(DOT_PRODUCT(dt(row,:)-dt(1,:),trace_state),-heat(row-2),'floor density contribution')
       CALL close(dt(row,row)-dt(1,row),0.d0,'floored temperature derivative')
@@ -217,14 +215,14 @@ CONTAINS
     trace_state=[1.d0,.2d0,-1.d0,-1.d0,.1d0]
     CALL check_coefficients('negative spectral radicand')
     trace_state=[1.d-21,3.d-21,1.d-20,1.d-20,1.d-22]
-    CALL get_tau(trace_state,gradient,tau,dt)
+    CALL get_tau(trace_state,tau,dt)
     IF(.NOT.ALL(ieee_is_finite(dt))) ERROR STOP 'density floor produced nonfinite derivative'
     CALL thermal_parts(trace_state,heat)
     DO row=3,4
       CALL close((dt(row,1)-dt(1,1))*trace_state(1),-heat(row-2),'density floor derivative')
     ENDDO
     trace_state=[1.d0,0.d0,1.d0,-1.d0,.1d0]
-    CALL get_tau(trace_state,gradient,tau,dt)
+    CALL get_tau(trace_state,tau,dt)
     IF(ANY(dt(1,:)/=0.d0)) ERROR STOP 'chi zero convention'
   END SUBROUTINE check_coefficient_corners
 
@@ -266,14 +264,14 @@ CONTAINS
     ENDIF
   END SUBROUTINE close
 
-  SUBROUTINE get_tau(state,gradient,t,derivative)
-    REAL*8, INTENT(IN) :: state(5),gradient(10)
+  SUBROUTINE get_tau(state,t,derivative)
+    REAL*8, INTENT(IN) :: state(5)
     REAL*8, INTENT(OUT) :: t(5,5)
     REAL*8, OPTIONAL, INTENT(OUT) :: derivative(:,:)
     REAL*8 :: conserved(1,5),physical(1,phys%npv),di(5,5),da(5,5)
     conserved(1,:)=state;CALL cons2phys(conserved,physical)
     CALL coefficients(state,1.d0,di,da)
-    CALL computeTauGaussPoints(physical(1,:),state,gradient,b(1:2),n,1,1.d0,[1.d0,1.d0],t,di,derivative)
+    CALL computeTauGaussPoints(physical(1,:),state,b(1:2),n,1,[1.d0,1.d0],t,di,derivative)
   END SUBROUTINE get_tau
 
   SUBROUTINE thermal_parts(state,heat)
@@ -309,7 +307,7 @@ CONTAINS
     offsets=0;map=[1,2,3,4,5];gradmap=[(i,i=1,10)]
     nn=1;shape=1;normal_flux=DOT_PRODUCT(b(1:2),n)
     CALL coefficients(trace,neutral_phi,di,da)
-    CALL get_tau(trace,gradient,tau,dt)
+    CALL get_tau(trace,tau,dt)
     elMat%Auu=0;elMat%Aul=0;elMat%Auq=0;elMat%S=0
     elMat%Alu=0;elMat%All=0;elMat%Alq=0;elMat%fh=0
     SELECT CASE(kind)
@@ -367,7 +365,7 @@ CONTAINS
     REAL*8 :: di(5,5),da(5,5),grad(2,5),w(5),g(5),f(5),pnormal(2),pn(2),bn
     REAL*8 :: shi,she,cs,target(5),wall_flux,beta,angle,activation,z,ps,pf
     INTEGER :: i
-    CALL get_tau(trace,gradient,tau)
+    CALL get_tau(trace,tau)
     grad=RESHAPE(gradient,[2,5]);bn=DOT_PRODUCT(b(1:2),n);pnormal=n-bn*b(1:2)
     CALL coefficients(trace,neutral_phi,di,da)
     DO i=1,5

@@ -3244,8 +3244,8 @@ ENDSUBROUTINE  compute_ddissip_du
   !*******************************************
   ! Compute the stabilization tensor tau
   !*******************************************
-  SUBROUTINE computeTauGaussPoints(up, uc, q, b, n, iel, isext, xy, tau,diff_iso,dtau_du,topology_region,rho)
-    REAL*8, INTENT(IN) :: up(:), uc(:), q(:), b(:), n(:), xy(:), isext
+  SUBROUTINE computeTauGaussPoints(up, uc, b, n, iel, xy, tau,diff_iso,dtau_du,topology_region,rho)
+    REAL*8, INTENT(IN) :: up(:), uc(:), b(:), n(:), xy(:)
     INTEGER, INTENT(IN) :: iel
     REAL*8, INTENT(OUT) :: tau(:,:)
     REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)

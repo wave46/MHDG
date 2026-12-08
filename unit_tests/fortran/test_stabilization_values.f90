@@ -9,7 +9,7 @@ PROGRAM test_stabilization_values
 #else
   INTEGER, PARAMETER :: ndim=2
 #endif
-  REAL*8 :: u(1,5),q(5*ndim),b(3),n(ndim),xy(2),diffusion(5,5)
+  REAL*8 :: u(1,5),b(3),n(ndim),xy(2),diffusion(5,5)
   REAL*8 :: tau(5,5),expected(5,5),original(5,5)
   REAL*8, ALLOCATABLE :: up(:,:)
   REAL*8 :: advective,bn,length_factor,geometry
@@ -71,11 +71,11 @@ CONTAINS
     phys%alpha_iz=0.d0;phys%alpha_iz(1,1)=LOG(4.d5)
     phys%alpha_cx=0.d0;phys%alpha_cx(1)=LOG(5.d5)
     state=[1.2d0,.18d0,1.d0,1.5d0,.2d0];trial(1,:)=state
-    n=[.6d0,.8d0];q=0.d0
+    n=[.6d0,.8d0]
     CALL cons2phys(trial,physical)
-    CALL computeTauGaussPoints(physical(1,:),state,q,b,n,1,0.,xy,original,diffusion)
+    CALL computeTauGaussPoints(physical(1,:),state,b,n,1,xy,original,diffusion)
     phys%core_heat_conduction_mode=mode
-    CALL computeTauGaussPoints(physical(1,:),state,q,b,n,1,0.,xy,tau,diffusion,derivative,1,.5d0)
+    CALL computeTauGaussPoints(physical(1,:),state,b,n,1,xy,tau,diffusion,derivative,1,.5d0)
     expected=original
     geometry=ABS(DOT_PRODUCT(b(1:ndim),n))*NORM2(b(1:ndim))*length_factor/state(1)
     CALL heat_flux%init(state,1,.5d0)
@@ -92,9 +92,9 @@ CONTAINS
     DO j=1,5
       step=1.d-6*MAX(ABS(state(j)),.1d0)
       trial(1,:)=state;trial(1,j)=state(j)+step;CALL cons2phys(trial,physical)
-      CALL computeTauGaussPoints(physical(1,:),trial(1,:),q,b,n,1,0.,xy,plus,diffusion,topology_region=1,rho=.5d0)
+      CALL computeTauGaussPoints(physical(1,:),trial(1,:),b,n,1,xy,plus,diffusion,topology_region=1,rho=.5d0)
       trial(1,j)=state(j)-step;CALL cons2phys(trial,physical)
-      CALL computeTauGaussPoints(physical(1,:),trial(1,:),q,b,n,1,0.,xy,minus,diffusion,topology_region=1,rho=.5d0)
+      CALL computeTauGaussPoints(physical(1,:),trial(1,:),b,n,1,xy,minus,diffusion,topology_region=1,rho=.5d0)
       numeric=[plus(3,3)-minus(3,3),plus(4,4)-minus(4,4)]/(2.d0*step)
       IF (ANY(ABS(numeric-derivative(3:4,j))>3.d-7*MAX(1.d0,ABS(numeric),ABS(derivative(3:4,j))))) &
            ERROR STOP 'core thermal tau derivative'
@@ -119,14 +119,14 @@ CONTAINS
     geometry=ABS(bn)*NORM2(b(1:ndim))*length_factor/state(1)
     expected(3,3)=expected(3,3)+geometry*phys%diff_pari*MIN(up(1,7),phys%T_fluxlim_maxi)**2.5d0
     expected(4,4)=expected(4,4)+geometry*phys%diff_pare*MIN(up(1,8),phys%T_fluxlim_maxe)**2.5d0
-    q=0.d0;switch%flux_limiter=.FALSE.
-    CALL computeTauGaussPoints(up(1,:),state,q,b,n,1,0.,xy,tau,diffusion)
+    switch%flux_limiter=.FALSE.
+    CALL computeTauGaussPoints(up(1,:),state,b,n,1,xy,tau,diffusion)
     CALL close(tau,expected)
     CALL check_convective_spectrum(state,tau(1,1)-diffusion(1,1)*length_factor)
     original=tau
-    q=[(DBLE(i),i=1,5*ndim)]*1.d5;switch%flux_limiter=.TRUE.
-    CALL computeTauGaussPoints(up(1,:),state,q,b,n,1,1.,xy,tau,diffusion)
-    IF (ANY(tau/=original)) ERROR STOP 'tau depends on limiter or gradients'
+    switch%flux_limiter=.TRUE.
+    CALL computeTauGaussPoints(up(1,:),state,b,n,1,xy,tau,diffusion)
+    IF (ANY(tau/=original)) ERROR STOP 'tau depends on limiter'
     checks=checks+1
   END SUBROUTINE check_state
 
