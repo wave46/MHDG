@@ -20,7 +20,7 @@ CONTAINS
   USE globals
   USE LinearAlgebra
 #ifdef WITH_PASTIX
-  USE solve_pastix, only: matPASTIX, init_mat_PASTIX, build_mat_PASTIX, check_mat_PASTIX, anal_mat_PASTIX, LU_mat_pastix, solve_mat_PASTIX, terminate_mat_PASTIX
+  USE solve_pastix, only: PASTIX_ERR_UNKNOWN, matPASTIX, init_mat_PASTIX, build_mat_PASTIX, check_mat_PASTIX, anal_mat_PASTIX, LU_mat_pastix, solve_mat_PASTIX, terminate_mat_PASTIX
 #endif
 #ifdef WITH_PSBLAS
   USE solve_psblas
@@ -40,6 +40,8 @@ CONTAINS
 #endif
   TYPE(solver_status_t), INTENT(OUT) :: status
   ! Return the full linear trial; Newton callers relax U, Q and trace together.
+  ! Permit an unspecified numerical-stage failure to retry only after this backend has worked.
+  INTEGER, SAVE :: last_successful_backend = 0
   INTEGER :: backend_error
   REAL, ALLOCATABLE   :: rhspert(:)
   REAL                :: pertamp
@@ -125,9 +127,9 @@ CONTAINS
      CALL anal_mat_PASTIX(matPASTIX, backend_error)
      IF (backend_failed(backend_error, 'PaStiX analysis')) RETURN
      CALL LU_mat_pastix(matPASTIX, backend_error)
-     IF (backend_failed(backend_error, 'PaStiX factorization')) RETURN
+     IF (backend_failed(backend_error, 'PaStiX factorization', PASTIX_ERR_UNKNOWN)) RETURN
      CALL solve_mat_PASTIX(matPASTIX, backend_error)
-     IF (backend_failed(backend_error, 'PaStiX solve')) RETURN
+     IF (backend_failed(backend_error, 'PaStiX solve', PASTIX_ERR_UNKNOWN)) RETURN
 #else
      IF (backend_failed(-1, 'PASTIX backend is not compiled')) RETURN
 #endif
@@ -172,8 +174,7 @@ CONTAINS
      ENDIF
      CALL solve_mat_PETSC(matPETSC, ir, backend_error)
      IF (backend_failed(backend_error, 'PETSc solve API')) RETURN
-     status = petsc_convergence_status(INT(matPETSC%convergedReason))
-     CALL agree_solver_status(status)
+     status = petsc_linear_status(last_successful_backend == lssolver%sollib)
      IF (status%outcome /= solve_success) THEN
         CALL discard_failed_solve()
         RETURN
@@ -362,7 +363,7 @@ CONTAINS
 
      ! solve again..
      CALL solve_mat_PASTIX(matPASTIX, backend_error)
-     IF (backend_failed(backend_error, 'PaStiX perturbed solve')) RETURN
+     IF (backend_failed(backend_error, 'PaStiX perturbed solve', PASTIX_ERR_UNKNOWN)) RETURN
      IF (invalid_linear_solution()) RETURN
 
      ! store the perturbed face solution in sol%u_tilde
@@ -399,6 +400,7 @@ CONTAINS
   !**********************************************
   ! Deallocate matK
   !**********************************************
+  last_successful_backend = lssolver%sollib
   CALL free_mat()
 
   !**********************************************
@@ -451,12 +453,39 @@ CONTAINS
 
 CONTAINS
 
-  LOGICAL FUNCTION backend_failed(code, stage) RESULT(failed)
+#ifdef WITH_PETSC
+  FUNCTION petsc_linear_status(previous_success) RESULT(result)
+    LOGICAL, INTENT(IN) :: previous_success
+    TYPE(solver_status_t) :: result
+    INTEGER :: pc_reason, mumps_info(2)
+
+    result = petsc_convergence_status(matPETSC%convergedReason)
+    IF (matPETSC%convergedReason /= -11) RETURN
+    CALL get_petsc_pc_failure(pc_reason,mumps_info)
+    ! A rank with no local error must not mask another rank's specific cause.
+    result = solver_status_t()
+    IF (mumps_info(1) /= 0) THEN
+       result = petsc_pc_failure_status(pc_reason,previous_success,mumps_info)
+    ELSEIF (pc_reason /= 0) THEN
+       result = petsc_pc_failure_status(pc_reason,previous_success)
+    ENDIF
+    CALL agree_solver_status(result)
+    IF (result%outcome == solve_success) result = petsc_pc_failure_status(0,previous_success)
+  END FUNCTION petsc_linear_status
+#endif
+
+  LOGICAL FUNCTION backend_failed(code, stage, unspecified_error) RESULT(failed)
     INTEGER, INTENT(IN) :: code
     CHARACTER(LEN=*), INTENT(IN) :: stage
+    INTEGER, OPTIONAL, INTENT(IN) :: unspecified_error
 
     status = solver_status_t()
-    IF (code /= 0) status = solver_status_t(solve_fatal, code, stage)
+    IF (code /= 0) THEN
+       status = solver_status_t(solve_fatal, code, stage)
+       IF (PRESENT(unspecified_error)) THEN
+          IF (code == unspecified_error .AND. last_successful_backend == lssolver%sollib) status%outcome = solve_retry
+       ENDIF
+    ENDIF
     CALL agree_solver_status(status)
     failed = status%outcome /= solve_success
     IF (failed) CALL discard_failed_solve()

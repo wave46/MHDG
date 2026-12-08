@@ -35,6 +35,17 @@ PROGRAM test_linear_solve_status
   ENDDO
   status = petsc_convergence_status(-11)
   IF (status%outcome /= solve_fatal) ERROR STOP 'unclassified PC failure marked retryable'
+  status = petsc_pc_failure_status(2,.FALSE.,[-10,1])
+  IF (status%outcome /= solve_retry .OR. status%backend_code /= -11 .OR. &
+      INDEX(status%message,'-10, 1') == 0) ERROR STOP 'MUMPS numerical pivot lost'
+  status = petsc_pc_failure_status(4,.TRUE.,[-13,200])
+  IF (status%outcome /= solve_fatal) ERROR STOP 'MUMPS allocation error marked retryable'
+  status = petsc_pc_failure_status(3,.TRUE.)
+  IF (status%outcome /= solve_fatal) ERROR STOP 'PC memory failure marked retryable'
+  status = petsc_pc_failure_status(4,.FALSE.)
+  IF (status%outcome /= solve_fatal) ERROR STOP 'unexplained initial PC error marked retryable'
+  status = petsc_pc_failure_status(4,.TRUE.)
+  IF (status%outcome /= solve_retry) ERROR STOP 'late unspecified PC failure skipped recovery'
   status = petsc_convergence_status(0)
   IF (status%outcome == solve_success) ERROR STOP 'unfinished PETSc solve accepted'
   status = petsc_convergence_status(2)

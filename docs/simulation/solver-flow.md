@@ -72,6 +72,14 @@ shorter interval when enabled; exhausted recovery stops the run. Optional
 prediction supplies an initial guess and falls back to the accepted state if
 the predicted solve fails.
 
+A numerical linear-solve failure, such as a zero pivot in PETSc/MUMPS,
+can use the same recovery in a steady run. With `adaptivity` and `div_adapt`
+enabled, Newton restores the best admissible checkpoint and refines at the
+same timestep and puff. Each attempt counts toward
+`max_divergence_refinements`. After exhaustion, the puff scan can reduce its
+step or try its configured fallback. Explicit memory and setup errors stop
+the attempt.
+
 Temperature-exchange domain failures before assembly or after an update use
 the bounded checkpoint/refinement recovery when available. Without a usable
 checkpoint they return a failure; physical timestep control can then reduce

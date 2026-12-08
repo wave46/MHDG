@@ -656,7 +656,7 @@ CONTAINS
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, OPTIONAL, INTENT(IN) :: predicted
-    LOGICAL :: use_prediction, species_rejected, restart_refinement, refine_failed_trial, first_update_pending
+    LOGICAL :: use_prediction, species_rejected, linear_failed, restart_refinement, refine_failed_trial, first_update_pending
     INTEGER :: next_ir
     TYPE(hdg_residual_t) :: residual
 
@@ -690,10 +690,12 @@ CONTAINS
        ENDIF
 #endif
        restart_refinement = adapt%adaptivity .AND. restart_adapt
-       CALL compute_newton_update(result%status,residual,accepted,species_rejected)
+       CALL compute_newton_update(result%status,residual,accepted,species_rejected,linear_failed)
        IF (result%status%outcome /= solve_success) THEN
           IF (species_rejected) THEN
              IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
+          ELSEIF (linear_failed .AND. .NOT.use_prediction .AND. result%status%outcome == solve_retry) THEN
+             IF (recover_newton_divergence(accepted,result%status,recovery_reason='NR linear solve recovery')) CYCLE
           ELSEIF (refine_failed_trial .AND. result%status%outcome == solve_retry .AND. .NOT.restart_refinement) THEN
              IF (recover_newton_divergence(accepted,result%status)) CYCLE
           ENDIF
@@ -811,8 +813,8 @@ CONTAINS
 #endif
   END SUBROUTINE assemble_newton_system
 
-  SUBROUTINE compute_newton_update(status, residual, accepted, species_rejected)
-    LOGICAL, INTENT(OUT) :: species_rejected
+  SUBROUTINE compute_newton_update(status, residual, accepted, species_rejected, linear_failed)
+    LOGICAL, INTENT(OUT) :: species_rejected, linear_failed
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(solver_status_t), INTENT(OUT) :: status
     TYPE(hdg_residual_t), INTENT(IN) :: residual
@@ -842,7 +844,8 @@ CONTAINS
 #else
     CALL solve_global_system(status)
 #endif
-    IF (status%outcome == solve_success) CALL compute_element_solution()
+    linear_failed = status%outcome /= solve_success
+    IF (.NOT.linear_failed) CALL compute_element_solution()
 #ifndef TOR3D
     IF(status%outcome==solve_success.AND.TRIM(numer%newton_formulation)=='incremental')THEN
       sol%u=previous_u+sol%u
@@ -1048,7 +1051,8 @@ CONTAINS
     CALL deep_copy_mesh_struct(Mesh, Mesh_prec)
   END SUBROUTINE save_accepted_newton_solution
 
-  LOGICAL FUNCTION recover_newton_divergence(accepted,status) RESULT(recovered)
+  LOGICAL FUNCTION recover_newton_divergence(accepted,status,recovery_reason) RESULT(recovered)
+    CHARACTER(*), OPTIONAL, INTENT(IN) :: recovery_reason
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(solver_status_t), INTENT(INOUT) :: status
     TYPE(solver_status_t) :: adaptation_status
@@ -1063,7 +1067,11 @@ CONTAINS
     recovered = prepare_divergence_refinement()
     IF (recovered) THEN
        IF (MPIvar%glob_id .EQ. 0) THEN
-          IF (.NOT. physical_iterate_valid .AND. errNR .LE. numer%div) THEN
+          IF (PRESENT(recovery_reason)) THEN
+             reason = recovery_reason
+             WRITE(*,'(A,I0,2A,I0,A)') 'Linear solve rejected at NR',ir,': ', &
+                  TRIM(status%message)//' (backend ',status%backend_code,')'
+          ELSEIF (.NOT. physical_iterate_valid .AND. errNR .LE. numer%div) THEN
              reason = 'NR physical admissibility recovery'
           ELSE
              reason = 'NR divergence'
@@ -1081,6 +1089,7 @@ CONTAINS
        ENDIF
        CALL update_uconv_qconv(sol%u, sol%q)
        CALL update_newton_reference()
+       errNR = HUGE(1.d0)
        CALL free_mesh_loc(Mesh_prec)
        CALL deep_copy_mesh_struct(Mesh, Mesh_prec)
        ir = 1
@@ -1552,14 +1561,8 @@ CONTAINS
 
   SUBROUTINE adaptivity(preserve_history, accepted, status)
     USE field_repair, ONLY: field_repair_exhausted
-#ifdef WITH_PASTIX
-    USE solve_pastix, only: terminate_mat_PASTIX
-#endif
 #ifdef WITH_PETSC
-    USE solve_petsc, only: terminate_PETSC, FinalizePETSC
-#endif
-#ifdef WITH_PSBLAS
-    USE solve_psblas, only: terminate_PSBLAS
+    USE solve_petsc, only: FinalizePETSC
 #endif
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     LOGICAL, OPTIONAL, INTENT(IN) :: preserve_history
@@ -1711,25 +1714,14 @@ CONTAINS
     Mesh%X = Mesh%X/phys%lscale
     Mesh_prec%X = Mesh_prec%X/phys%lscale
 
-    ! restart to first ever iteration
-    matK%start = .TRUE.
-
-    IF (lssolver%sollib .EQ. 1) THEN
-#ifdef WITH_PASTIX
-       CALL terminate_mat_PASTIX()
-       ! MPI finalization
-#endif
-    ELSEIF (lssolver%sollib .EQ. 2) THEN
-#ifdef WITH_PSBLAS
-       CALL terminate_PSBLAS()
-#endif
-    ELSEIF (lssolver%sollib .EQ. 3) THEN
+    ! The failed linear solve may already have released its backend.
+    CALL discard_trial_linear_system()
 #ifdef WITH_PETSC
-       CALL terminate_PETSC()
+    IF (lssolver%sollib == 3) THEN
        CALL FinalizePETSC()
        CALL InitPETSC()
-#endif
     ENDIF
+#endif
 
     CALL rebuild_mesh_solver_state(field_frame)
 

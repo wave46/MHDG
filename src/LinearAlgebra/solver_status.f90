@@ -7,6 +7,8 @@ MODULE solver_status
   PUBLIC :: solver_status_t, solve_success, solve_retry, solve_fatal
   PUBLIC :: agree_solver_status, stop_on_solver_failure, finite_solver_values, petsc_convergence_status
 
+  PUBLIC :: petsc_pc_failure_status
+
   INTEGER, PARAMETER :: solve_success = 0, solve_retry = 1, solve_fatal = 2
 
   TYPE :: solver_status_t
@@ -39,6 +41,42 @@ CONTAINS
        status%outcome = solve_fatal
     END SELECT
   END FUNCTION petsc_convergence_status
+
+  FUNCTION petsc_pc_failure_status(pc_reason, previous_success, mumps_info) RESULT(status)
+    INTEGER, INTENT(IN) :: pc_reason
+    LOGICAL, INTENT(IN) :: previous_success
+    INTEGER, OPTIONAL, INTENT(IN) :: mumps_info(2)
+    TYPE(solver_status_t) :: status
+    CHARACTER(80) :: cause
+
+    status = solver_status_t(solve_fatal, -11, '')
+    ! PETSc PCFailedReason codes, also available in solver builds without PETSc.
+    SELECT CASE (pc_reason)
+    CASE (2) ! PC_FACTOR_NUMERIC_ZEROPIVOT
+       cause = 'numerical zero pivot'
+       status%outcome = solve_retry
+    CASE (0,4) ! PC_NOERROR or PC_FACTOR_OTHER
+       cause = 'unspecified preconditioner failure'
+       IF (previous_success) status%outcome = solve_retry
+    CASE (1)
+       cause = 'structural zero pivot'
+    CASE (3)
+       cause = 'factorization out of memory'
+    CASE DEFAULT
+       cause = 'preconditioner setup or application error'
+    END SELECT
+    WRITE(status%message,'(3A,I0,A)') 'PETSc ',TRIM(cause),' (PC reason ',pc_reason,')'
+    IF (PRESENT(mumps_info)) THEN
+       ! INFOG(1) distinguishes a numerical singularity from a backend error
+       ! even when PETSc can only report a generic factorization failure.
+       IF (mumps_info(1) < 0) THEN
+          status%outcome = solve_fatal
+          IF (mumps_info(1) == -10 .AND. ANY(pc_reason == [0,2,4])) status%outcome = solve_retry
+       ENDIF
+       WRITE(status%message(LEN_TRIM(status%message)+1:),'(A,I0,A,I0)') &
+            ', MUMPS INFOG(1:2) = ',mumps_info(1),', ',mumps_info(2)
+    ENDIF
+  END FUNCTION petsc_pc_failure_status
 
   SUBROUTINE agree_solver_status(status)
     TYPE(solver_status_t), INTENT(INOUT) :: status
