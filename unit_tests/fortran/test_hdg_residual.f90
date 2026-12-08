@@ -1,5 +1,7 @@
 PROGRAM test_hdg_residual
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_value,ieee_quiet_nan,ieee_positive_inf
+  USE, INTRINSIC :: ieee_exceptions, ONLY: ieee_status_type,ieee_get_status,ieee_set_status, &
+       ieee_set_halting_mode,ieee_invalid
   USE globals
   USE LinearAlgebra, ONLY: invert_matrix,solve_linear_system_sing
   USE hdg_mapping_module, ONLY: HDG_mapping
@@ -75,12 +77,15 @@ CONTAINS
     numer%residual_scales(2)=3.d0
     ALLOCATE(phys%conVarNam(2));phys%conVarNam=['density','energy ']
     ALLOCATE(Mesh%F(ne,3),Mesh%Fdir(ne,3),Mesh%flipface(ne,3), &
-         Mesh%intfaces(3,4),Mesh%extfaces(6,2),Mesh%periodic_faces(6))
+         Mesh%intfaces(3,5),Mesh%extfaces(6,2),Mesh%periodic_faces(6))
     Mesh%F(1,:)=[4,1,5];Mesh%F(2,:)=[6,2,1]
     Mesh%F(3,:)=[2,3,7];Mesh%F(4,:)=[8,9,3]
     Mesh%Fdir=.FALSE.;Mesh%Fdir(ne,2)=.TRUE.
     Mesh%flipface=.FALSE.;Mesh%flipface(2,3)=.TRUE.;Mesh%flipface(3,1)=.TRUE.;Mesh%flipface(4,3)=.TRUE.
-    Mesh%intfaces(1,:)=[1,2,2,3];Mesh%intfaces(2,:)=[2,2,3,1];Mesh%intfaces(3,:)=[3,2,4,3]
+    ! Adjacent element/face pairs, then the position of face A's first node on face B.
+    Mesh%intfaces(1,:)=[1,2,2,3,2]
+    Mesh%intfaces(2,:)=[2,2,3,1,2]
+    Mesh%intfaces(3,:)=[3,2,4,3,2]
     Mesh%extfaces(1,:)=[1,1];Mesh%extfaces(2,:)=[1,3]
     Mesh%extfaces(3,:)=[2,1];Mesh%extfaces(4,:)=[3,3]
     Mesh%extfaces(5,:)=[4,1];Mesh%extfaces(6,:)=[4,2]
@@ -317,6 +322,7 @@ CONTAINS
   SUBROUTINE check_convergence_policy()
     TYPE(hdg_residual_t) :: constant
     TYPE(hdg_residual_monitor_t) :: independent
+    TYPE(ieee_status_type) :: saved_status
     constant=residual ! The preceding constant-representer test has norm one.
     CALL hdg_residual%begin_solve()
     numer%newton_convergence='residual';numer%residual_atol=1.d-6;numer%residual_rtol=1.d-4
@@ -349,11 +355,15 @@ CONTAINS
     CALL hdg_residual%invalidate_mesh()
     CALL set_policy_residual(1.d0,constant)
     IF(norms%relative/=HUGE(1.d0).OR.hdg_residual%converged(0.d0))ERROR STOP 'zero baseline masked a nonzero residual'
+    ! Test rejection of deliberately nonfinite residuals, including in trapping debug builds.
+    CALL ieee_get_status(saved_status)
+    CALL ieee_set_halting_mode(ieee_invalid,.FALSE.)
     CALL set_policy_residual(ieee_value(0.d0,ieee_quiet_nan),constant)
     IF(hdg_residual%converged(0.d0))ERROR STOP 'NaN residual accepted'
     CALL hdg_residual%begin_solve()
     CALL set_policy_residual(ieee_value(0.d0,ieee_positive_inf),constant)
     IF(hdg_residual%converged(0.d0))ERROR STOP 'Infinite initial residual accepted'
+    CALL ieee_set_status(saved_status)
     numer%newton_convergence='update'
     IF(hdg_residual%converged(0.d0))ERROR STOP 'update stopping changed'
     CALL hdg_residual%begin_solve()
