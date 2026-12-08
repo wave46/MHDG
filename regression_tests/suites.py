@@ -412,7 +412,8 @@ def run_suite(
     pairs = suite.get("layout_comparisons") or suite.get("workflow_comparison")
     references = suite["reference_comparisons"]
     observations = {"residual_diagnostics_mode": "equations", "saveNR": True} if suite.get("newton_formulation_comparison") else {}
-    overrides = {"balance_diagnostics_mode": suite["diagnostics"], **observations, **(parameter_overrides or {})}
+    diagnostics = {"balance_diagnostics_mode": suite["diagnostics"]} if "diagnostics" in suite else {}
+    overrides = {**diagnostics, **observations, **(parameter_overrides or {})}
     case = load_case_definition(suite["case_id"], case_directory, catalog=catalog)
     layouts = load_layouts(layouts_path, catalog=catalog)
     requirements = required_builds(case, suite["workflow_ids"], [layouts[name] for name in suite["layouts"]])

@@ -18,22 +18,23 @@ REGRESSION_ROOT = Path(__file__).resolve().parents[1]
 def test_production_workflows_inherit_solver_defaults(case_id):
     case = load_case_definition(case_id, REGRESSION_ROOT / "cases")
     policy = {"stab": 2, "newton_formulation": "absolute", "newton_convergence": "update",
-              "residual_diagnostics_mode": "off", "bohm_momentum_always_include_diffusion": True,
-              "flux_limiter": False, "recycle_plasma_diffusion": False,
-              "evaluator": 0, "quant_ind": 1, "tol_est": 0.005, "osc_tol": -3.0}
+              "flux_limiter": True, "c_fli": 0.6, "c_fle": 0.3,
+              "T_fluxlim_maxi": 150000., "T_fluxlim_maxe": 150000.,
+              "core_heat_conduction_mode": "mean_free_path", "recycle_plasma_diffusion": False}
     for name, workflow in case["workflows"].items():
         expected = dict(policy)
-        if name == "heat_flux_limiter":
-            expected["flux_limiter"] = True
         if name.startswith("newton_"):
             expected["newton_formulation"] = name.removeprefix("newton_")
         overrides = workflow["parameter_overrides"]
         assert {key: overrides[key] for key in expected} == expected, name
+        cold = name.startswith(("bootstrap_", "cold_step_")) or name == "adaptive_source_short"
+        assert overrides["bohm_momentum_always_include_diffusion"] is cold
+        assert overrides["field_direction_from_element_flux"] is (name != "stored_field")
         assert all(not set(stage.get("parameter_overrides", {})) & set(policy)
                    for stage in workflow.get("stages", [])), name
 
 
-def test_newton_pair_uses_same_unlimited_restart_and_controls():
+def test_newton_pair_uses_same_restart_and_production_controls():
     workflows = load_case_definition("diverted_case", REGRESSION_ROOT / "cases")["workflows"]
     absolute, incremental = (workflows[name] for name in ("baseline_warm", "newton_incremental"))
     assert absolute["restart"] == incremental["restart"]
@@ -41,7 +42,7 @@ def test_newton_pair_uses_same_unlimited_restart_and_controls():
     assert controls[0].pop("newton_formulation") == "absolute"
     assert controls[1].pop("newton_formulation") == "incremental"
     assert controls[0] == controls[1]
-    assert controls[0]["flux_limiter"] is False
+    assert controls[0]["flux_limiter"] is True
     assert absolute["reference"] == "baseline_reference"
     assert incremental["outputs"] == [incremental["reference"]] == ["newton_incremental_reference"]
 

@@ -150,7 +150,20 @@ def test_staged_restart_renders_transport_without_changing_source(harness):
     with h5py.File(restart, "r+") as handle:
         handle.attrs["fixture_text"] = "bootstrap"
     original = (harness.bundle / "inputs/transport_model.nml").read_bytes()
-    harness.install_solver(STAGED_SOLVER, "serial")
+    transport_metadata = """
+@PYTHON@ - <<'PY'
+import h5py
+from pathlib import Path
+
+namelist = Path('inputs/transport_model.nml').read_text()
+floor = next(float(line.split('=', 1)[1].split('!', 1)[0])
+             for line in namelist.splitlines() if line.strip().startswith('diff_n_min_phys'))
+with h5py.File('outputs/result.h5', 'r+') as handle:
+    handle['simulation_parameters/adimensionalization/diffusion_scale'] = 2.0
+    handle['transport_1d/params/diff_n_min'] = floor / 2.0
+PY
+""".replace("@PYTHON@", shlex.quote(sys.executable))
+    harness.install_solver(STAGED_SOLVER + transport_metadata, "serial")
     prepared = prepare_run(harness.values, "legacy_case", "ramp", "serial_omp1",
                            harness.catalog / "cases", harness.catalog / "layouts.json",
                            artifact_overrides={"warm_restart": restart})

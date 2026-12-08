@@ -3,22 +3,23 @@
   "defaults": {"case": "diverted_case", "layout": "mpi4_omp4"},
   "profiles": {
     "routine": {
-      "description": "Diverted baseline, heat-limited warm solution and short adaptive golden",
-      "checks": [{"suite": "warm"}, {"suite": "heat_flux_limiter"}, {"suite": "adaptive"}]
+      "description": "Diverted production warm solution and short adaptive/source golden",
+      "checks": [{"suite": "warm"}, {"suite": "adaptive"}]
     },
     "routine-extended": {
       "description": "Diverted short feature goldens and adaptive detailed diagnostics",
       "checks": [
-        {"suite": "warm"}, {"suite": "heat_flux_limiter"}, {"suite": "adaptive_diagnostics"},
+        {"suite": "warm"}, {"suite": "adaptive"},
         {"suite": "neutral_short"}, {"suite": "impurity_short"},
-        {"suite": "moving_equilibrium_short"}, {"suite": "moving_equilibrium_parallel"}
+        {"suite": "moving_equilibrium_short"}, {"suite": "moving_equilibrium_parallel"},
+        {"suite": "diffusion_recovery"}, {"suite": "adaptive_aligned"}
       ]
     },
     "full": {
       "description": "Both topologies, full bootstraps, feature convergence and focused parallel checks",
       "checks": [
         {"suite": "bootstrap"}, {"suite": "bootstrap_limited"},
-        {"suite": "newton_formulations"}, {"suite": "heat_flux_limiter"}, {"suite": "warm", "case": "legacy_case"},
+        {"suite": "newton_formulations"}, {"suite": "warm", "case": "legacy_case"},
         {"suite": "transport"}, {"suite": "transport", "case": "legacy_case"},
         {"suite": "transport_hybrid"}, {"suite": "transport_parallel", "case": "legacy_case"},
         {"suite": "adaptive_parallel"}, {"suite": "neutrals"}, {"suite": "neutral_wall"}, {"suite": "neutral_parallel"},
@@ -26,7 +27,7 @@
         {"suite": "neutralgamma"}, {"suite": "initialization"},
         {"suite": "moving_equilibrium"}, {"suite": "moving_equilibrium_short"},
         {"suite": "moving_equilibrium_parallel"}, {"suite": "moving_equilibrium_restart"},
-        {"suite": "moving_equilibrium_adaptive"}
+        {"suite": "moving_equilibrium_adaptive"}, {"suite": "diffusion_recovery"}, {"suite": "adaptive_aligned"}
       ]
     }
   },
@@ -75,11 +76,6 @@
       "description": "Transport-off warm baseline: convergence and own golden",
       "workflows": ["baseline_warm"]
     },
-    "heat_flux_limiter": {
-      "description": "Ion/electron heat limiting at 0.2: warm convergence and own golden, 50 eV conductivity caps",
-      "case": "diverted_case",
-      "workflows": ["heat_flux_limiter"]
-    },
     "bootstrap": {
       "description": "Full three-stage adaptive bootstrap with stage acceptance and final golden",
       "workflows": ["bootstrap_adaptive"]
@@ -91,13 +87,8 @@
       "workflow_comparison": ["bootstrap_fixed", "bootstrap_adaptive"]
     },
     "adaptive": {
-      "description": "Short adaptive source-relocation golden, diagnostics off",
-      "workflows": ["adaptive_source_short"]
-    },
-    "adaptive_diagnostics": {
       "description": "Short adaptive source-relocation golden with detailed diagnostics",
-      "workflows": ["adaptive_source_short"],
-      "diagnostics": "detailed"
+      "workflows": ["adaptive_source_short"]
     },
     "adaptive_parallel": {
       "description": "Short adaptive source-relocation golden, OpenMP/MPI and detailed diagnostics",
@@ -105,8 +96,16 @@
       "relations": ["openmp", "mpi"],
       "reference_comparisons": true,
       "tolerance_profile": "race_step",
-      "layout_comparison_policy": "fixed_hdf5",
-      "diagnostics": "detailed"
+      "layout_comparison_policy": "fixed_hdf5"
+    },
+    "adaptive_aligned": {
+      "description": "One coarse BAMG remesh, followed by convergence on the new mesh",
+      "workflows": ["adaptive_aligned"]
+    },
+    "diffusion_recovery": {
+      "description": "Halve the pseudo-timestep, back off the diffusion cut and converge",
+      "workflows": ["diffusion_recovery"],
+      "reference_comparisons": false
     },
     "transport": {
       "description": "Five-stage transport activation: convergence and final golden",

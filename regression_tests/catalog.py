@@ -449,7 +449,7 @@ def load_suite_definition(
     suite = {
         "description": declaration["description"],
         "case_id": case_id or declaration.get("case", defaults["case"]),
-        "diagnostics": declaration.get("diagnostics", "off"),
+        **({"diagnostics": declaration["diagnostics"]} if "diagnostics" in declaration else {}),
         "workflow_ids": declaration["workflows"],
         "layouts": list(dict.fromkeys(
             layout for pair in pairs for layout in pair.values()

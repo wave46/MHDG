@@ -283,6 +283,8 @@ def load_adaptive_tolerances(
         raise ComparisonError(f"invalid adaptive tolerance profile: {profile_id}")
     for dataset in ("solution", "gradient"):
         limits = profile[dataset]
+        if dataset == "gradient" and limits is None:
+            continue  # Report finite gradients without imposing cross-mesh agreement.
         if not isinstance(limits, dict) or not {
             "relative_l2_max",
             "normalized_linf_max",

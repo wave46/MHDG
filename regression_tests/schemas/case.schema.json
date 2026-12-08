@@ -158,6 +158,9 @@
         },
         "require_refinement": {
           "type": "boolean"
+        },
+        "require_diffusion_recovery": {
+          "type": "boolean"
         }
       }
     },

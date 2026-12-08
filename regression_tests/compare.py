@@ -369,6 +369,10 @@ def validate_completed_run(run_directory, case_directory, tolerances_path, *, ca
     refinement = _check_refinement(inputs, Path(output)) if output else {}
     report["refinement"] = refinement
     report["failures"].extend(refinement.get("failures", []))
+    if output and inputs.workflow.get("require_diffusion_recovery"):
+        recovery = _check_diffusion_recovery(inputs.run_directory / "stdout.log", Path(output))
+        report["diffusion_recovery"] = recovery
+        report["failures"].extend(recovery["failures"])
     if output:
         controller = _controller_comparison(inputs, Path(output))
         if controller:
@@ -572,11 +576,43 @@ def _check_refinement(inputs, candidate):
         report.update(mesh_coordinate_atol=coordinate_atol, mesh_differences=differences)
         if not differences:
             raise ComparisonError("adaptive probe did not change the mesh")
+        if inputs.workflow.get("parameter_overrides", {}).get("align_mesh"):
+            text = (directory / "stdout.log").read_text()
+            if text.count("Mesh saved as:") != 1 or "GRADIENT-LENGTH SIZING" not in text:
+                raise ComparisonError("aligned probe requires one gradient-length remesh")
         generated = recorded_file(str(directory / "res/temp.msh"), "generated adaptation mesh")
         report["generated_mesh"] = {"path": str(generated), **file_identity(generated)}
         report["status"] = "passed"
     except (OSError, KeyError, ValueError, TypeError) as exc:
         report["failures"].append(str(exc))
+    return report
+
+
+def _check_diffusion_recovery(log, output):
+    """Require a halved step, a smaller diffusion cut and a converged target."""
+    failures = []
+    report = {"status": "failed", "failures": failures}
+    try:
+        text = log.read_text()
+        steps = [(float(before), float(after)) for before, after in re.findall(
+            r"^\s*Timestep:\s*(\S+)\s*->\s*(\S+)\s+s\s*$", text, re.M)]
+        if "TIMESTEP REJECTED" not in text or not any(
+            after > 0 and math.isclose(after, 0.5 * before, rel_tol=1e-7) for before, after in steps
+        ):
+            failures.append("diffusion continuation did not halve a rejected timestep")
+        targets = [float(value) for value in re.findall(r"^\s*Reducing diffusion:\s*(\S+)\s*$", text, re.M)]
+        if "Retrying from converged diffusion with decrement" not in text or len(targets) < 2 or targets[-1] <= targets[0]:
+            failures.append("diffusion continuation did not back off its initial cut")
+        with h5py.File(output, "r") as handle:
+            scale = required_scalar(handle, "simulation_parameters/adimensionalization", "diffusion_scale")
+            final = required_scalar(handle, "simulation_parameters/physics", "diff_n") * scale
+        if output.stem.endswith("_partial") or not targets or not math.isclose(final, targets[-1], rel_tol=1e-12):
+            failures.append("diffusion continuation did not retain the converged recovery target")
+        report.update(timestep_retries_s=steps, diffusion_targets_m2_s=targets, final_diffusion_m2_s=final)
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        failures.append(f"cannot verify diffusion recovery: {exc}")
+    if not failures:
+        report["status"] = "passed"
     return report
 
 

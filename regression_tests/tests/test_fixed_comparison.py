@@ -90,6 +90,30 @@ def test_disabled_heat_limiter_does_not_require_saved_inactive_coefficients(tmp_
     assert check_output_contract(candidate, tmp_path, "NGammaTiTeNeutral", {}, {})["status"] == "passed"
 
 
+def test_diffusion_recovery_requires_both_retries_and_the_converged_target(tmp_path):
+    from regression_tests.compare import _check_diffusion_recovery
+
+    output = tmp_path / "solution.h5"
+    with h5py.File(output, "w") as handle:
+        handle["simulation_parameters/adimensionalization/diffusion_scale"] = 2.0
+        handle["simulation_parameters/physics/diff_n"] = 4.5
+    log = tmp_path / "stdout.log"
+    attempts = ("Reducing diffusion: 2.0\nTIMESTEP REJECTED (1): Newton divergence\n"
+                "  Timestep: 4.122E+02 -> 2.061E+02 s\nReducing diffusion: 9.0\n"
+                "Retrying from converged diffusion with decrement 4.375E-01\n")
+    log.write_text(attempts)
+    assert _check_diffusion_recovery(log, output)["status"] == "passed"
+
+    log.write_text(attempts.replace("2.061E+02", "3.000E+02"))
+    assert "halve" in _check_diffusion_recovery(log, output)["failures"][0]
+    log.write_text(attempts.replace("Retrying from converged diffusion", "Continuing"))
+    assert "back off" in _check_diffusion_recovery(log, output)["failures"][0]
+    log.write_text(attempts)
+    partial = output.with_name("solution_partial.h5")
+    output.rename(partial)
+    assert "converged" in _check_diffusion_recovery(log, partial)["failures"][0]
+
+
 def test_missing_candidate_equation_names_use_reference_names(files):
     reference, candidate = files
     with h5py.File(candidate, "r+") as handle:

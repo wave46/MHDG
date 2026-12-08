@@ -137,7 +137,6 @@ def refresh(case_id, settings, workspace, jobs=None, *, catalog_root=None):
             print(f"producer: {name} / {layout}", flush=True)
             prepared = prepare_run(values, case_id, name, layout, root / "cases", root / "layouts.json",
                                    run_id, validate_bundle=False,
-                                   requested_overrides={"balance_diagnostics_mode": "off"},
                                    artifact_overrides=generated, require_reference=False, catalog=catalog, manifest=manifest)
             result = {"workflow_id": name, "layout_id": layout, "run_directory": str(prepared.path),
                       "status": "running", "run_status": "running"}

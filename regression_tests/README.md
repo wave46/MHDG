@@ -58,8 +58,10 @@ diagnostics. That probe has no NeutralGamma golden reference. Other models and
 3D are outside the current harness.
 
 The baseline uses automatic stabilization (`stab=2`), absolute Newton with
-update-based stopping, full Bohm momentum diffusion, and residual reporting
-off. Heat limiting is enabled in its dedicated feature workflow. Damping schedules and Bohm angle/energy thresholds come from the bundle.
+update-based stopping, and the shared heat closure. Bohm momentum diffusion
+applies on all branches during cold bootstrap and follows the free-branch
+weight during continuation. Damping schedules and Bohm angle and energy
+thresholds come from the bundle.
 
 For example, `diverted_case` + `baseline_warm` + `mpi4_omp4` specifies one
 workflow run; the `warm` suite checks it against the diverted golden. The terms
@@ -77,9 +79,9 @@ used in the coverage table mean:
 
 | Selection | Purpose |
 | --- | --- |
-| `routine` | Diverted warm golden, heat-limited warm golden and short adaptive/source golden; diagnostics off. |
-| `routine-extended` | Diverted warm, short adaptive/source with detailed diagnostics, short neutral/impurity goldens, and short moving-equilibrium controls/MPI agreement. |
-| `full` | Both real topologies, complete cold bootstraps and transport activation, distinct diverted features, focused parallel comparisons, and full/short moving-equilibrium checks. |
+| `routine` | Diverted production warm golden and one short adaptive/source run with detailed balance diagnostics. |
+| `routine-extended` | Routine checks, short neutral/impurity and moving-equilibrium checks, diffusion recovery, and a coarse aligned remesh. |
+| `full` | Both topologies, complete cold bootstraps and transport activation, distinct diverted features, diffusion recovery and aligned remeshing, parallel comparisons, and full/short moving equilibrium. |
 
 `full` selects its own evidence; it does not run the other profiles first. Its
 cold evidence comprises adaptive three-stage bootstraps for limited and diverted
@@ -98,14 +100,24 @@ the final steady stage and the independent fixed bootstrap have adaptivity off.
 Both steady topologies and moving equilibrium use the mixed evaluator with
 `tol_est=5e-3`. The indicator uses physical density, ion temperature and electron
 temperature (`quant_ind=1`, `n_quant_ind=1,7,8`); the estimator also includes
-parallel velocity (`param_est=1,2,7,8`). Recycling omits raw plasma diffusion;
-the Bohm momentum condition retains its diffusion contribution.
-The short source/adaptivity probe retains its one-pass setup with divergence
-and oscillation recovery disabled. It requires a valid changed mesh and a retained
-adaptation output; refinement, coarsening and redistribution at the same element
-count are accepted. An unchanged mesh or missing initial output is rejected.
-Changes to this cold-bootstrap recipe require
-convergence evidence and review of refreshed goldens before accepting a baseline.
+parallel velocity (`param_est=1,2,7,8`). The cold bootstraps enable positivity
+backtracking and include Bohm momentum diffusion on all branches. Warm starts,
+transport and moving equilibrium use the free-branch weight for momentum
+diffusion. Recycling omits raw plasma diffusion in both phases.
+
+The short source/adaptivity probe starts with analytical plasma on the diverted
+coarse mesh. It relocates puff and pump into the elements and performs one
+isotropic remesh with two Newton updates. It checks finite output, a changed
+mesh, a retained adaptation output, and the relocated puff in the balance
+diagnostics.
+
+The two continuation probes start from the diverted bootstrap. `adaptive_aligned`
+performs one BAMG remesh with gradient-length sizing, spacing ratio 0.5 and
+maximum size 0.30 m, then converges on that mesh. It can compare valid differing
+meshes at common physical points. The cross-mesh check gates the conservative
+fields and reports finite gradients for review. `diffusion_recovery` uses an aggressive diffusion
+cut and checks for a timestep halving, a smaller diffusion cut, and a converged
+checkpoint at the recovered target. This functional check uses no separate golden.
 
 Moving equilibrium shares the limited initial state through `bootstrap.json`,
 a dependency descriptor containing the `legacy_case/bootstrap_reference` file
@@ -126,21 +138,15 @@ selected dependency with the new references. Its source bundle supplies the
 trajectory and control templates; refresh does not modify those files. Ordinary
 checks use the recorded pin and never reselect a new starting state automatically.
 
-`heat_flux_limiter` restarts the unlimited diverted warm baseline with both
-heat free-streaming fractions set to 0.2. It retains 50 eV caps on the
-temperature used in the parallel conductivities and compares the reconverged
-solution with its own `heat_flux_limiter_reference`, using the existing
-`feature_converged` tolerances and Newton acceptance. The output contract
-also checks activation, both fractions and the normalized conductivity caps.
-The focused Fortran `check-heat-flux-limiter` target separately covers the
-temperature/flux floors and their linearization. The warm suite runs in all three
-profiles and can be selected alone with `python -m regression_tests check
-heat_flux_limiter`. Golden refresh produces it after `baseline_warm`.
-Existing bundles need the new reference generated, reviewed and published
-before this suite can pass; an unlimited reference is not a substitute.
+The shared heat closure uses free-streaming fractions of 0.6 for ions and 0.3
+for electrons, 150 keV conductivity caps, and mean-free-path core conduction.
+The bootstraps use these settings from initialization and continuations inherit
+them. The harness checks the saved activation, fractions, caps and core mode on
+the existing outputs. The Fortran `check-heat-flux-limiter` and
+`check-heat-flux-assembly` targets exercise the numerical heat laws directly.
 
 `newton_formulations` compares absolute and incremental Newton on the same
-unlimited fixed-mesh restart as `baseline_warm`, using its physics, damping and
+fixed-mesh restart as `baseline_warm`, using its physics, damping and
 stopping controls. Both runs enable residual reporting and first-update snapshots;
 only the Newton formulation differs between them. One-iteration reconvergence
 is accepted. Run it with `check newton_formulations --build`.

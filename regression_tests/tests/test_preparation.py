@@ -192,6 +192,22 @@ def me_harness(harness):
     return harness
 
 
+def test_me_preparation_moves_legacy_neutral_positivity_assignment(me_harness):
+    source = me_harness.root / "me_bundle/inputs/param_me.txt"
+    template = source.read_text().replace("&ADAPT_LST\n", "&ADAPT_LST\n check_neutral_positivity=.false.\n")
+    source.write_text(template)
+    path = me_harness.catalog / "cases/legacy_case.json"
+    case = json.loads(path.read_text())
+    case["workflows"]["warm"]["parameter_namelists"] = {"check_neutral_positivity": "numer_lst"}
+    path.write_text(json.dumps(case))
+
+    run = prepare(me_harness, validate_bundle=False, requested_overrides={"check_neutral_positivity": True})
+    deck = (run.path / "param.txt").read_text()
+    assert deck.count("check_neutral_positivity") == 1
+    assert "check_neutral_positivity = .true." in deck.split("&NUMER_LST", 1)[1].split("/", 1)[0]
+    assert source.read_text() == template
+
+
 @pytest.mark.parametrize("dt,steps,mapping", [
     (.08, None, [1, 5, 9, 13, 17, 21, 25, 29]),
     (.1, None, [1, 6, 11, 16, 21, 26]), (.02, 3, [1, 2, 3, 4]),

@@ -33,6 +33,7 @@
   },
   "workflows": {
     "mode1_short": {
+      "extends": "production_physics",
       "description": "Two 80 ms puff-feedback advances for MPI agreement",
       "type": "warm_same_state",
       "layout": "mpi4_omp4",
@@ -55,23 +56,12 @@
         }
       },
       "parameter_overrides": {
-        "stab": 2,
-        "newton_formulation": "absolute",
-        "newton_convergence": "update",
-        "residual_diagnostics_mode": "off",
-        "bohm_momentum_always_include_diffusion": true,
-        "recycle_plasma_diffusion": false,
-        "evaluator": 0,
-        "quant_ind": 1,
-        "tol_est": 0.005,
-        "osc_tol": -3.0,
-        "flux_limiter": false,
         "time_mode": "legacy", "dt_reduce_on_failure": false,
         "dt_grow_on_easy": false, "newton_predictor": false,
-        "nts": 2, "saveNR": false, "target_variable": 1, "compute_from_flux": true,
+        "nts": 2, "saveNR": false, "target_variable": 1,
         "adaptivity": true, "div_adapt": true, "osc_adapt": true,
         "check_neutral_positivity": true, "time_adapt": false,
-        "max_divergence_refinements": 0, "max_oscillation_refinements": 1,
+        "max_divergence_refinements": 0, "max_oscillation_refinements": 3,
         "feedback_propotional_gain": 240.0,
         "feedback_integral_gain": 24.0, "feedback_derivative_gain": 9.6
       },
@@ -136,6 +126,7 @@
         "recovery_reference"
       ],
       "parameter_overrides": {
+        "max_oscillation_refinements": 1,
         "feedback_propotional_gain": 300.0,
         "feedback_integral_gain": 30.0,
         "feedback_derivative_gain": 12.0,

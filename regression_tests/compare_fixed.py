@@ -609,7 +609,10 @@ def check_output_contract(path, directory, model, provenance, overrides):
              "neutral_perpendicular_diffusion", "neutralp_lambda", "neutral_flux_limiter_mode",
              "neutral_flux_limiter_tn_source", "neutral_flux_limiter_tn_ev", "compute_from_flux",
              "re_n", "re_n_pump", "flux_limiter", "c_fli", "c_fle",
-             "t_fluxlim_maxi", "t_fluxlim_maxe", "core_heat_conduction_mode"}
+             "t_fluxlim_maxi", "t_fluxlim_maxe", "core_heat_conduction_mode",
+             "bohm_momentum_always_include_diffusion", "field_direction_from_element_flux",
+             "align_mesh", "gradient_spacing_ratio", "mesh_size_max", "check_neutral_positivity",
+             "newton_positivity_backtracking", "newton_backtrack_min"}
     overrides = {**read_selected_input_values(directory / "param.txt", names),
                  **{key.lower(): value for key, value in overrides.items()}}
     label, equations = MODELS[model]
@@ -620,11 +623,15 @@ def check_output_contract(path, directory, model, provenance, overrides):
     for name in ("impurity_radiation", "neutral_wall_sources_in_elements", "neutral_perpendicular_diffusion", "flux_limiter"):
         if name in overrides:
             expected[f"simulation_parameters/switches/{name}"] = overrides[name]
-    for name in ("neutral_flux_limiter_mode", "neutral_flux_limiter_tn_source"):
+    for name in ("neutral_flux_limiter_mode", "neutral_flux_limiter_tn_source", "core_heat_conduction_mode",
+                 "bohm_momentum_always_include_diffusion"):
         if name in overrides:
             expected[f"simulation_parameters/physics/{name}"] = overrides[name]
-    if "core_heat_conduction_mode" in overrides:
-        expected["simulation_parameters/physics/core_heat_conduction_mode"] = overrides["core_heat_conduction_mode"]
+    for name in ("align_mesh", "gradient_spacing_ratio", "mesh_size_max", "check_neutral_positivity"):
+        if name in overrides:
+            expected[f"simulation_parameters/adaptivity/{name}"] = overrides[name]
+    if "field_direction_from_element_flux" in overrides:
+        expected["magnetic/field_direction_from_element_flux"] = overrides["field_direction_from_element_flux"]
     if "neutralp_lambda" in overrides:
         expected["simulation_parameters/numerics/NeutralP_lambda"] = overrides["neutralp_lambda"]
     if "re_n" in overrides or "re_n_pump" in overrides:
@@ -647,8 +654,16 @@ def check_output_contract(path, directory, model, provenance, overrides):
                     if name.lower() in overrides:
                         scale = float(np.asarray(handle["simulation_parameters/adimensionalization/temperature_scale"]).item())
                         expected[f"simulation_parameters/physics/{name}"] = overrides[name.lower()] / scale
-            if overrides.get("transport_1d") and "transport_1d" not in handle:
-                failures.append("missing expected output: transport_1d")
+            if overrides.get("transport_1d"):
+                if "transport_1d" not in handle:
+                    failures.append("missing expected output: transport_1d")
+                else:
+                    expected.update(_transport_output_settings(handle, directory / "inputs/transport_model.nml"))
+            positivity = "simulation_parameters/numerics/newton_positivity_backtracking"
+            if "newton_positivity_backtracking" in overrides and (overrides["newton_positivity_backtracking"] or positivity in handle):
+                expected[positivity] = overrides["newton_positivity_backtracking"]
+            if overrides.get("newton_positivity_backtracking") and "newton_backtrack_min" in overrides:
+                expected["simulation_parameters/numerics/newton_backtrack_min"] = overrides["newton_backtrack_min"]
             if "neutral_flux_limiter_tn_ev" in overrides:
                 scale = float(np.asarray(handle["simulation_parameters/adimensionalization/temperature_scale"]).item())
                 expected["simulation_parameters/physics/neutral_flux_limiter_tn"] = overrides["neutral_flux_limiter_tn_ev"] / scale
@@ -666,3 +681,19 @@ def check_output_contract(path, directory, model, provenance, overrides):
     except (OSError, KeyError, ValueError, TypeError, ZeroDivisionError) as exc:
         failures.append(f"cannot verify output contract: {exc}")
     return {"status": "failed" if failures else "passed", "failures": failures}
+
+
+def _transport_output_settings(handle, inputs):
+    from .parameters import read_selected_input_values
+
+    if not inputs.is_file():
+        return {}
+    floors = ("diff_n_min_phys", "diff_u_min_phys", "diff_e_min_phys", "diff_ee_min_phys")
+    values = read_selected_input_values(inputs, {*floors, "transport_region_policy", "rho_diffusion_model_max",
+                                                 "rho_blend_width"})
+    if any(key in values for key in floors):
+        scale = required_scalar(handle, "simulation_parameters/adimensionalization", "diffusion_scale")
+        for key in floors:
+            if key in values:
+                values[key.removesuffix("_phys")] = values.pop(key) / scale
+    return {f"transport_1d/params/{key}": value for key, value in values.items()}

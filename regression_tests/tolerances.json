@@ -69,6 +69,16 @@
         "normalized_linf_max": 0.3
       }
     },
+    "adaptive_aligned_reference": {
+      "description": "Coarse BAMG fields on common physical points, with finite gradients recorded for review",
+      "samples_per_element": 4,
+      "minimum_point_coverage": 1.0,
+      "solution": {
+        "relative_l2_max": 0.05,
+        "normalized_linf_max": 0.1
+      },
+      "gradient": null
+    },
     "newton_formulations": {
       "description": "Same-state absolute/incremental solves; conditioning-aware field and first-update comparison",
       "relative_l2_max": 2e-05,

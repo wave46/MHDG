@@ -3,6 +3,12 @@
   "parameter_namelists": {
     "balance_diagnostics_mode": "utils_lst",
     "flux_limiter": "switch_lst",
+    "c_fli": "phys_lst",
+    "c_fle": "phys_lst",
+    "T_fluxlim_maxi": "phys_lst",
+    "T_fluxlim_maxe": "phys_lst",
+    "core_heat_conduction_mode": "phys_lst",
+    "field_direction_from_element_flux": "input_lst",
     "div_adapt": "adapt_lst",
     "max_divergence_refinements": "adapt_lst",
     "max_oscillation_refinements": "adapt_lst",
@@ -25,6 +31,9 @@
     "Re_n_pump": "phys_lst",
     "newton_formulation": "numer_lst",
     "newton_convergence": "numer_lst",
+    "newton_positivity_backtracking": "numer_lst",
+    "newton_backtrack_min": "numer_lst",
+    "check_neutral_positivity": "numer_lst",
     "residual_diagnostics_mode": "utils_lst",
     "stab": "numer_lst",
     "bohm_momentum_always_include_diffusion": "phys_lst"
@@ -53,6 +62,7 @@
           "read_gmsh": false,
           "readMeshFromSol": true,
           "psdtime": true,
+          "residual_diagnostics_mode": "equations",
           "nrp": 40,
           "dt0": 3000000000.0,
           "nts": 1
@@ -66,6 +76,8 @@
           "read_gmsh": false,
           "readMeshFromSol": true,
           "psdtime": false,
+          "residual_diagnostics_mode": "equations",
+          "balance_diagnostics_mode": "detailed",
           "nrp": 40,
           "adaptivity": false
         }
@@ -73,23 +85,35 @@
     ]
   },
   "workflows": {
-    "plasma_baseline": {
-      "inputs": ["geometry", "equilibrium_magnetic_field"],
-      "impurity_configuration": "impurity_configuration",
-      "layout": "mpi4_omp4",
+    "production_physics": {
       "parameter_overrides": {
         "stab": 2,
         "newton_formulation": "absolute",
         "newton_convergence": "update",
+        "balance_diagnostics_mode": "off",
         "residual_diagnostics_mode": "off",
-        "bohm_momentum_always_include_diffusion": true,
+        "bohm_momentum_always_include_diffusion": false,
         "recycle_plasma_diffusion": false,
         "evaluator": 0,
         "quant_ind": 1,
         "tol_est": 0.005,
         "osc_tol": -3.0,
-        "flux_limiter": false,
+        "flux_limiter": true,
+        "c_fli": 0.6,
+        "c_fle": 0.3,
+        "T_fluxlim_maxi": 150000.0,
+        "T_fluxlim_maxe": 150000.0,
+        "core_heat_conduction_mode": "mean_free_path",
         "compute_from_flux": true,
+        "field_direction_from_element_flux": true
+      }
+    },
+    "plasma_baseline": {
+      "extends": "production_physics",
+      "inputs": ["geometry", "equilibrium_magnetic_field"],
+      "impurity_configuration": "impurity_configuration",
+      "layout": "mpi4_omp4",
+      "parameter_overrides": {
         "transport_1d": false,
         "impurity_radiation": true,
         "diff_n": 16.0,
@@ -100,8 +124,12 @@
         "rest_adapt": false
       }
     },
-    "bootstrap_adaptive": {
+    "cold_plasma": {
       "extends": "plasma_baseline",
+      "parameter_overrides": {"bohm_momentum_always_include_diffusion": true}
+    },
+    "bootstrap_adaptive": {
+      "extends": "cold_plasma",
       "type": "staged_adaptive_mesh",
       "description": "Initialize, reduce diffusion and converge at 16 m2/s with W radiation and transport off",
       "mesh": "coarse_mesh",
@@ -114,6 +142,9 @@
       },
       "parameter_overrides": {
         "adaptivity": true,
+        "newton_positivity_backtracking": true,
+        "newton_backtrack_min": 0.1,
+        "check_neutral_positivity": true,
         "div_adapt": true,
         "max_divergence_refinements": 2,
         "max_oscillation_refinements": 10,
@@ -145,7 +176,7 @@
       "outputs": ["baseline_reference"],
       "comparison": {
         "method": "fixed_hdf5",
-        "profile": "fixed_same_layout",
+        "profile": "feature_converged",
         "cross_layout_profile": "fixed_cross_layout"
       },
       "parameter_overrides": {
@@ -157,30 +188,19 @@
         "adaptivity": false
       }
     },
-    "heat_flux_limiter": {
+    "transport_active": {
       "extends": "baseline_warm",
-      "description": "Reconverge the unlimited warm baseline with ion/electron heat limiting at 0.2",
-      "restart": "baseline_reference",
-      "reference": "heat_flux_limiter_reference",
-      "outputs": ["heat_flux_limiter_reference"],
-      "comparison": {
-        "method": "fixed_hdf5",
-        "profile": "feature_converged",
-        "cross_layout_profile": "fixed_cross_layout"
-      },
+      "transport": "transport_configuration",
       "parameter_overrides": {
-        "flux_limiter": true,
-        "c_fli": 0.2,
-        "c_fle": 0.2,
-        "T_fluxlim_maxi": 50.0,
-        "T_fluxlim_maxe": 50.0
+        "transport_1d": true,
+        "newton_positivity_backtracking": false,
+        "check_neutral_positivity": false
       }
     },
     "transport": {
-      "extends": "baseline_warm",
+      "extends": "transport_active",
       "type": "staged_fixed_mesh",
       "description": "Converge transport from the bootstrap with floors 8, 4, 2, 0.5 and 0.1 m2/s",
-      "transport": "transport_configuration",
       "reference": "transport_reference",
       "outputs": ["transport_reference"],
       "comparison": {
@@ -188,7 +208,7 @@
         "profile": "transport_converged",
         "cross_layout_profile": "fixed_cross_layout"
       },
-      "parameter_overrides": {"transport_1d": true},
+      "parameter_overrides": {"balance_diagnostics_mode": "detailed", "residual_diagnostics_mode": "equations"},
       "stages": [
         {"id": "floor_8", "transport_overrides": {
           "diff_n_min_phys": 8.0, "diff_u_min_phys": 8.0, "diff_e_min_phys": 8.0, "diff_ee_min_phys": 8.0
@@ -208,13 +228,12 @@
       ]
     },
     "transport_short": {
-      "extends": "baseline_warm",
+      "extends": "transport_active",
       "description": "Run two Newton iterations from the converged transport reference at floor 0.1 m2/s",
-      "transport": "transport_configuration",
       "restart": "transport_reference",
       "reference": "transport_short_reference",
       "outputs": ["transport_short_reference"],
-      "parameter_overrides": {"transport_1d": true, "nrp": 2},
+      "parameter_overrides": {"nrp": 2},
       "transport_overrides": {
         "diff_n_min_phys": 0.1, "diff_u_min_phys": 0.1, "diff_e_min_phys": 0.1, "diff_ee_min_phys": 0.1
       },
@@ -223,6 +242,38 @@
         "profile": "race_step",
         "cross_layout_profile": "race_step"
       }
+    },
+    "diffusion_recovery": {
+      "extends": "baseline_warm",
+      "description": "Recover from a sharp diffusion cut and converge the backed-off target",
+      "outputs": [],
+      "require_diffusion_recovery": true,
+      "parameter_namelists": {
+        "time_mode": "time_lst", "dt_min": "time_lst", "dt_reduce_on_failure": "time_lst"
+      },
+      "parameter_overrides": {
+        "steady": false, "psdtime": true, "time_mode": "adaptive",
+        "diffred": 0.125, "dt0": 3000000000.0, "dt_min": 1500000000.0,
+        "dt_reduce_on_failure": true, "nts": 2, "div": 12.0
+      }
+    },
+    "adaptive_aligned": {
+      "extends": "baseline_warm",
+      "description": "Converge on one coarse aligned mesh sized from the restart gradients",
+      "require_refinement": true,
+      "reference": "adaptive_aligned_reference",
+      "outputs": ["adaptive_aligned_reference"],
+      "parameter_namelists": {
+        "align_mesh": "adapt_lst", "gradient_spacing_ratio": "adapt_lst", "mesh_size_max": "adapt_lst"
+      },
+      "parameter_overrides": {
+        "adaptivity": true, "rest_adapt": true, "align_mesh": true,
+        "newton_positivity_backtracking": true,
+        "evaluator": 3, "gradient_spacing_ratio": 0.5, "mesh_size_max": 0.3,
+        "shockcp_adapt": 0, "time_adapt": false, "NR_adapt": false,
+        "div_adapt": false, "osc_adapt": false
+      },
+      "comparison": {"method": "mesh_independent", "profile": "adaptive_aligned_reference", "direct_profile": "feature_converged"}
     },
     "stored_field": {
       "extends": "baseline_warm",
@@ -234,7 +285,7 @@
         "profile": "feature_converged",
         "cross_layout_profile": "fixed_cross_layout"
       },
-      "parameter_overrides": {"compute_from_flux": false}
+      "parameter_overrides": {"compute_from_flux": false, "field_direction_from_element_flux": false}
     },
     "source_relocation": {
       "extends": "baseline_warm",
@@ -404,7 +455,7 @@
       "layout": "mpi4_omp4",
       "reference": "adaptive_source_short_reference",
       "outputs": ["adaptive_source_short_reference"],
-      "parameter_overrides": {"neutral_wall_sources_in_elements": true},
+      "parameter_overrides": {"neutral_wall_sources_in_elements": true, "balance_diagnostics_mode": "detailed"},
       "stage_overrides": {"single_step": {"newton_check": "finite_only"}},
       "comparison": {
         "method": "mesh_independent",
@@ -413,11 +464,10 @@
       }
     },
     "cold_step_fixed": {
+      "extends": "cold_plasma",
       "type": "staged_fixed_mesh",
       "description": "Run two Newton iterations on the coarse mesh without adaptation",
-      "inputs": ["geometry", "equilibrium_magnetic_field"],
       "mesh": "coarse_mesh",
-      "impurity_configuration": "impurity_configuration",
       "layout": "serial_omp1",
       "comparison": {
         "method": "fixed_hdf5",
@@ -425,20 +475,7 @@
         "cross_layout_profile": "race_step"
       },
       "parameter_overrides": {
-        "stab": 2,
-        "newton_formulation": "absolute",
-        "newton_convergence": "update",
-        "residual_diagnostics_mode": "off",
-        "bohm_momentum_always_include_diffusion": true,
-        "recycle_plasma_diffusion": false,
-        "evaluator": 0,
-        "quant_ind": 1,
-        "tol_est": 0.005,
-        "osc_tol": -3.0,
-        "flux_limiter": false,
-        "compute_from_flux": true,
         "adaptivity": false,
-        "rest_adapt": false,
         "nrp": 2
       },
       "stages": [
@@ -468,7 +505,7 @@
     },
     "newton_incremental": {
       "extends": "baseline_warm",
-      "description": "Repeat the unlimited warm restart using incremental Newton",
+      "description": "Repeat the warm restart using incremental Newton",
       "reference": "newton_incremental_reference",
       "outputs": ["newton_incremental_reference"],
       "comparison": {
