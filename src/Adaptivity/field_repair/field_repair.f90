@@ -147,21 +147,26 @@ CONTAINS
     TYPE(repair_patch) :: patch
     TYPE(candidate_mesh) :: trial
     LOGICAL, ALLOCATABLE :: failing(:)
-    INTEGER :: pass, opening, openings, rounds, worst
+    INTEGER :: pass, opening, first_pass, openings, rounds, worst
     REAL*8 :: min_height
-    LOGICAL :: accepted
+    LOGICAL :: has_movable_vertices, feasible, accepted
 
     status = solver_status_t()
     failing = mesh%error > field_tolerance
     worst = MAXLOC(mesh%error,DIM=1)
     CALL select_patch(mesh,failing,context%minimum_altitude,worst,patch)
-    openings = MERGE(max_openings,1,SIZE(patch%movable_vertices)>0)
-    ! All openings get the cheaper bisection budget before any gets the larger one.
-    DO pass = 1,SIZE(bisection_budgets)
+    has_movable_vertices = SIZE(patch%movable_vertices)>0
+    openings = MERGE(max_openings,1,has_movable_vertices)
+    ! Try every opening at the cheaper budget first. With fixed corners there
+    ! is only one bisection sequence, which already stops at its first success.
+    first_pass = MERGE(1,SIZE(bisection_budgets),has_movable_vertices)
+    DO pass = first_pass,SIZE(bisection_budgets)
        DO opening = 1,openings
           trial = mesh
-          CALL try_opening(trial,context,patch,failing,patch%initial_height*2**opening, &
-               bisection_budgets(pass),rounds,min_height,accepted)
+          CALL widen_patch(trial,context%basis,patch%incident_cells,failing,patch%movable_vertices, &
+               patch%worst_cell,patch%initial_height*2**opening,feasible)
+          IF (.NOT.feasible) CYCLE
+          CALL bisect_patch(trial,context,patch%incident_cells,bisection_budgets(pass),rounds,min_height,accepted)
           IF (.NOT.accepted) CYCLE
           WRITE(*,'(A,I0,A,I0,A,I0,A,ES11.4)') 'Adaptive magnetic repair: opening=',opening, &
                ', bisection rounds=',rounds,', added cells=',SIZE(trial%error)-SIZE(mesh%error), &
@@ -172,11 +177,9 @@ CONTAINS
     ENDDO
     ! Bisection can resolve the field even when neighbors prevent widening.
     ! A patch with no movable vertices already tried this in the opening loop.
-    IF (SIZE(patch%movable_vertices)>0) THEN
+    IF (has_movable_vertices) THEN
        trial = mesh
-       DEALLOCATE(patch%movable_vertices)
-       ALLOCATE(patch%movable_vertices(0))
-       CALL try_opening(trial,context,patch,failing,patch%initial_height,MAXVAL(bisection_budgets),rounds,min_height,accepted)
+       CALL bisect_patch(trial,context,patch%incident_cells,MAXVAL(bisection_budgets),rounds,min_height,accepted)
        IF (accepted) THEN
           WRITE(*,'(A,I0,A,I0)') 'Magnetic repair with fixed vertices: bisection rounds=',rounds, &
                ', added cells=',SIZE(trial%error)-SIZE(mesh%error)
@@ -189,13 +192,10 @@ CONTAINS
          ', score ',mesh%error(worst),', corner R,Z [m] ',mesh%xy(1,:,worst)+[context%radial_shift,0.d0]
   END SUBROUTINE
 
-  SUBROUTINE try_opening(trial,context,patch,failing,target_height,budget,rounds,min_height,accepted)
+  SUBROUTINE bisect_patch(trial,context,incident_cells,budget,rounds,min_height,accepted)
     TYPE(candidate_mesh), INTENT(INOUT) :: trial
     TYPE(mesh_repair_context), INTENT(IN) :: context
-    TYPE(repair_patch), INTENT(IN) :: patch
-    LOGICAL, INTENT(IN) :: failing(:)
-    REAL*8, INTENT(IN) :: target_height
-    INTEGER, INTENT(IN) :: budget
+    INTEGER, INTENT(IN) :: incident_cells(:), budget
     INTEGER, INTENT(OUT) :: rounds
     REAL*8, INTENT(OUT) :: min_height
     LOGICAL, INTENT(OUT) :: accepted
@@ -205,10 +205,7 @@ CONTAINS
 
     accepted = .FALSE.
     trial%changed = .FALSE.
-    trial%changed(patch%incident_cells) = .TRUE.
-    CALL widen_patch(trial,context%basis,patch%incident_cells,failing,patch%movable_vertices, &
-         patch%worst_cell,target_height,feasible)
-    IF (.NOT.feasible) RETURN
+    trial%changed(incident_cells) = .TRUE.
     DO rounds = 0,budget
        CALL evaluate_pending_cells(trial,context)
        needs_split = trial%changed .AND. trial%error > field_tolerance

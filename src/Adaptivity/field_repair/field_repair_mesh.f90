@@ -172,13 +172,23 @@ CONTAINS
        ends = mesh%wall(1:2,segment)
        edge = edges%lookup(ends(1),ends(2))
        output%boundaries(segment,[1,degree+1]) = numbers%corners(ends)
-       IF (ends(1) == edges%ends(1,edge)) THEN
-          output%boundaries(segment,2:degree) = numbers%edge_nodes(:,edge)
-       ELSE
-          output%boundaries(segment,2:degree) = numbers%edge_nodes(degree-1:1:-1,edge)
-       ENDIF
+       output%boundaries(segment,2:degree) = oriented_edge_nodes(numbers,edges,edge,ends(1))
     ENDDO
   END SUBROUTINE
+
+  ! Both boundary formats traverse interior nodes from the first endpoint.
+  PURE FUNCTION oriented_edge_nodes(numbers,edges,edge,first_vertex) RESULT(nodes)
+    TYPE(msh_numbering), INTENT(IN) :: numbers
+    TYPE(edge_table), INTENT(IN) :: edges
+    INTEGER, INTENT(IN) :: edge, first_vertex
+    INTEGER :: nodes(SIZE(numbers%edge_nodes,1))
+
+    IF (first_vertex == edges%ends(1,edge)) THEN
+       nodes = numbers%edge_nodes(:,edge)
+    ELSE
+       nodes = numbers%edge_nodes(SIZE(nodes):1:-1,edge)
+    ENDIF
+  END FUNCTION
 
   SUBROUTINE number_mesh_nodes(mesh,degree,edges,numbers)
     TYPE(candidate_mesh), INTENT(IN) :: mesh
@@ -284,11 +294,7 @@ CONTAINS
           RETURN
        ENDIF
        wall_nodes(:2) = numbers%corners(mesh%wall(:2,segment))
-       IF (mesh%wall(1,segment) == edges%ends(1,edge)) THEN
-          wall_nodes(3:) = numbers%edge_nodes(:,edge)
-       ELSE
-          wall_nodes(3:) = numbers%edge_nodes(degree-1:1:-1,edge)
-       ENDIF
+       wall_nodes(3:) = oriented_edge_nodes(numbers,edges,edge,mesh%wall(1,segment))
        WRITE(unit,'(*(I0,1X))',IOSTAT=io_status) segment,mesh%line_type,2,mesh%wall(3:4,segment),wall_nodes
        IF (io_status /= 0) RETURN
     ENDDO
