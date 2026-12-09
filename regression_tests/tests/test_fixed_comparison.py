@@ -9,6 +9,7 @@ import h5py
 import numpy as np
 import pytest
 
+from regression_tests.catalog import load_case_definition
 from regression_tests.compare_fixed import compare_hdf5_files, validate_solution_file, check_output_contract
 from regression_tests.compare_common import load_fixed_tolerances, read_newton_convergence
 from regression_tests.compare import compare_completed_run, validate_completed_run, validate_me_completed_steps, validate_me_refinement_stop, compare_me_refinement_stop
@@ -175,6 +176,33 @@ def test_transport_momentum_allowance_applies_only_to_state_and_trace(files):
         handle["solution/u"][1::2] *= 1 + 1e-6
     report = compare_hdf5_files(reference, candidate, tolerances)
     assert "solution/u/Gamma exceeds tolerance" in report["failures"]
+
+
+def test_limited_transport_allows_only_a_larger_neutral_gradient_peak(files):
+    reference, candidate = files
+    for path in files:
+        write_solution(path, model=True)
+    with h5py.File(candidate, "r+") as handle:
+        handle["solution/q"][-1] *= 1 + 6e-7
+
+    profiles = {}
+    for case_id in ("legacy_case", "diverted_case"):
+        workflow = load_case_definition(case_id, REGRESSION_ROOT / "cases")["workflows"]["transport"]
+        _, tolerances = load_fixed_tolerances(REGRESSION_ROOT / "tolerances.json", workflow, "mpi4_omp4", None)
+        profiles[case_id] = tolerances
+        report = compare_hdf5_files(reference, candidate, tolerances)
+        expected = [] if case_id == "legacy_case" else ["solution/q/rhon exceeds tolerance"]
+        assert report["failures"] == expected
+
+    with h5py.File(candidate, "r+") as handle:
+        gradient = handle["solution/q"][...].reshape(-1, 5, 2)
+        gradient[:, -1, :] *= 1 + 5e-7
+        handle["solution/q"][...] = gradient.ravel()
+    report = compare_hdf5_files(reference, candidate, profiles["legacy_case"])
+    neutral = report["solution"]["datasets"]["q"]["equations"]["rhon"]
+    assert neutral["normalized_linf"] < neutral["normalized_linf_max"] == 1.5e-6
+    assert neutral["relative_l2"] > neutral["relative_l2_max"] == 3e-7
+    assert report["failures"] == ["solution/q/rhon exceeds tolerance"]
 
 
 @pytest.mark.parametrize("difference", [None, "region", "missing"])

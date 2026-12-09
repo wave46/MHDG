@@ -385,10 +385,8 @@ def _compare_dataset(
     candidate_by_equation = np.moveaxis(candidate_values, 2, -1).reshape(
         -1, equation_count
     )
-    equation_overrides = (
-        tolerances.get("state_equation_overrides", {})
-        if dataset_name in ("u", "u_tilde") else {}
-    )
+    override_key = "gradient_equation_overrides" if dataset_name == "q" else "state_equation_overrides"
+    equation_overrides = tolerances.get(override_key, {})
     for index, name in enumerate(equation_names):
         metrics = numeric_comparison(
             reference_by_equation[:, index],

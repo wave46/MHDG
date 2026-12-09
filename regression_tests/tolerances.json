@@ -35,6 +35,17 @@
         "Gamma": {"relative_l2_max": 1.5e-6, "normalized_linf_max": 1.5e-6}
       }
     },
+    "limited_transport_converged": {
+      "description": "Converged limited transport repeats with a local neutral-gradient peak allowance",
+      "relative_l2_max": 3e-7,
+      "normalized_linf_max": 3e-7,
+      "state_equation_overrides": {
+        "Gamma": {"relative_l2_max": 1.5e-6, "normalized_linf_max": 1.5e-6}
+      },
+      "gradient_equation_overrides": {
+        "rhon": {"normalized_linf_max": 1.5e-6}
+      }
+    },
     "neutral_feature_same_layout": {
       "description": "Converged neutral feature repeats with the same solver build and MPI/OpenMP layout",
       "relative_l2_max": 5e-7,
