@@ -341,6 +341,7 @@ def compare_solution(
     if not names_match:
         failures.append("conservative variable names differ")
 
+    solution_tolerances = {**tolerances, **tolerances.get("solution_limits", {})}
     datasets = {
         name: _compare_dataset(
             reference,
@@ -348,7 +349,7 @@ def compare_solution(
             name,
             equation_count,
             names,
-            tolerances,
+            solution_tolerances,
             failures,
         )
         for name in ("u", "q", "u_tilde")

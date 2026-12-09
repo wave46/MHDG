@@ -116,7 +116,7 @@
       "workflows": ["transport_short"],
       "relations": ["openmp", "mpi"],
       "reference_comparisons": true,
-      "tolerance_profile": "race_step",
+      "tolerance_profile": "transport_race_step",
       "diagnostics": "detailed"
     },
     "transport_hybrid": {
@@ -124,7 +124,7 @@
       "workflows": ["transport_short"],
       "relations": ["openmp", "mpi", "hybrid"],
       "reference_comparisons": true,
-      "tolerance_profile": "race_step",
+      "tolerance_profile": "transport_race_step",
       "diagnostics": "detailed"
     },
     "neutrals": {

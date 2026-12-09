@@ -29,13 +29,7 @@
     "baseline_warm": {
       "parameter_overrides": {"bohm_momentum_always_include_diffusion": true}
     },
-    "transport": {
-      "comparison": {
-        "method": "fixed_hdf5",
-        "profile": "limited_transport_converged",
-        "cross_layout_profile": "fixed_cross_layout"
-      }
-    },
+    "transport": {},
     "transport_short": {},
     "cold_step_impurity_off": {
       "impurity_configuration": null,

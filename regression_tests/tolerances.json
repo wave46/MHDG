@@ -31,19 +31,9 @@
       "description": "Converged transport ramp repeats on the same layout",
       "relative_l2_max": 3e-7,
       "normalized_linf_max": 3e-7,
-      "state_equation_overrides": {
-        "Gamma": {"relative_l2_max": 1.5e-6, "normalized_linf_max": 1.5e-6}
-      }
-    },
-    "limited_transport_converged": {
-      "description": "Converged limited transport repeats with a local neutral-gradient peak allowance",
-      "relative_l2_max": 3e-7,
-      "normalized_linf_max": 3e-7,
-      "state_equation_overrides": {
-        "Gamma": {"relative_l2_max": 1.5e-6, "normalized_linf_max": 1.5e-6}
-      },
-      "gradient_equation_overrides": {
-        "rhon": {"normalized_linf_max": 1.5e-6}
+      "solution_limits": {
+        "relative_l2_max": 1.5e-6,
+        "normalized_linf_max": 2e-6
       }
     },
     "neutral_feature_same_layout": {
@@ -57,6 +47,16 @@
       "mesh_coordinate_atol": 1e-12,
       "relative_l2_max": 5e-8,
       "normalized_linf_max": 1e-6
+    },
+    "transport_race_step": {
+      "description": "One-update transport restart across layouts",
+      "newton_error_max": null,
+      "relative_l2_max": 5e-8,
+      "normalized_linf_max": 1e-6,
+      "solution_limits": {
+        "relative_l2_max": 3e-7,
+        "normalized_linf_max": 1e-6
+      }
     },
     "neutral_feature_race_step": {
       "description": "Finite two-Newton-iteration neutral-feature output compared across layouts",

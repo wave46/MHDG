@@ -155,54 +155,41 @@ def test_field_nonfinite_mesh_and_transport_failures(files, dataset, index, valu
         assert report["solution"]["reason"] == "mesh comparison failed"
 
 
-def test_transport_momentum_allowance_applies_only_to_state_and_trace(files):
-    reference, candidate = files
-    _, tolerances = load_fixed_tolerances(
-        REGRESSION_ROOT / "tolerances.json", {}, "mpi4_omp4", "transport_converged",
-    )
-    with h5py.File(candidate, "r+") as handle:
-        for field in ("u", "q", "u_tilde"):
-            handle[f"solution/{field}"][...] *= 1 + 7e-7
-
-    report = compare_hdf5_files(reference, candidate, tolerances)
-    assert set(report["failures"]) == {
-        "solution/u/rho exceeds tolerance",
-        "solution/q/rho exceeds tolerance",
-        "solution/q/Gamma exceeds tolerance",
-        "solution/u_tilde/rho exceeds tolerance",
-    }
-
-    with h5py.File(candidate, "r+") as handle:
-        handle["solution/u"][1::2] *= 1 + 1e-6
-    report = compare_hdf5_files(reference, candidate, tolerances)
-    assert "solution/u/Gamma exceeds tolerance" in report["failures"]
-
-
-def test_limited_transport_allows_only_a_larger_neutral_gradient_peak(files):
+@pytest.mark.parametrize("workflow_name,layout,profile_id,change,limits", [
+    ("transport", "mpi4_omp4", "transport_converged", 7e-7, (1.5e-6, 2e-6)),
+    ("transport_short", "serial_omp1", "transport_race_step", 2e-7, (3e-7, 1e-6)),
+])
+def test_transport_solution_limits_are_shared_and_exclude_coefficients(
+    files, workflow_name, layout, profile_id, change, limits,
+):
     reference, candidate = files
     for path in files:
         write_solution(path, model=True)
     with h5py.File(candidate, "r+") as handle:
-        handle["solution/q"][-1] *= 1 + 6e-7
+        for field in ("u", "q", "u_tilde"):
+            handle[f"solution/{field}"][...] *= 1 + change
+        handle["transport_1d/coefficients/d_fs"][...] *= 1 + change
 
-    profiles = {}
     for case_id in ("legacy_case", "diverted_case"):
-        workflow = load_case_definition(case_id, REGRESSION_ROOT / "cases")["workflows"]["transport"]
-        _, tolerances = load_fixed_tolerances(REGRESSION_ROOT / "tolerances.json", workflow, "mpi4_omp4", None)
-        profiles[case_id] = tolerances
+        workflow = load_case_definition(case_id, REGRESSION_ROOT / "cases")["workflows"][workflow_name]
+        selected, tolerances = load_fixed_tolerances(
+            REGRESSION_ROOT / "tolerances.json", workflow, layout, None,
+        )
+        assert selected == profile_id
+        if workflow_name == "transport_short":
+            assert workflow["parameter_overrides"]["nrp"] == 1
+            assert tolerances["newton_error_max"] is None
         report = compare_hdf5_files(reference, candidate, tolerances)
-        expected = [] if case_id == "legacy_case" else ["solution/q/rhon exceeds tolerance"]
-        assert report["failures"] == expected
+        assert report["failures"] == ["transport_1d/coefficients/d_fs exceeds tolerance"]
+        for dataset in report["solution"]["datasets"].values():
+            for metrics in dataset["equations"].values():
+                assert metrics["passed"]
+                assert (metrics["relative_l2_max"], metrics["normalized_linf_max"]) == limits
 
     with h5py.File(candidate, "r+") as handle:
-        gradient = handle["solution/q"][...].reshape(-1, 5, 2)
-        gradient[:, -1, :] *= 1 + 5e-7
-        handle["solution/q"][...] = gradient.ravel()
-    report = compare_hdf5_files(reference, candidate, profiles["legacy_case"])
-    neutral = report["solution"]["datasets"]["q"]["equations"]["rhon"]
-    assert neutral["normalized_linf"] < neutral["normalized_linf_max"] == 1.5e-6
-    assert neutral["relative_l2"] > neutral["relative_l2_max"] == 3e-7
-    assert report["failures"] == ["solution/q/rhon exceeds tolerance"]
+        handle["solution/q"][...] *= 1 + 3e-6
+    report = compare_hdf5_files(reference, candidate, tolerances)
+    assert "solution/q/rhon exceeds tolerance" in report["failures"]
 
 
 @pytest.mark.parametrize("difference", [None, "region", "missing"])

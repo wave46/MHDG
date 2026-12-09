@@ -388,6 +388,12 @@ output presence, finite values, units and terminal/HDF5 agreement; selected
 parallel suites compare diagnostic totals. They do not independently establish
 that every physical source term is correct.
 
+Limited and diverted transport share the same solution limits for each
+workflow. The full continuation compares converged endpoints. The short
+parallel check restarts at the final transport floor and takes one Newton
+update. Its solution limits apply to all equations in `u`, `q` and `u_tilde`.
+The profile's base limits apply to transport coefficients and magnetic data.
+
 ## External bundles and golden references
 
 Use `bundle readiness` on a prepared source directory to see user-supplied,
