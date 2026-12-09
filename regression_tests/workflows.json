@@ -272,7 +272,7 @@
       "parameter_overrides": {
         "adaptivity": true, "rest_adapt": true, "align_mesh": true,
         "newton_positivity_backtracking": true,
-        "evaluator": 3, "gradient_spacing_ratio": 0.5, "mesh_size_max": 0.3,
+        "evaluator": 3, "gradient_spacing_ratio": 0.4, "mesh_size_max": 0.3,
         "shockcp_adapt": 0, "time_adapt": false, "NR_adapt": false,
         "div_adapt": false, "osc_adapt": false
       },
