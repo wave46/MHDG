@@ -192,19 +192,15 @@ def me_harness(harness):
     return harness
 
 
-def test_me_preparation_moves_legacy_neutral_positivity_assignment(me_harness):
+def test_me_preparation_overrides_neutral_positivity_in_numer_lst(me_harness):
     source = me_harness.root / "me_bundle/inputs/param_me.txt"
-    template = source.read_text().replace("&ADAPT_LST\n", "&ADAPT_LST\n check_neutral_positivity=.false.\n")
+    template = source.read_text().replace("&NUMER_LST\n", "&NUMER_LST\n check_neutral_positivity=.false.\n")
     source.write_text(template)
-    path = me_harness.catalog / "cases/legacy_case.json"
-    case = json.loads(path.read_text())
-    case["workflows"]["warm"]["parameter_namelists"] = {"check_neutral_positivity": "numer_lst"}
-    path.write_text(json.dumps(case))
 
     run = prepare(me_harness, validate_bundle=False, requested_overrides={"check_neutral_positivity": True})
-    deck = (run.path / "param.txt").read_text()
-    assert deck.count("check_neutral_positivity") == 1
-    assert "check_neutral_positivity = .true." in deck.split("&NUMER_LST", 1)[1].split("/", 1)[0]
+    deck = run.path / "param.txt"
+    assert read_selected_input_values(deck, {"check_neutral_positivity"}) == {"check_neutral_positivity": True}
+    assert "check_neutral_positivity" in deck.read_text().split("&NUMER_LST", 1)[1].split("/", 1)[0]
     assert source.read_text() == template
 
 

@@ -278,10 +278,6 @@ def _populate_run(staging: Path, inputs: PreparationInputs, overrides, stage=Non
         if preparation.get("time_mode"):
             omit_parameters = ("me", "tfi")
             overrides = {key: value for key, value in overrides.items() if key.lower() not in omit_parameters}
-        if "check_neutral_positivity" in overrides:
-            # The accepted moving deck puts this scalar in ADAPT_LST.
-            # Render it once in the current NUMER_LST without editing the bundle input.
-            omit_parameters += ("check_neutral_positivity",)
         replacements.update(paths)
         overrides = {**{key: value for key, value in overrides.items() if key.lower() not in derived}, **derived}
         namelists.update(me="switch_lst", steady="switch_lst", psdtime="switch_lst",

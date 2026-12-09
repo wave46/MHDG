@@ -101,9 +101,10 @@ Both steady topologies and moving equilibrium use the mixed evaluator with
 `tol_est=5e-3`. The indicator uses physical density, ion temperature and electron
 temperature (`quant_ind=1`, `n_quant_ind=1,7,8`); the estimator also includes
 parallel velocity (`param_est=1,2,7,8`). The cold bootstraps enable positivity
-backtracking and include Bohm momentum diffusion on all branches. Warm starts,
-transport and moving equilibrium use the free-branch weight for momentum
-diffusion. Recycling omits raw plasma diffusion in both phases.
+backtracking. Both cold bootstraps and their warm baselines include Bohm momentum
+diffusion on all branches. Transport, the separate Newton formulation comparison,
+and moving equilibrium use the free-branch weight for momentum diffusion.
+Recycling omits raw plasma diffusion.
 
 The short source/adaptivity probe starts with analytical plasma on the diverted
 coarse mesh. It relocates puff and pump into the elements and performs one
@@ -112,7 +113,7 @@ mesh, a retained adaptation output, and the relocated puff in the balance
 diagnostics.
 
 The two continuation probes start from the diverted bootstrap. `adaptive_aligned`
-performs one BAMG remesh with gradient-length sizing, spacing ratio 0.5 and
+performs one BAMG remesh with gradient-length sizing, spacing ratio 0.4 and
 maximum size 0.30 m, then converges on that mesh. It can compare valid differing
 meshes at common physical points. The cross-mesh check gates the conservative
 fields and reports finite gradients for review. `diffusion_recovery` uses an aggressive diffusion
@@ -125,6 +126,8 @@ checksum. Select its containing bundle with `--bootstrap-bundle LIMITED` or
 `defaults.bundles.legacy_case`. The state and mesh are linked directly into each
 run. A different bootstrap is rejected before execution; an identical state can
 be used after publication or relocation of its containing bundle.
+Moving bundle 7.0.1 places `check_neutral_positivity` in `NUMER_LST`, where the
+solver reads it. Use that template format for moving runs.
 
 Run preparation anchors the main puff and density ramps to that state, preserving
 their endpoints and timestamps, and resamples the short curves at their existing
