@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from regression_tests.compare_fixed import compare_hdf5_files, validate_solution_file, check_output_contract
-from regression_tests.compare_common import read_newton_convergence
+from regression_tests.compare_common import load_fixed_tolerances, read_newton_convergence
 from regression_tests.compare import compare_completed_run, validate_completed_run, validate_me_completed_steps, validate_me_refinement_stop, compare_me_refinement_stop
 from regression_tests.files import file_identity
 from regression_tests.support import ComparisonError
@@ -152,6 +152,29 @@ def test_field_nonfinite_mesh_and_transport_failures(files, dataset, index, valu
         assert not report["solution"]["datasets"]["q"]["equations"]["rho"]["finite"]
     elif dataset == "mesh/T":
         assert report["solution"]["reason"] == "mesh comparison failed"
+
+
+def test_transport_momentum_allowance_applies_only_to_state_and_trace(files):
+    reference, candidate = files
+    _, tolerances = load_fixed_tolerances(
+        REGRESSION_ROOT / "tolerances.json", {}, "mpi4_omp4", "transport_converged",
+    )
+    with h5py.File(candidate, "r+") as handle:
+        for field in ("u", "q", "u_tilde"):
+            handle[f"solution/{field}"][...] *= 1 + 7e-7
+
+    report = compare_hdf5_files(reference, candidate, tolerances)
+    assert set(report["failures"]) == {
+        "solution/u/rho exceeds tolerance",
+        "solution/q/rho exceeds tolerance",
+        "solution/q/Gamma exceeds tolerance",
+        "solution/u_tilde/rho exceeds tolerance",
+    }
+
+    with h5py.File(candidate, "r+") as handle:
+        handle["solution/u"][1::2] *= 1 + 1e-6
+    report = compare_hdf5_files(reference, candidate, tolerances)
+    assert "solution/u/Gamma exceeds tolerance" in report["failures"]
 
 
 @pytest.mark.parametrize("difference", [None, "region", "missing"])

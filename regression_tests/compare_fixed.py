@@ -385,11 +385,15 @@ def _compare_dataset(
     candidate_by_equation = np.moveaxis(candidate_values, 2, -1).reshape(
         -1, equation_count
     )
+    equation_overrides = (
+        tolerances.get("state_equation_overrides", {})
+        if dataset_name in ("u", "u_tilde") else {}
+    )
     for index, name in enumerate(equation_names):
         metrics = numeric_comparison(
             reference_by_equation[:, index],
             candidate_by_equation[:, index],
-            tolerances,
+            {**tolerances, **equation_overrides.get(name, {})},
         )
         report["equations"][name] = metrics
         if not metrics["passed"]:
