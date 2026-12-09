@@ -563,6 +563,6 @@ SUBROUTINE READ_input()
          PRINT *, '                - MultiGrid (MG) type form                          ', lssolver%mgtypeform
       END IF
 
-      PRINT *, '        '
+      PRINT *, '        ***************** end of linear solver params ******************'
    END IF
 END SUBROUTINE READ_input

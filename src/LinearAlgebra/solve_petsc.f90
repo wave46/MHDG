@@ -2484,16 +2484,16 @@ CONTAINS
          ! Setup and preallocate the matrices R and P for the current level
 #ifndef TOR3D
 #ifndef PARALL
-         CALL setup_serial_matrices_2D(orders_pol, i)
+         CALL setup_MG_serial_matrices_2D(orders_pol, i)
 #else
-         CALL setup_parallel_matrices_2D(orders_pol, i)
+         CALL setup_MG_parallel_matrices_2D(orders_pol, i)
 #endif
 #else
 #ifndef PARALL
 
-         CALL setup_serial_matrices_3D(orders_pol, orders_tor, i)
+         CALL setup_MG_serial_matrices_3D(orders_pol, orders_tor, i)
 #else
-         CALL setup_parallel_matrices_3D(orders_pol, orders_tor, i)
+         CALL setup_MG_parallel_matrices_3D(orders_pol, orders_tor, i)
 #endif
 #endif
          ! Set some options for the matrices R and P for the current level
@@ -2514,7 +2514,7 @@ CONTAINS
 
 #ifndef TOR3D
 #ifndef PARALL
-   SUBROUTINE setup_serial_matrices_2D(orders, i)
+   SUBROUTINE setup_MG_serial_matrices_2D(orders, i)
       INTEGER, INTENT(IN)          :: orders(:)
       INTEGER, INTENT(IN)          :: i
       INTEGER                      :: nDoF_PH, nDoF_PL, nrows, ncols
@@ -2538,9 +2538,9 @@ CONTAINS
       CALL MatSEQAIJSetPreallocation(matPETSC%matR(i), nDoF_PH, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
       CALL MatSEQAIJSetPreallocation(matPETSC%matP(i), nDoF_PL, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
 
-   END SUBROUTINE setup_serial_matrices_2D
+   END SUBROUTINE setup_MG_serial_matrices_2D
 #else
-   SUBROUTINE setup_parallel_matrices_2D(orders, i)
+   SUBROUTINE setup_MG_parallel_matrices_2D(orders, i)
       INTEGER, INTENT(IN)          :: orders(:)
       INTEGER, INTENT(IN)          :: i
       INTEGER                      :: nDoF_PH, nDoF_PL, nrows, ncols
@@ -2564,11 +2564,11 @@ CONTAINS
       CALL MatMPIAIJSetPreallocation(matPETSC%matR(i), nDoF_PH, PETSC_NULL_INTEGER, 0, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
       CALL MatMPIAIJSetPreallocation(matPETSC%matP(i), nDoF_PL, PETSC_NULL_INTEGER, 0, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
 
-   END SUBROUTINE setup_parallel_matrices_2D
+   END SUBROUTINE setup_MG_parallel_matrices_2D
 #endif
 #else
 #ifndef PARALL
-   SUBROUTINE setup_serial_matrices_3D(orders_pol, orders_tor, i)
+   SUBROUTINE setup_MG_serial_matrices_3D(orders_pol, orders_tor, i)
       INTEGER, INTENT(IN)          :: orders_pol(:), orders_tor(:)
       INTEGER, INTENT(IN)          :: i
       INTEGER                           :: iel, ifa, k, itor
@@ -2637,9 +2637,9 @@ CONTAINS
 
       DEALLOCATE (nnz_R, nnz_P)
 
-   END SUBROUTINE setup_serial_matrices_3D
+   END SUBROUTINE setup_MG_serial_matrices_3D
 #else
-   SUBROUTINE setup_parallel_matrices_3D(orders_pol, orders_tor, i)
+   SUBROUTINE setup_MG_parallel_matrices_3D(orders_pol, orders_tor, i)
       INTEGER, INTENT(IN)               :: orders_pol(lssolver%mglevels), orders_tor(lssolver%mglevels)
       INTEGER, INTENT(IN)               :: i
       INTEGER                           :: iel, ifa, k, itor
@@ -2737,7 +2737,7 @@ CONTAINS
 
       DEALLOCATE (nnz_R, nnz_P, d_nnz_R, o_nnz_R, d_nnz_P, o_nnz_P)
 
-   END SUBROUTINE setup_parallel_matrices_3D
+   END SUBROUTINE setup_MG_parallel_matrices_3D
 
    SUBROUTINE compute_diag_offdiag_nnz_3D(Ntor, Nelems, Nfaces, tor_row_width, tor_col_width, elem_row_width, elem_col_width, face_row_width, face_col_width, &
       istart, iend, cstart, cend, d_nnz, o_nnz)
@@ -3019,9 +3019,9 @@ CONTAINS
       !!$OMP end PARALLEL
 
 #ifndef PARALL
-      CALL construct_global_operators_2D(R_f, P_f, Nfaces, phys%neq, np_PL, np_PH, nDoF_PL, nDoF_PH, level_counter)
+      CALL construct_MG_global_operators_2D(R_f, P_f, Nfaces, phys%neq, np_PL, np_PH, nDoF_PL, nDoF_PH, level_counter)
 #else
-      CALL construct_global_operators_2D(R_f, P_f, Nfaces - Mesh%Nghostfaces, phys%neq, np_PL, np_PH, nDoF_PL, nDoF_PH, level_counter)
+      CALL construct_MG_global_operators_2D(R_f, P_f, Nfaces - Mesh%Nghostfaces, phys%neq, np_PL, np_PH, nDoF_PL, nDoF_PH, level_counter)
 #endif
       DEALLOCATE (faces, wq_PH, wq_PL, xq_PH, xq_PL, N_PogPH, N_PogPL, N_PH, N_PL, N_PLPH, dNdxi_PogPL, dNdxi_PogPH, J_PH, J_PL, M_PH, M_PL, M_PHPL, M_PLPH, R_f, P_f, R_f_block, P_f_block)
 
@@ -3032,7 +3032,7 @@ CONTAINS
 
    END SUBROUTINE create_MG_structures_2D
 
-   SUBROUTINE construct_global_operators_2D(R_f, P_f, Nfaces, Neq, np_PL, np_PH, nDoF_PL, nDoF_PH, level_counter)
+   SUBROUTINE construct_MG_global_operators_2D(R_f, P_f, Nfaces, Neq, np_PL, np_PH, nDoF_PL, nDoF_PH, level_counter)
       USE LinearAlgebra, ONLY: col
       INTEGER, INTENT(IN)          :: Nfaces, Neq, np_PL, np_PH, nDoF_PL, nDoF_PH, level_counter
       REAL*8, INTENT(IN)           :: R_f(Nfaces, np_PL, np_PH), P_f(Nfaces, np_PH, np_PL)
@@ -3104,7 +3104,7 @@ CONTAINS
       DEALLOCATE (R_vals)
       DEALLOCATE (P_vals)
 
-   END SUBROUTINE construct_global_operators_2D
+   END SUBROUTINE construct_MG_global_operators_2D
 #else
    SUBROUTINE create_MG_structures_3D(order_pol_PL, order_pol_PH, order_pol_Pog, order_tor_PL, order_tor_PH, level_counter)
       USE reference_element, ONLY: create_reference_element, Vandermonde_1D, orthopoly1D, orthopoly1d_deriv, Reference_element_type
@@ -3447,9 +3447,9 @@ CONTAINS
       END ASSOCIATE
 
 #ifndef PARALL
-      CALL construct_global_operators_3D(R_el, P_el, R_f, P_f, Ntor, Nelems, Nfaces, np_pol_2D_PL, np_pol_2D_PH,  np_tor_2D_PL, np_tor_2D_PH, np_pol_1D_PL, np_pol_1D_PH, np_tor_1D_PL, np_tor_1D_PH, Neq, level_counter)
+      CALL construct_MG_global_operators_3D(R_el, P_el, R_f, P_f, Ntor, Nelems, Nfaces, np_pol_2D_PL, np_pol_2D_PH,  np_tor_2D_PL, np_tor_2D_PH, np_pol_1D_PL, np_pol_1D_PH, np_tor_1D_PL, np_tor_1D_PH, Neq, level_counter)
 #else
-      CALL construct_global_operators_3D(R_el, P_el, R_f, P_f, Ntor, Nelems-Mesh%Nghostelems, Nfaces-Mesh%Nghostfaces, np_pol_2D_PL, np_pol_2D_PH, np_tor_2D_PL, np_tor_2D_PH, np_pol_1D_PL, np_pol_1D_PH, np_tor_1D_PL, np_tor_1D_PH, Neq, level_counter)
+      CALL construct_MG_global_operators_3D(R_el, P_el, R_f, P_f, Ntor, Nelems-Mesh%Nghostelems, Nfaces-Mesh%Nghostfaces, np_pol_2D_PL, np_pol_2D_PH, np_tor_2D_PL, np_tor_2D_PH, np_pol_1D_PL, np_pol_1D_PH, np_tor_1D_PL, np_tor_1D_PH, Neq, level_counter)
 #endif
       mesh%X = mesh%X/phys%lscale
 
@@ -3551,7 +3551,7 @@ CONTAINS
 
    END SUBROUTINE create_MG_structures_3D
 
-   SUBROUTINE construct_global_operators_3D(R_el, P_el, R_f, P_f, Ntor, Nelems, Nfaces, np_pol_2D_PL, np_pol_2D_PH, np_tor_2D_PL, np_tor_2D_PH, np_pol_1D_PL, np_pol_1D_PH, np_tor_1D_PL, np_tor_1D_PH, Neq, level_counter)
+   SUBROUTINE construct_MG_global_operators_3D(R_el, P_el, R_f, P_f, Ntor, Nelems, Nfaces, np_pol_2D_PL, np_pol_2D_PH, np_tor_2D_PL, np_tor_2D_PH, np_pol_1D_PL, np_pol_1D_PH, np_tor_1D_PL, np_tor_1D_PH, Neq, level_counter)
       USE LinearAlgebra, ONLY: col
       IMPLICIT NONE
       INTEGER, INTENT(IN)          :: Ntor, Nelems, Nfaces
@@ -3748,7 +3748,7 @@ CONTAINS
       DEALLOCATE (idx_PH)
       DEALLOCATE (idx_PL)
 
-   END SUBROUTINE construct_global_operators_3D
+   END SUBROUTINE construct_MG_global_operators_3D
 
    SUBROUTINE compute_jacobian_2D_tor(nq_pol_1D, nq_tor_1D, xydNorm, htor, xyg, J)
       USE LinearAlgebra, ONLY: col, TensorProduct

@@ -3,8 +3,8 @@ PROGRAM MHDG
 
    IMPLICIT NONE
 
-   INTEGER*8                      :: file_id, group_id1
    CHARACTER(LEN=255)             :: h5_filename
+
    ! Initialize MPI
    CALL init_MPI_OMP()
 
@@ -73,19 +73,6 @@ PROGRAM MHDG
    CALL mesh_preprocess(ierr)
 #endif
 
-   ! if(MPIVar%glob_size .eq. 1) then
-   !    ! Create file
-   !    call HDF5_create('intfaces.h5', file_id, ierr)
-   !    ! save Mesh_in related arrays
-   !    call HDF5_group_create('faces', file_id, group_id1, ierr)
-   !    call HDF5_array2D_saving_int(group_id1, mesh%intfaces, SIZE(mesh%intfaces, 1),SIZE(mesh%intfaces, 2), 'intfaces')
-   !    call HDF5_array2D_saving_int(group_id1, mesh%extfaces, SIZE(mesh%extfaces, 1),SIZE(mesh%extfaces, 2), 'extfaces')
-   !    call HDF5_group_close(group_id1, ierr)
-   !    call HDF5_close(file_id)
-   ! end if
-
-
-
 #ifdef TOR3D
 ! create toroidal reference element and toroidal structures
    CALL create_reference_element(refElTor, 1, numer%ptor, verbose=1)
@@ -149,8 +136,6 @@ PROGRAM MHDG
    CALL setSolName(save_name, mesh_name, 0, .TRUE., .FALSE.)
    CALL HDF5_save_solution(save_name)
 
-   CALL mpi_barrier(MPI_COMM_WORLD, ierr)
-
    ! allocate and initialize uiter, uiter_best, qiter_best, u0, u_conv, q_conv
    CALL initialize_solu0_uiter_uconv()
 
@@ -193,16 +178,8 @@ PROGRAM MHDG
 
       time_adapt = adapt%time_adapt
 
-      IF(phys%diff_n/0.038 .LT. 3) THEN
-         switch%diffred = 0.85
-      END IF
-
-
-
       ir = 1
       DO WHILE (ir .LE. numer%nrp) ! ************ NEWTON-RAPHSON LOOP *********************
-
-         ir_count_adapt = ir_count_adapt + 1
 
          CALL update_dumpnr()
 
@@ -222,23 +199,6 @@ PROGRAM MHDG
 
          ! Assembly the global matrix
          CALL hdg_Assembly()
-
-         ! if(MPIVar%glob_size .eq. 1) then
-         !    ! Create file
-         !    call HDF5_create('matK.h5', file_id, ierr)
-         !    ! save Mesh_in related arrays
-         !    call HDF5_group_create('mat', file_id, group_id1, ierr)
-         !    call HDF5_integer_saving(group_id1, matk%n, 'n')
-         !    call HDF5_integer_saving(group_id1, matk%nnz, 'nnz')
-         !    call HDF5_array1D_saving_int(group_id1, matk%rowptr, SIZE(matk%rowptr), 'rowptr')
-         !    call HDF5_array1D_saving_int(group_id1, matk%cols, SIZE(matk%cols), 'cols')
-         !    call HDF5_array1D_saving(group_id1, matk%vals, SIZE(matk%vals), 'vals')
-         !    call HDF5_array1D_saving_int(group_id1, matk%loc2glob, SIZE(matk%loc2glob), 'loc2glob')
-         !    call HDF5_array1D_saving(group_id1, rhs%vals, SIZE(rhs%vals), 'rhs_vals')
-         !    call HDF5_array1D_saving_int(group_id1, rhs%loc2glob, SIZE(rhs%loc2glob), 'rhs_loc2glob')
-         !    call HDF5_group_close(group_id1, ierr)
-         !    call HDF5_close(file_id)
-         ! end if
 
          ! Solve linear system
 #ifdef WITH_PETSC
@@ -347,7 +307,6 @@ PROGRAM MHDG
             END IF
 
             ! call adaptivity if one of the following conditions is respected
-            !if ((adapt%adaptivity) .and. ((adapt%osc_adapt .and. (max_osc .gt. adapt%osc_tol)) .or. ((adapt%NR_adapt) .and. (MOD(ir,adapt%freq_NR_adapt) .eq. 0))  .or. (ir_count_adapt .eq. 10))) then !  .or. (flag)) then
             IF ((adapt%adaptivity) .AND. ((adapt%osc_adapt .AND. (max_osc .GT. adapt%osc_tol)) .OR. ((adapt%NR_adapt) .AND. (MOD(ir,adapt%freq_NR_adapt) .EQ. 0)))) THEN !  .or. (flag)) then
                IF (switch%ME .EQV. .TRUE.) THEN
                   time%it = time%it - 1
@@ -464,7 +423,7 @@ PROGRAM MHDG
             END IF
          END IF
       ELSE
-         IF (switch%psdtime .AND. it .NE. nts) THEN
+         IF ((switch%psdtime) .AND. (it .NE. nts)) THEN
             ! save solution
             CALL setSolName(save_name, mesh_name, it, .TRUE., .TRUE.)
             CALL HDF5_save_solution(save_name)

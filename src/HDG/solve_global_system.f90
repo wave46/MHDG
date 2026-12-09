@@ -139,7 +139,6 @@ SUBROUTINE solve_global_system()
          CALL extractInitialGuess_PETSC()
          CALL solve_mat_PETSC(matPETSC, ir)
       END IF
-
 #else
       WRITE (6, *) "Trying to use PETSc but compiled without option -DWITH_PETSC"
       STOP
