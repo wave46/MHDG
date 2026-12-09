@@ -20,7 +20,7 @@ from .compare_fixed import (compare_hdf5_files, compare_magnetic, check_output_c
 from .execute import final_execution, outputs_unchanged
 from .compare_time import accepted_checkpoints, read_checkpoint_time, validate_me_completed_steps
 from .compare_common import (
-    select_logged_output, NewtonCheck, effective_newton_maximum, load_adaptive_tolerances,
+    select_logged_output, effective_newton_maximum, load_adaptive_tolerances,
     load_fixed_tolerances, load_tolerance_catalog, read_newton_convergence, resolve_run_file, select_candidate,
     NewtonConvergence,
 )
@@ -43,7 +43,6 @@ class ComparisonOverrides:
     candidate: Path | None = None
     reference: Path | None = None
     tolerance_profile: str | None = None
-    newton_check: NewtonCheck = "bounded"
 
 
 def load_comparison_inputs(
@@ -116,9 +115,7 @@ def compare_completed_run(
 ) -> tuple[str, Path, dict[str, Any]]:
     """Validate cold stages and compare the final state with one explicit reference."""
     inputs = load_comparison_inputs(run_directory, case_dir, tolerances_path, catalog=catalog)
-    final_stage = inputs.workflow.get("stages", [{}])[-1]
-    overrides = ComparisonOverrides(candidate_override, reference_override, tolerance_profile_override,
-                                    final_stage.get("newton_check", "bounded"))
+    overrides = ComparisonOverrides(candidate_override, reference_override, tolerance_profile_override)
     policy = comparison_policy_override or inputs.workflow.get("comparison", {}).get("method")
     path, report = compare_run(inputs, overrides, report_override, policy=policy)
     return report["comparison_policy"], path, report
@@ -160,9 +157,8 @@ def compare_run(
         )
     else:
         raise ComparisonError(f"unsupported comparison policy: {policy}")
-    tolerances["newton_error_max"] = effective_newton_maximum(
-        tolerances["newton_error_max"], overrides.newton_check,
-    )
+    final_stage = inputs.workflow.get("stages", [{}])[-1]
+    tolerances["newton_error_max"] = effective_newton_maximum(tolerances["newton_error_max"], final_stage)
     protected = [candidate, reference]
     if policy == "fixed_hdf5":
         field_report = compare_hdf5_files(reference, candidate, tolerances,
@@ -185,7 +181,10 @@ def compare_run(
         )
         details = {key: value for key, value in field_report.items() if key != "tolerances"}
     if outcome is None:
-        convergence = read_newton_convergence(inputs.run_directory / "stdout.log", tolerances["newton_error_max"])
+        convergence = read_newton_convergence(
+            inputs.run_directory / "stdout.log", tolerances["newton_error_max"],
+            reject_iteration_limit=final_stage.get("newton_check") == "solver_tolerance",
+        )
         preceding = _validate_outputs(inputs, _newton_checks(inputs, before_final=True))
         moving = _validate_me_steps(inputs, tolerances["newton_error_max"])
     else:
@@ -357,7 +356,8 @@ def _newton_checks(inputs, *, before_final=False):
     maximum = _stage_newton_maximum(workflow, inputs.plan["layout_id"], inputs.tolerances_path, catalog=inputs.catalog)
     return [(record, read_newton_convergence(
         Path(record["run_directory"]) / "stdout.log",
-        effective_newton_maximum(maximum, definition["newton_check"]),
+        effective_newton_maximum(maximum, definition),
+        reject_iteration_limit=definition.get("newton_check") == "solver_tolerance",
     )) for record, definition in zip(records, definitions)]
 
 

@@ -243,7 +243,7 @@ def test_final_output_selection_tolerance_profile_and_cli(tmp_path, mode):
     assert report["candidate"] == str(final)
     assert report["status"] == "passed"
     assert report["tolerance_profile"]["id"] == (
-        "fixed_cross_layout" if mode == "cross_layout" else "fixed_same_layout"
+        "fixed_cross_layout" if mode == "cross_layout" else "feature_converged"
     )
 
 

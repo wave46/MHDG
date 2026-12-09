@@ -71,6 +71,7 @@
       {
         "id": "steady",
         "parameters": "cold_fixed_time_init_parameters",
+        "newton_check": "solver_tolerance",
         "parameter_overrides": {
           "steady": true,
           "read_gmsh": false,
@@ -78,7 +79,8 @@
           "psdtime": false,
           "residual_diagnostics_mode": "equations",
           "balance_diagnostics_mode": "detailed",
-          "nrp": 40,
+          "tNR": 2e-9,
+          "nrp": 90,
           "adaptivity": false
         }
       }
@@ -193,6 +195,7 @@
       "transport": "transport_configuration",
       "parameter_overrides": {
         "transport_1d": true,
+        "bohm_momentum_always_include_diffusion": false,
         "newton_positivity_backtracking": false,
         "check_neutral_positivity": false
       }

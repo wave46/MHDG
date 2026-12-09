@@ -28,7 +28,8 @@ def test_production_workflows_inherit_solver_defaults(case_id):
         overrides = workflow["parameter_overrides"]
         assert {key: overrides[key] for key in expected} == expected, name
         cold = name.startswith(("bootstrap_", "cold_step_")) or name == "adaptive_source_short"
-        assert overrides["bohm_momentum_always_include_diffusion"] is cold
+        limited_warm = case_id == "legacy_case" and name == "baseline_warm"
+        assert overrides["bohm_momentum_always_include_diffusion"] is (cold or limited_warm)
         assert overrides["field_direction_from_element_flux"] is (name != "stored_field")
         assert all(not set(stage.get("parameter_overrides", {})) & set(policy)
                    for stage in workflow.get("stages", [])), name

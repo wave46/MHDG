@@ -377,11 +377,13 @@ including model, feature switches and build provenance. Intermediate cold stages
 must be valid; the final reference cannot conceal a bad earlier stage.
 
 The numerical limits live in `tolerances.json`. The default converged Newton
-limit is `2e-4`; initialization and short race probes require a finite recorded
-Newton value without that bound. Matching warm states use tighter field limits
-than cross-layout probes. Different-mesh adaptive sampling has separate solution
-and gradient limits. These are regression limits, not a proof of physical
-accuracy, positivity or mesh convergence. Enabled balance diagnostics also check
+limit is `2e-4`. Initialization and short race probes require a finite recorded
+Newton value. The final bootstrap steady stage also enforces its configured
+`tNR` and rejects output retained at the Newton iteration limit. Matching warm
+states use tighter field limits than cross-layout probes. Different-mesh
+adaptive sampling has separate solution and gradient limits. These are
+regression limits, not a proof of physical accuracy, positivity or mesh
+convergence. Enabled balance diagnostics also check
 output presence, finite values, units and terminal/HDF5 agreement; selected
 parallel suites compare diagnostic totals. They do not independently establish
 that every physical source term is correct.

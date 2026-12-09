@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
@@ -141,15 +141,13 @@ NEWTON_FINITE_FAILURE = "final Newton error is missing, invalid or non-finite"
 _ERROR_RE = re.compile(r"^[ \t]*Error:[ \t]*([^\r\n]*)", re.MULTILINE)
 
 
-NewtonCheck = Literal["bounded", "finite_only"]
-
-
 @dataclass(frozen=True)
 class NewtonConvergence:
     """The final Newton error and its acceptance threshold."""
 
     final_error: float | None
     maximum: float | None
+    iteration_limit: bool = False
 
     @property
     def passed(self) -> bool:
@@ -158,6 +156,8 @@ class NewtonConvergence:
     @property
     def failure(self) -> str | None:
         """Explain why the recorded error does not satisfy this check."""
+        if self.iteration_limit:
+            return "solver retained output at the Newton iteration limit"
         if self.final_error is None or not isfinite(self.final_error):
             return NEWTON_FINITE_FAILURE
         if self.maximum is not None and self.final_error > self.maximum:
@@ -176,8 +176,10 @@ class NewtonConvergence:
 def read_newton_convergence(
     log_path: Path,
     maximum: float | None,
+    *,
+    reject_iteration_limit: bool = False,
 ) -> NewtonConvergence:
-    """Read the last Newton error and optionally enforce an upper bound."""
+    """Read the last Newton error and detect retained output when required."""
     try:
         solver_output = log_path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
@@ -187,7 +189,8 @@ def read_newton_convergence(
     # Capture the last record even when its value is invalid; never reuse an
     # earlier converged value after a failed final iteration.
     final_error = _newton_error(errors[-1]) if errors else None
-    return NewtonConvergence(final_error=final_error, maximum=maximum)
+    iteration_limit = reject_iteration_limit and "Warning: Newton iteration limit reached;" in solver_output
+    return NewtonConvergence(final_error, maximum, iteration_limit)
 
 
 def _newton_error(value):
@@ -221,13 +224,19 @@ def read_me_completion_errors(log_path):
 
 def effective_newton_maximum(
     configured_maximum: float | None,
-    check: NewtonCheck,
+    stage: dict[str, Any],
 ) -> float | None:
     """Apply the stage's declared Newton-convergence policy."""
+    check = stage.get("newton_check", "bounded")
     if check == "bounded":
         return configured_maximum
     if check == "finite_only":
         return None
+    if check == "solver_tolerance":
+        tolerance = stage.get("parameter_overrides", {}).get("tNR")
+        if type(tolerance) not in (int, float) or not isfinite(tolerance) or tolerance <= 0:
+            raise ComparisonError("solver_tolerance requires a positive finite stage tNR")
+        return tolerance if configured_maximum is None else min(tolerance, configured_maximum)
     raise ComparisonError(f"unsupported Newton check: {check}")
 
 
