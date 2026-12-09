@@ -463,10 +463,9 @@ CONTAINS
    !*******************************************
    ! Compute the stabilization tensor tau
    !*******************************************
-   SUBROUTINE computeTauGaussPoints(up, uc, b, n, iel, isext, xy, edge_length, tau)
+   SUBROUTINE computeTauGaussPoints(up, uc, b, n, iel, isext, xy, tau)
       REAL*8, INTENT(IN)           :: up(:), uc(:), b(:), n(:), xy(:)
       REAL, INTENT(IN)             :: isext
-      REAL, INTENT(IN)             :: edge_length
       INTEGER, INTENT(IN)          :: iel
       REAL*8, INTENT(OUT)          :: tau(:, :)
       INTEGER                      :: ndim
