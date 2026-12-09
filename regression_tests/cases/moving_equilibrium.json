@@ -116,7 +116,7 @@
     },
     "recovery": {
       "extends": "mode1_short",
-      "description": "Run the full 0 to 0.50 s discharge with prescribed 100 ms targets and temporal recovery",
+      "description": "Exercise timestep halving at the Newton iteration limit with prescribed 100 ms targets through 0.50 s",
       "comparison": {
         "method": "mesh_independent", "profile": "adaptive_reference",
         "direct_profile": "me_recovery_converged", "cross_layout_profile": "fixed_cross_layout"
@@ -126,6 +126,7 @@
         "recovery_reference"
       ],
       "parameter_overrides": {
+        "nrp": 16,
         "max_oscillation_refinements": 1,
         "feedback_propotional_gain": 300.0,
         "feedback_integral_gain": 30.0,
