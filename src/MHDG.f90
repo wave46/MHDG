@@ -212,7 +212,8 @@ PROGRAM MHDG
          ! Check for NaN (should work with optimization flags)
          CALL check_for_NaNs()
 
-         IF ((adapt%adaptivity .AND. restart_adapt) .OR. (time_adapt .AND. (MOD(it, adapt%freq_t_adapt) .EQ. 0))) THEN
+         ! adaptivity = .false. switches off every adaptation (restart and time)
+         IF (adapt%adaptivity .AND. (restart_adapt .OR. (time_adapt .AND. (MOD(it, adapt%freq_t_adapt) .EQ. 0)))) THEN
 
             IF (switch%ME .EQV. .TRUE.) THEN
                time%it = time%it - 1
