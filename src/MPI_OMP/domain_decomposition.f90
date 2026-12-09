@@ -28,10 +28,21 @@ CONTAINS
 
       IF (MPIvar%glob_size .GT. 1) THEN
          ! split the mesh
-         IF ((switch%testcase .GE. 60) .AND. (switch%testcase .LE. 80)) THEN
-            CALL split_mesh(MPIvar%glob_size, 1, verbose=.FALSE.)
+#ifdef WITH_METIS
+         IF (switch%dd_metis) THEN
+            CALL split_mesh_metis(MPIvar%glob_size, verbose=.FALSE.)
          ELSE
-            CALL split_mesh(MPIvar%glob_size, 2, verbose=.FALSE.)
+#else
+         IF (switch%dd_metis .AND. MPIvar%glob_id .EQ. 0) THEN
+            WRITE (*, *) "dd_metis = .true. but MHDG was compiled without METIS: geometric split used"
+         END IF
+         IF (.TRUE.) THEN
+#endif
+            IF ((switch%testcase .GE. 60) .AND. (switch%testcase .LE. 80)) THEN
+               CALL split_mesh(MPIvar%glob_size, 1, verbose=.FALSE.)
+            ELSE
+               CALL split_mesh(MPIvar%glob_size, 2, verbose=.FALSE.)
+            END IF
          END IF
          CALL mesh_preprocess(ierr)
 
@@ -1688,6 +1699,558 @@ CONTAINS
       NULLIFY (intfaces_glob, extfaces_glob, T, TTb, boundaryFlag, X)
 
    END SUBROUTINE split_mesh
+
+#if defined(PARALL) && defined(WITH_METIS)
+   !*******************************************************************************
+   ! Domain decomposition with METIS (k-way partition of the element dual graph).
+   ! Drop-in replacement of split_mesh: it builds the same DD_mesh fields consumed by
+   ! send_to_processes, with these conventions:
+   !  - local elements of rank p: the elements of partition p plus, as ghosts, their
+   !    face neighbours belonging to a partition q > p; loc2glob_el is sorted, so the
+   !    local element order follows the global one (needed by the face flipping);
+   !  - a face is owned by the lowest partition among its adjacent elements; the owner
+   !    always has both adjacent elements, all the other copies are ghost faces;
+   !  - local faces: interior faces in the order of GetFaces (element by element), then
+   !    exterior faces in the order of Tb: physical boundary faces (grouped by boundary
+   !    flag, as in the global Tb) followed by the faces on the partition boundary
+   !    (boundaryFlag = 0);
+   !  - GhostPro/GhostLoc (GhelsPro/GhelsLoc) point to the owner of the face (element)
+   !    and to its local number there.
+   ! All the lookups use index arrays on the global mesh: the cost is linear in the mesh size.
+   !*******************************************************************************
+   SUBROUTINE split_mesh_metis(ndiv, verbose)
+      USE ISO_C_BINDING
+      INTEGER, INTENT(IN)                     :: ndiv
+      LOGICAL, INTENT(IN)                     :: verbose
+
+#ifdef MHDG_METIS_IDX64
+      INTEGER, PARAMETER                      :: idx_k = C_INT64_T   ! METIS built with IDXTYPEWIDTH 64
+#else
+      INTEGER, PARAMETER                      :: idx_k = C_INT32_T   ! METIS built with IDXTYPEWIDTH 32
+#endif
+      INTEGER, PARAMETER                      :: METIS_NOPTIONS = 40, METIS_OK = 1
+      ! positions (1-based) in the METIS options array (moptions_et in metis.h)
+      INTEGER, PARAMETER                      :: OPT_SEED = 9, OPT_CONTIG = 12, OPT_NUMBERING = 18
+
+      INTERFACE
+         FUNCTION METIS_SetDefaultOptions(options) BIND(C, name='METIS_SetDefaultOptions') RESULT(st)
+            IMPORT              :: C_INT, idx_k
+            INTEGER(idx_k)                   :: options(*)
+            INTEGER(C_INT)                   :: st
+         END FUNCTION METIS_SetDefaultOptions
+         FUNCTION METIS_PartGraphKway(nvtxs, ncon, xadj, adjncy, vwgt, vsize, adjwgt, nparts, tpwgts, ubvec, &
+            options, objval, part) BIND(C, name='METIS_PartGraphKway') RESULT(st)
+            IMPORT              :: C_INT, C_PTR, idx_k
+            INTEGER(idx_k)                   :: nvtxs, ncon, nparts, objval
+            INTEGER(idx_k)                   :: xadj(*), adjncy(*), options(*), part(*)
+            TYPE(C_PTR), VALUE               :: vwgt, vsize, adjwgt, tpwgts, ubvec
+            INTEGER(C_INT)                   :: st
+         END FUNCTION METIS_PartGraphKway
+      END INTERFACE
+
+      TYPE(DD_mesh)                           :: M(ndiv)
+      INTEGER                                 :: Nel, Nno, Nint, Next, Nfa, Nf, Nfn, myp, ierr
+      INTEGER                                 :: j, k, l, g, gf, a, b, oth, ifa, ib, owner, cnt
+      INTEGER                                 :: nel_loc, nno_loc, nint_loc, nphys, ntcon, next_loc, nfa_loc, nghf, nghe
+      INTEGER                                 :: nown(2), cntmin(2), cntmax(2)
+      INTEGER, ALLOCATABLE                    :: part(:), Fglob(:, :), gl2loc(:), nodemap(:), deg(:), cnt_part(:)
+      INTEGER, ALLOCATABLE                    :: loc2glob_el(:), nodes(:), lf_glob(:), unique_bf(:)
+      INTEGER, ALLOCATABLE                    :: tc_el(:), tc_fa(:), tc_oth(:), ownerLoc(:), ownerElLoc(:), owner_f(:)
+      LOGICAL, ALLOCATABLE                    :: inset(:), seen(:), physloc(:)
+      INTEGER(idx_k), ALLOCATABLE             :: xadj(:), adjncy(:), mpart(:)
+      INTEGER(idx_k)                          :: nv, ncon, np, objval, opts(METIS_NOPTIONS)
+      INTEGER(C_INT)                          :: st
+      REAL*8, PARAMETER                       :: tol = 1e-6
+      LOGICAL                                 :: shiftR0
+
+      IF (MPIvar%glob_id .EQ. 0) THEN
+         WRITE (*, *) "*************************************************"
+         WRITE (*, *) "*        DOMAIN DECOMPOSITION (METIS)           *"
+         WRITE (*, *) "*************************************************"
+      END IF
+
+      myp = MPIvar%glob_id
+      Nel = Mesh%Nelems
+      Nno = Mesh%Nnodes
+      Nint = Mesh%Nintfaces
+      Next = Mesh%Nextfaces
+      Nfa = Nint + Next
+      Nf = refElPol%Nfaces
+      Nfn = Mesh%Nnodesperface
+
+      IF (ndiv .LT. 2 .OR. ndiv .GT. Nel) THEN
+         IF (myp .EQ. 0) WRITE (*, *) "split_mesh_metis: invalid number of partitions ", ndiv, " for ", Nel, " elements"
+         CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+      END IF
+
+      !------------------------------------------------------------
+      ! global (element, local face) -> global face: interior faces 1..Nint
+      ! (rows of intfaces), exterior faces Nint+1..Nint+Next (rows of extfaces = rows of Tb)
+      !------------------------------------------------------------
+      ALLOCATE (Fglob(Nel, Nf))
+      Fglob = 0
+      DO j = 1, Nint
+         Fglob(Mesh%intfaces(j, 1), Mesh%intfaces(j, 2)) = j
+         Fglob(Mesh%intfaces(j, 3), Mesh%intfaces(j, 4)) = j
+      END DO
+      DO j = 1, Next
+         Fglob(Mesh%extfaces(j, 1), Mesh%extfaces(j, 2)) = Nint + j
+      END DO
+      IF (ANY(Fglob .EQ. 0)) THEN
+         IF (myp .EQ. 0) WRITE (*, *) "split_mesh_metis: some element faces are neither interior nor exterior faces"
+         CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+      END IF
+
+      !------------------------------------------------------------
+      ! partition of the element dual graph (computed on rank 0, then broadcast)
+      !------------------------------------------------------------
+      ALLOCATE (part(Nel))
+      part = 0
+      IF (myp .EQ. 0) THEN
+         ALLOCATE (deg(Nel))
+         deg = 0
+         DO j = 1, Nint
+            a = Mesh%intfaces(j, 1)
+            b = Mesh%intfaces(j, 3)
+            IF (a .EQ. b) CYCLE
+            deg(a) = deg(a) + 1
+            deg(b) = deg(b) + 1
+         END DO
+         ALLOCATE (xadj(Nel + 1), adjncy(MAX(1, SUM(deg))), mpart(Nel))
+         xadj(1) = 0
+         DO g = 1, Nel
+            xadj(g + 1) = xadj(g) + deg(g)
+         END DO
+         deg = 0
+         DO j = 1, Nint
+            a = Mesh%intfaces(j, 1)
+            b = Mesh%intfaces(j, 3)
+            IF (a .EQ. b) CYCLE
+            adjncy(xadj(a) + deg(a) + 1) = b - 1
+            deg(a) = deg(a) + 1
+            adjncy(xadj(b) + deg(b) + 1) = a - 1
+            deg(b) = deg(b) + 1
+         END DO
+         DEALLOCATE (deg)
+
+         nv = Nel
+         ncon = 1
+         np = ndiv
+         st = METIS_SetDefaultOptions(opts)
+         opts(OPT_NUMBERING) = 0
+         opts(OPT_SEED) = 1
+         opts(OPT_CONTIG) = 1     ! connected subdomains (if the mesh is connected)
+         ! (a tighter imbalance tolerance than the default 3%, e.g. OPT_UFACTOR = 17 set to 1, tested on
+         !  WEST/8 processes: edge cut 55 -> 181 faces, i.e. much larger subdomain interfaces)
+         st = METIS_PartGraphKway(nv, ncon, xadj, adjncy, C_NULL_PTR, C_NULL_PTR, C_NULL_PTR, np, &
+            C_NULL_PTR, C_NULL_PTR, opts, objval, mpart)
+         IF (st .NE. METIS_OK) THEN
+            ! e.g. disconnected mesh: retry without the contiguity constraint
+            opts(OPT_CONTIG) = 0
+            st = METIS_PartGraphKway(nv, ncon, xadj, adjncy, C_NULL_PTR, C_NULL_PTR, C_NULL_PTR, np, &
+               C_NULL_PTR, C_NULL_PTR, opts, objval, mpart)
+         END IF
+         IF (st .NE. METIS_OK) THEN
+            WRITE (*, *) "split_mesh_metis: METIS_PartGraphKway failed, status ", st
+            CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+         END IF
+         part = INT(mpart)
+         WRITE (*, *) "METIS k-way partition in ", ndiv, " parts, edge cut (interior faces between partitions): ", INT(objval)
+         DEALLOCATE (xadj, adjncy, mpart)
+         ! choose which process gets which partition (the lower process holds the ghosts and owns the shared faces)
+         CALL relabel_partitions(part, ndiv)
+      END IF
+      CALL MPI_Bcast(part, Nel, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+
+      ALLOCATE (cnt_part(0:ndiv - 1))
+      cnt_part = 0
+      DO g = 1, Nel
+         cnt_part(part(g)) = cnt_part(part(g)) + 1
+      END DO
+      IF (ANY(cnt_part .EQ. 0)) THEN
+         IF (myp .EQ. 0) WRITE (*, *) "split_mesh_metis: METIS returned an empty partition"
+         CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+      END IF
+      DEALLOCATE (cnt_part)
+
+      !------------------------------------------------------------
+      ! local elements: own + neighbours of own elements in a higher partition (ghosts)
+      !------------------------------------------------------------
+      ALLOCATE (inset(Nel))
+      inset = (part .EQ. myp)
+      DO j = 1, Nint
+         a = Mesh%intfaces(j, 1)
+         b = Mesh%intfaces(j, 3)
+         IF (part(a) .EQ. myp .AND. part(b) .GT. myp) inset(b) = .TRUE.
+         IF (part(b) .EQ. myp .AND. part(a) .GT. myp) inset(a) = .TRUE.
+      END DO
+      nel_loc = COUNT(inset)
+      ALLOCATE (loc2glob_el(nel_loc), gl2loc(Nel))
+      gl2loc = 0
+      l = 0
+      DO g = 1, Nel
+         IF (inset(g)) THEN
+            l = l + 1
+            loc2glob_el(l) = g
+            gl2loc(g) = l
+         END IF
+      END DO
+
+      !------------------------------------------------------------
+      ! local nodes (sorted global numbers) and local connectivity
+      !------------------------------------------------------------
+      ALLOCATE (nodemap(Nno))
+      nodemap = 0
+      DO l = 1, nel_loc
+         nodemap(Mesh%T(loc2glob_el(l), :)) = 1
+      END DO
+      nno_loc = COUNT(nodemap .NE. 0)
+      ALLOCATE (nodes(nno_loc))
+      k = 0
+      DO j = 1, Nno
+         IF (nodemap(j) .NE. 0) THEN
+            k = k + 1
+            nodes(k) = j
+            nodemap(j) = k
+         END IF
+      END DO
+
+      it_block: BLOCK
+         INTEGER                              :: it
+         it = myp + 1
+
+         ALLOCATE (M(it)%TT(nel_loc, Mesh%Nnodesperelem))
+         DO l = 1, nel_loc
+            M(it)%TT(l, :) = nodemap(Mesh%T(loc2glob_el(l), :))
+         END DO
+
+         ! physical coordinates, shifted back by R0 as in split_mesh (send_to_processes undoes both)
+         shiftR0 = (switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80) .OR. &
+            (switch%axisym .AND. MINVAL(Mesh%X(:, 1))*phys%lscale .LT. tol)
+         ALLOCATE (M(it)%XX(nno_loc, Mesh%ndim))
+         M(it)%XX = Mesh%X(nodes, :)*phys%lscale
+         IF (shiftR0) M(it)%XX(:, 1) = M(it)%XX(:, 1) - geom%R0
+
+         !------------------------------------------------------------
+         ! local faces, in the order produced by GetFaces on the local mesh
+         !------------------------------------------------------------
+         ALLOCATE (seen(Nfa), physloc(Next))
+         ALLOCATE (lf_glob(nel_loc*Nf), tc_el(nel_loc*Nf), tc_fa(nel_loc*Nf), tc_oth(nel_loc*Nf))
+         seen = .FALSE.
+         physloc = .FALSE.
+         nint_loc = 0
+         ntcon = 0
+         DO l = 1, nel_loc
+            g = loc2glob_el(l)
+            DO ifa = 1, Nf
+               gf = Fglob(g, ifa)
+               IF (gf .LE. Nint) THEN
+                  a = Mesh%intfaces(gf, 1)
+                  b = Mesh%intfaces(gf, 3)
+                  IF (a .EQ. g) THEN
+                     oth = b
+                  ELSE
+                     oth = a
+                  END IF
+                  IF (inset(oth)) THEN
+                     IF (.NOT. seen(gf)) THEN
+                        seen(gf) = .TRUE.
+                        nint_loc = nint_loc + 1
+                        lf_glob(nint_loc) = gf
+                     END IF
+                  ELSE
+                     ! the neighbour is not on this rank: face on the partition boundary
+                     ntcon = ntcon + 1
+                     tc_el(ntcon) = l
+                     tc_fa(ntcon) = ifa
+                     tc_oth(ntcon) = oth
+                  END IF
+               ELSE
+                  physloc(gf - Nint) = .TRUE.
+               END IF
+            END DO
+         END DO
+         nphys = COUNT(physloc)
+         next_loc = nphys + ntcon
+         nfa_loc = nint_loc + next_loc
+
+         ! exterior faces: physical boundary faces grouped by flag (global Tb order), then partition faces
+         CALL UNIQUE_STABLE(Mesh%boundaryFlag, unique_bf)
+         ALLOCATE (M(it)%Tb(next_loc, Nfn), M(it)%boundaryFlag(next_loc))
+         k = nint_loc
+         cnt = 0
+         DO ib = 1, SIZE(unique_bf)
+            DO j = 1, Next
+               IF (.NOT. physloc(j)) CYCLE
+               IF (Mesh%boundaryFlag(j) .NE. unique_bf(ib)) CYCLE
+               k = k + 1
+               cnt = cnt + 1
+               lf_glob(k) = Nint + j
+               M(it)%Tb(cnt, :) = nodemap(Mesh%Tb(j, :))
+               M(it)%boundaryFlag(cnt) = Mesh%boundaryFlag(j)
+            END DO
+         END DO
+         DO j = 1, ntcon
+            k = k + 1
+            cnt = cnt + 1
+            g = loc2glob_el(tc_el(j))
+            lf_glob(k) = Fglob(g, tc_fa(j))
+            M(it)%Tb(cnt, :) = M(it)%TT(tc_el(j), refElPol%Face_nodes(tc_fa(j), :))
+            M(it)%boundaryFlag(cnt) = 0
+         END DO
+         IF (k .NE. nfa_loc .OR. cnt .NE. next_loc) THEN
+            WRITE (*, *) "split_mesh_metis: inconsistent number of local faces on rank ", myp
+            CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+         END IF
+
+         !------------------------------------------------------------
+         ! face ownership (lowest partition among the adjacent elements)
+         !------------------------------------------------------------
+         ALLOCATE (owner_f(nfa_loc), ownerLoc(Nfa))
+         ALLOCATE (M(it)%ghostFaces(nfa_loc), M(it)%loc2glob_fa(nfa_loc))
+         ownerLoc = 0
+         DO k = 1, nfa_loc
+            gf = lf_glob(k)
+            IF (gf .LE. Nint) THEN
+               owner_f(k) = MIN(part(Mesh%intfaces(gf, 1)), part(Mesh%intfaces(gf, 3)))
+            ELSE
+               owner_f(k) = part(Mesh%extfaces(gf - Nint, 1))
+            END IF
+            IF (owner_f(k) .EQ. myp) THEN
+               M(it)%ghostFaces(k) = 0
+               ownerLoc(gf) = k
+            ELSE
+               M(it)%ghostFaces(k) = 1
+            END IF
+         END DO
+         M(it)%loc2glob_fa = lf_glob(1:nfa_loc)
+         nown(1) = COUNT(M(it)%ghostFaces .EQ. 0)
+         CALL MPI_Allreduce(MPI_IN_PLACE, ownerLoc, Nfa, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
+
+         ! ghost faces: owner process (1-based) and local number there; flip of the partition faces
+         nghf = SUM(M(it)%ghostFaces)
+         ALLOCATE (M(it)%GhostPro(MAX(1, nghf)), M(it)%GhostLoc(MAX(1, nghf)), M(it)%ghostFlp(MAX(1, nghf)))
+         M(it)%GhostPro = -1
+         M(it)%GhostLoc = -1
+         M(it)%ghostFlp = 0
+         j = 0
+         DO k = 1, nfa_loc
+            IF (M(it)%ghostFaces(k) .EQ. 0) CYCLE
+            j = j + 1
+            gf = lf_glob(k)
+            M(it)%GhostPro(j) = owner_f(k) + 1
+            M(it)%GhostLoc(j) = ownerLoc(gf)
+            IF (ownerLoc(gf) .LE. 0) THEN
+               WRITE (*, *) "split_mesh_metis: ghost face without owner, global face ", gf, " rank ", myp
+               CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+            END IF
+            IF (k .GT. nint_loc + nphys) THEN
+               ! partition face: flipped if this element comes after the neighbour in the global
+               ! numbering (the owner sees an interior face and flips the higher local element)
+               l = k - nint_loc - nphys
+               IF (loc2glob_el(tc_el(l)) .GT. tc_oth(l)) M(it)%ghostFlp(j) = 1
+            END IF
+         END DO
+
+         !------------------------------------------------------------
+         ! ghost elements: owner process and local number there
+         !------------------------------------------------------------
+         ALLOCATE (ownerElLoc(Nel), M(it)%ghostElems(nel_loc))
+         ownerElLoc = 0
+         DO l = 1, nel_loc
+            g = loc2glob_el(l)
+            IF (part(g) .EQ. myp) THEN
+               M(it)%ghostElems(l) = 0
+               ownerElLoc(g) = l
+            ELSE
+               M(it)%ghostElems(l) = 1
+            END IF
+         END DO
+         nown(2) = COUNT(M(it)%ghostElems .EQ. 0)
+         CALL MPI_Allreduce(MPI_IN_PLACE, ownerElLoc, Nel, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
+         nghe = SUM(M(it)%ghostElems)
+         ALLOCATE (M(it)%GhelsPro(MAX(1, nghe)), M(it)%GhelsLoc(MAX(1, nghe)))
+         M(it)%GhelsPro = -1
+         M(it)%GhelsLoc = -1
+         j = 0
+         DO l = 1, nel_loc
+            IF (M(it)%ghostElems(l) .EQ. 0) CYCLE
+            j = j + 1
+            g = loc2glob_el(l)
+            M(it)%GhelsPro(j) = part(g) + 1
+            M(it)%GhelsLoc(j) = ownerElLoc(g)
+         END DO
+
+         ! every global face and element must be owned exactly once
+         CALL MPI_Allreduce(MPI_IN_PLACE, nown, 2, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
+         IF (nown(1) .NE. Nfa .OR. nown(2) .NE. Nel) THEN
+            IF (myp .EQ. 0) WRITE (*, *) "split_mesh_metis: owned faces/elements ", nown, " expected ", Nfa, Nel
+            CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+         END IF
+
+         !------------------------------------------------------------
+         ! remaining DD_mesh fields
+         !------------------------------------------------------------
+         ALLOCATE (M(it)%loc2glob_el(nel_loc), M(it)%loc2glob_no(nno_loc))
+         M(it)%loc2glob_el = loc2glob_el
+         M(it)%loc2glob_no = nodes
+         M(it)%Nelems = nel_loc
+         M(it)%Nnodes = nno_loc
+         M(it)%Ndim = Mesh%ndim
+         M(it)%Nnodesperelem = Mesh%Nnodesperelem
+         M(it)%Nnodesperface = refElPol%nDeg + 1
+         M(it)%Nintfaces = nint_loc
+         M(it)%Nextfaces = next_loc
+         M(it)%Nfaces = nfa_loc
+         M(it)%elemType = Mesh%elemType
+
+         ! balance summary
+         cntmin = [COUNT(M(it)%ghostElems .EQ. 0), nghf]
+         cntmax = cntmin
+         CALL MPI_Allreduce(MPI_IN_PLACE, cntmin, 2, MPI_INTEGER, MPI_MIN, MPI_COMM_WORLD, ierr)
+         CALL MPI_Allreduce(MPI_IN_PLACE, cntmax, 2, MPI_INTEGER, MPI_MAX, MPI_COMM_WORLD, ierr)
+         IF (myp .EQ. 0) THEN
+            WRITE (*, '(A,I8,A,I8)') " Elements per process:    min ", cntmin(1), "   max ", cntmax(1)
+            WRITE (*, '(A,I8,A,I8)') " Ghost faces per process: min ", cntmin(2), "   max ", cntmax(2)
+         END IF
+         IF (verbose) THEN
+            WRITE (*, '(A,I4,A,I8,A,I6,A,I8,A,I6,A,I6)') " rank ", myp, ": elements ", nel_loc, " (ghost ", nghe, &
+               "), faces ", nfa_loc, " (ghost ", nghf, ", partition boundary ", ntcon, ")"
+         END IF
+
+         DEALLOCATE (seen, physloc, lf_glob, tc_el, tc_fa, tc_oth, owner_f, ownerLoc, ownerElLoc, unique_bf)
+      END BLOCK it_block
+
+      DEALLOCATE (Fglob, part, inset, loc2glob_el, gl2loc, nodemap, nodes)
+
+      ! the global mesh is freed here and replaced by the local one
+      CALL send_to_processes(M)
+
+   CONTAINS
+
+      !------------------------------------------------------------------
+      ! Load of process p for a given numbering lab(:) of the partitions:
+      !   elements: own(p) + elements of the neighbouring partitions q with lab(q) > lab(p) (ghosts)
+      !   faces:    faces inside p and on the physical boundary + faces shared with q, lab(q) > lab(p)
+      ! Both are normalized with their mean value; the numbering minimizing the largest load is used
+      ! (all the numberings for ndiv <= 8, pairwise-swap local search otherwise).
+      !------------------------------------------------------------------
+      SUBROUTINE relabel_partitions(part, np)
+         INTEGER, INTENT(INOUT)               :: part(:)
+         INTEGER, INTENT(IN)                  :: np
+         INTEGER                              :: own(0:np - 1), basef(0:np - 1), lab(0:np - 1), best(0:np - 1)
+         INTEGER                              :: Gel(0:np - 1, 0:np - 1), Ffa(0:np - 1, 0:np - 1)
+         INTEGER                              :: c(0:np - 1), nbp(refElPol%Nfaces), nn, e, f, j2, pa, pb, i, k2, tmp
+         REAL*8                               :: cost, bestcost, cost0
+         LOGICAL                              :: improved
+
+         own = 0; basef = 0; Gel = 0; Ffa = 0
+         DO e = 1, SIZE(part)
+            own(part(e)) = own(part(e)) + 1
+         END DO
+         DO j2 = 1, Mesh%Nintfaces
+            pa = part(Mesh%intfaces(j2, 1)); pb = part(Mesh%intfaces(j2, 3))
+            IF (pa .EQ. pb) THEN
+               basef(pa) = basef(pa) + 1
+            ELSE
+               Ffa(pa, pb) = Ffa(pa, pb) + 1
+               Ffa(pb, pa) = Ffa(pb, pa) + 1
+            END IF
+         END DO
+         DO j2 = 1, Mesh%Nextfaces
+            pa = part(Mesh%extfaces(j2, 1))
+            basef(pa) = basef(pa) + 1
+         END DO
+         ! Gel(p,q): elements of partition q with a face neighbour in partition p (ghosts of p if lab(q) > lab(p))
+         DO e = 1, SIZE(part)
+            nn = 0
+            DO f = 1, refElPol%Nfaces
+               j2 = Fglob(e, f)
+               IF (j2 .GT. Mesh%Nintfaces) CYCLE
+               pa = part(Mesh%intfaces(j2, 1)); IF (pa .EQ. part(e)) pa = part(Mesh%intfaces(j2, 3))
+               IF (pa .EQ. part(e)) CYCLE
+               IF (ANY(nbp(1:nn) .EQ. pa)) CYCLE
+               nn = nn + 1; nbp(nn) = pa
+               Gel(pa, part(e)) = Gel(pa, part(e)) + 1
+            END DO
+         END DO
+         nbp = -1
+
+         lab = [(i, i=0, np - 1)]
+         best = lab
+         cost0 = load_cost(lab, own, basef, Gel, Ffa)
+         bestcost = cost0
+         IF (np .LE. 8) THEN
+            ! all the permutations (Heap's algorithm)
+            c = 0
+            i = 1
+            DO WHILE (i .LT. np)
+               IF (c(i) .LT. i) THEN
+                  IF (MOD(i, 2) .EQ. 0) THEN
+                     tmp = lab(0); lab(0) = lab(i); lab(i) = tmp
+                  ELSE
+                     tmp = lab(c(i)); lab(c(i)) = lab(i); lab(i) = tmp
+                  END IF
+                  cost = load_cost(lab, own, basef, Gel, Ffa)
+                  IF (cost .LT. bestcost - 1.d-12) THEN
+                     bestcost = cost
+                     best = lab
+                  END IF
+                  c(i) = c(i) + 1
+                  i = 1
+               ELSE
+                  c(i) = 0
+                  i = i + 1
+               END IF
+            END DO
+         ELSE
+            improved = .TRUE.
+            DO WHILE (improved)
+               improved = .FALSE.
+               DO i = 0, np - 2
+                  DO k2 = i + 1, np - 1
+                     lab = best
+                     tmp = lab(i); lab(i) = lab(k2); lab(k2) = tmp
+                     cost = load_cost(lab, own, basef, Gel, Ffa)
+                     IF (cost .LT. bestcost - 1.d-12) THEN
+                        bestcost = cost
+                        best = lab
+                        improved = .TRUE.
+                     END IF
+                  END DO
+               END DO
+            END DO
+         END IF
+         DO e = 1, SIZE(part)
+            part(e) = best(part(e))
+         END DO
+         WRITE (*, '(A,F7.3,A,F7.3)') " Largest normalized process load (elements incl. ghosts, owned faces):", &
+            cost0, " -> after renumbering the partitions:", bestcost
+      END SUBROUTINE relabel_partitions
+
+      REAL*8 FUNCTION load_cost(lab, own, basef, Gel, Ffa)
+         INTEGER, INTENT(IN)                  :: lab(0:), own(0:), basef(0:), Gel(0:, 0:), Ffa(0:, 0:)
+         INTEGER                              :: p, q, np2
+         REAL*8                               :: el, fa, el_mean, fa_mean
+         np2 = SIZE(lab)
+         el_mean = REAL(SUM(own), 8)/np2
+         fa_mean = REAL(SUM(basef) + SUM(Ffa)/2, 8)/np2
+         load_cost = 0.d0
+         DO p = 0, np2 - 1
+            el = own(p)
+            fa = basef(p)
+            DO q = 0, np2 - 1
+               IF (lab(q) .GT. lab(p)) THEN
+                  el = el + Gel(p, q)
+                  fa = fa + Ffa(p, q)
+               END IF
+            END DO
+            load_cost = MAX(load_cost, el/el_mean, fa/fa_mean)
+         END DO
+      END FUNCTION load_cost
+
+   END SUBROUTINE split_mesh_metis
+#endif
 
 #ifdef PARALL
 

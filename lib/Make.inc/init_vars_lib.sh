@@ -12,6 +12,8 @@ export MHDG_HDF5_DIR=$HDF5_HOME
 #export MHDG_HDF5_DIR=$MHDG_LIB_DIR/hdf5-1.14.6_parallel_install
 export MHDG_OPENBLAS_DIR=$OPENBLAS_HOME
 export MHDG_PETSC_DIR=$PETSC_HOME
+# METIS (domain decomposition split_mesh_metis): spack module loaded with petsc
+export MHDG_METIS_DIR=$METIS_HOME
 export PETSC_ARCH=arch-linux-c-opt
 #export MHDG_PETSC_DIR=/pitagora/home/userexternal/rduell00/libs/petsc-3.20.6
 #export MHDG_MKL_DIR=$MKLROOT

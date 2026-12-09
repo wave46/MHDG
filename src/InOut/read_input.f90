@@ -14,7 +14,7 @@ SUBROUTINE READ_input()
    USE MPI_OMP, ONLY: MPIvar
    IMPLICIT NONE
 
-   LOGICAL                       :: driftdia,driftexb, axisym, steady,dotiming,psdtime,decoup,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt, reorder_matrix
+   LOGICAL                       :: driftdia,driftexb, axisym, steady,dotiming,psdtime,decoup,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5, dd_metis,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt, reorder_matrix
    LOGICAL                      :: rescale_matrix, rescale_mg_levels, coo_assembly
    LOGICAL                      :: ckeramp,saveNR,filter,saveTau,lstiming,fixdPotLim,dirivortcore,dirivortlim,convvort,logrho, printflux
    INTEGER                      :: thresh, difcor, tis, stab, pertini, init, order_2d
@@ -60,7 +60,7 @@ SUBROUTINE READ_input()
    LOGICAL                      :: ME
 
    ! Defining the variables to READ from the file
-   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym, init, driftdia, driftexb, testcase, OhmicSrc, ME, RMP, Ripple, psdtime, diffred, diffmin, &
+   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, dd_metis, axisym, init, driftdia, driftexb, testcase, OhmicSrc, ME, RMP, Ripple, psdtime, diffred, diffmin, &
    & shockcp, limrho, difcor, thresh, filter, decoup, ckeramp, saveNR, saveTau, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
    & logrho, bxgradb
    NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,divide_by_2pi, jtor_path, jtor_dimensions, save_folder,puff_path,puff_dimension
@@ -82,6 +82,7 @@ SUBROUTINE READ_input()
    ! Reading the file
    uinput = 100
    diagsource = 0.
+   dd_metis = .TRUE.
    rescale_matrix = .FALSE.
    coo_assembly = .TRUE.
    rescale_mg_levels = .FALSE.
@@ -134,6 +135,7 @@ SUBROUTINE READ_input()
    switch%saveNR = saveNR
    switch%saveTau = saveTau
    switch%gmsh2h5 = gmsh2h5
+   switch%dd_metis = dd_metis
    switch%fixdPotLim = fixdPotLim
    switch%dirivortcore = dirivortcore
    switch%dirivortlim = dirivortlim

@@ -185,6 +185,9 @@ ifeq ($(PETSC),$(LIB_YES))
  MACROS+= -DWITH_PETSC
  ADDMODSOLV+=solve_petsc.o
  ADDMOD+=solve_petsc.o
+ # METIS (module metis, auto-loaded with petsc; MHDG_METIS_DIR=$METIS_HOME in init_vars_lib.sh):
+ # domain decomposition split_mesh_metis. METIS 5.1.0 there has IDXTYPEWIDTH 32 (else add -DMHDG_METIS_IDX64)
+ MACROS+= -DWITH_METIS
 endif
 ifeq ($(PSBLMG),$(LIB_YES))
  MACROS+= -DWITH_PSBLAS
@@ -306,6 +309,7 @@ ifeq ($(PETSC),$(LIB_YES))
   #LIB += $(echo `PKG_CONFIG_PATH=$(MHDG_PETSC_DIR)/lib/pkgconfig:/usr/lib64/pkgconfig pkg-config --libs petsc`)
   LIB += -L$(MHDG_PETSC_DIR)/lib -lpetsc
   LIB += -Wl,-rpath,$(MHDG_PETSC_DIR)/lib
+  LIB += -L$(MHDG_METIS_DIR)/lib -lmetis -Wl,-rpath,$(MHDG_METIS_DIR)/lib
   #LIB += -L$(MHDG_PETSC_DIR)/$(PETSC_ARCH)/lib -lpetsc -Wl,-rpath=$(MHDG_PETSC_DIR)/$(PETSC_ARCH)/lib
 endif
 
