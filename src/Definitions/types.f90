@@ -345,6 +345,7 @@ MODULE types
       LOGICAL                   :: set_2d_order ! if read_gmsh = .true., set order
       INTEGER                   :: order_2d    ! if read_gmsh = .true., set order = .true., what 2d polynomial order?
       LOGICAL                   :: gmsh2h5
+      LOGICAL                   :: dd_metis ! parallel runs: domain decomposition with METIS (split_mesh_metis) instead of the geometric split
       LOGICAL                   :: time_init ! true if it is a time initialization simulation. The time counter "it" does not increment  (i.e. when the analitical initialisation is not good enough). Used for moving equilibrium (case 59)
       INTEGER                   :: init     ! 1-init. analy. solution at nodes; 2-L2 projection
       ! Set to TRUE for a steady state computation
@@ -386,7 +387,7 @@ MODULE types
       LOGICAL                   :: field_from_grid !if true, then reads equilibrium file n rectangular grid; if false - on nodes of the mesh
       LOGICAL                   :: compute_from_flux ! if components B_R, B_Z are computed from flux or not
       LOGICAL                   :: divide_by_2pi     ! correspondng to flux definition if it is needed to divide by 2pi or not
-      INTEGER                   :: field_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
+      INTEGER                   :: field_dimensions(1:3) ! dimensions of magnetic field files (2D WEST cases so far)
       INTEGER                   :: jtor_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
       INTEGER                   :: puff_dimension ! number of timeslices in the puff file
    END TYPE Inputs_type
@@ -505,6 +506,9 @@ MODULE types
       CHARACTER(len=20)         :: pctype     ! Preconditioner type
       INTEGER                   :: gmresres   ! Restart value for GMRES
       LOGICAL                   :: reorder_matrix
+      LOGICAL                   :: rescale_matrix ! Apply iterative PETSc matrix scaling
+      LOGICAL                   :: coo_assembly = .TRUE. ! PETSc matrices filled in COO format (pattern set once) instead of MatSetValues per row
+      LOGICAL                   :: rescale_mg_levels ! Equilibrate PETSc multigrid coarse levels
       REAL*8                    :: theta
       INTEGER                   :: mgorder   ! Polynomial order to use in the MultiGrid preconditioner
       INTEGER                   :: mglevels   ! Number of levels for the MultiGrid preconditioner

@@ -1,0 +1,354 @@
+#-------------------------------------------------------------------------------
+# Source directory
+#-------------------------------------------------------------------------------
+SDIR=$(PWD)/../src/
+
+#-------------------------------------------------------------------------------
+# Compiling type: optimized - debugging - profiling
+#-------------------------------------------------------------------------------
+COMPTYPE_OPT = opt
+COMPTYPE_DEB = deb
+COMPTYPE_PRO = pro
+COMPTYPE = $(COMPTYPE_OPT)
+#COMPTYPE = $(COMPTYPE_DEB)
+#COMPTYPE = $(COMPTYPE_PRO)
+
+#-------------------------------------------------------------------------------
+# Mode: serial or parallel
+#-------------------------------------------------------------------------------
+MODE_SERIAL = serial
+MODE_PARALL = parall
+#MODE = $(MODE_SERIAL)
+MODE = $(MODE_PARALL)
+
+#-------------------------------------------------------------------------------
+# The compiler
+#-------------------------------------------------------------------------------
+COMPILER_GNU = mpifort
+COMPILER_INTEL = mpiifx
+#FC = $(COMPILER_GNU)
+FC = $(COMPILER_INTEL)
+
+#-------------------------------------------------------------------------------
+# Model
+#-------------------------------------------------------------------------------
+MDL_LAPLACE=Laplace
+MDL_NGAMMA=NGamma
+MDL_NGAMMANEUTRAL=NGammaNeutral
+MDL_NGAMMATITE=NGammaTiTe
+MDL_NGAMMATITENEUTRAL=NGammaTiTeNeutral
+MDL_NGAMMATITENEUTRALK=NGammaTiTeNeutralk
+MDL_NGAMMAVORT=NGammaVort
+# Model chosen
+#MDL=$(MDL_NGAMMA)
+#MDL=$(MDL_NGAMMANEUTRAL)
+MDL=$(MDL_NGAMMATITE)
+#MDL=$(MDL_NGAMMATITENEUTRAL)
+#MDL=$(MDL_NGAMMATITENEUTRALK)
+#MDL=$(MDL_NGAMMAVORT)
+#MDL=$(MDL_LAPLACE)
+
+#-------------------------------------------------------------------------------
+# Dimensions 2D/3D
+#-------------------------------------------------------------------------------
+DIM_3D=3D
+DIM_2D=2D
+DIM=$(DIM_2D)
+
+#-------------------------------------------------------------------------------
+# Libraries for linear system solver
+#-------------------------------------------------------------------------------
+# Available libraries: put $(LIB_YES) to use the library, $(LIB_NO) to not use it
+LIB_YES=yes
+LIB_NO=no
+#PASTIX=$(LIB_YES)
+PASTIX=$(LIB_NO)
+#PSBLAS=$(LIB_YES)
+PSBLAS=$(LIB_NO)
+#PSBLMG=$(LIB_YES)
+PSBLMG=$(LIB_NO)
+PETSC=$(LIB_YES)
+#PETSC=$(LIB_NO)
+
+
+#-------------------------------------------------------------------------------
+# MACROS FOR MODEL CHOICE
+#-------------------------------------------------------------------------------
+ifeq ($(MDL),$(MDL_NGAMMA))
+ RMDL=NGamma
+ MACROS+= -DNGAMMA
+ ADDMOD+=hdg_LimitingTechniques.o
+else ifeq ($(MDL),$(MDL_NGAMMANEUTRAL))
+ RMDL=NGamma
+ MACROS+= -DNGAMMA
+ MACROS+= -DNEUTRAL
+ ADDMOD+=hdg_LimitingTechniques.o
+ MACROS+= -DCONSTANTNEUTRALDIFF
+else ifeq ($(MDL),$(MDL_NGAMMATITE))
+ RMDL=NGammaTiTe
+ MACROS+= -DNGAMMA 
+ MACROS+= -DTEMPERATURE
+ ADDMOD+=hdg_LimitingTechniques.o
+else ifeq ($(MDL),$(MDL_NGAMMATITENEUTRAL))
+ RMDL=NGammaTiTe
+ #turns on continuity and momentum equations
+ MACROS+= -DNGAMMA
+ #turns on ion and electron energy equations
+ MACROS+= -DTEMPERATURE
+ #turns on neutral contimuity equations
+ MACROS+= -DNEUTRAL
+ #Uses AMJUEL splines for recombination and ionization, better turn on. If not, Te splines from NRL formulas employed
+ #MACROS+= -DAMJUELSPLINES
+ #Uses AMJUEL splines for three-body recombination spline. If turned off, takes the one without three-body recombination, may be more stable
+ #MACROS+= -DTHREEBODYREC
+ #Takes legacy approximated expression for cx rate. Left only for back-comparison, should not be usually used.
+ #MACROS+= -DLEGACYCX
+ #The combination of the two flags applies OpenADAS spline for thermal cx coefficient            
+ #MACROS+= -DEXPANDEDCX
+ #MACROS+= -DTHERMALCX
+ #Applies soft min and max on neutral diffusion coefficient. Should be more stable
+ #MACROS+= -DDNNSMOOTH
+ #Turns on linearization of neutral diffusion. Better to keep it on
+ #MACROS+= -DDNNLINEARIZED
+ #Model with constant neutral diffusion. If turned on, turn off the previous two flags
+ MACROS+= -DCONSTANTNEUTRALDIFF
+ #Actually not saves, but monitors in the output particle balance
+ #The following 4 flags are development ones, should not be used
+ #MACROS+= -DBOHMLIMIT
+ #MACROS+= -DNEUTRALCONVECTION
+ #MACROS+= -DPINCH
+ #MACROS+= -DRHSBC
+ ADDMOD+=hdg_LimitingTechniques.o
+else ifeq ($(MDL),$(MDL_NGAMMATITENEUTRALK))
+ RMDL=NGammaTiTe
+ MACROS+= -DNGAMMA 
+ MACROS+= -DTEMPERATURE
+ MACROS+= -DNEUTRAL
+ MACROS+= -DAMJUELSPLINES
+ MACROS+= -DTHREEBODYREC
+ #MACROS+= -DRHSBC
+ MACROS+= -DDNNSMOOTH
+ MACROS+= -DDNNLINEARIZED
+ #MACROS+= -DNEUTRALPUMP
+ #MACROS+= -DLEGACYCX
+ MACROS+= -DSAVEFLUX
+ MACROS+= -DEXPANDEDCX
+ MACROS+= -DTHERMALCX
+ #MACROS+= -DCONSTANTNEUTRALDIFF
+ MACROS+= -DKEQUATION
+ #MACROS+= -DBOHMLIMIT
+ #MACROS+= -DNEUTRALCONVECTION
+ #MACROS+= -DDKLINEARIZED
+ #MACROS+= -DPINCH
+ ADDMOD+=hdg_LimitingTechniques.o
+else ifeq ($(MDL),$(MDL_NGAMMAVORT))
+ RMDL=NGammaVort
+ MACROS+= -DNGAMMA 
+ MACROS+= -DVORTICITY
+ ADDMOD+=hdg_LimitingTechniques.o
+else ifeq ($(MDL),$(MDL_LAPLACE))
+ RMDL=Laplace
+ ADDMOD+=hdg_LimitingTechniques.o
+else ifeq ($(MDL),$(MDL_NGAMMALAPLACE))
+ RMDL=NGammaLaplace
+ MACROS+= -DNGAMMA
+ ADDMOD+=hdg_LimitingTechniques.o 
+else
+ abort Unsupported MDL==$(MDL)
+ exit
+endif
+
+
+#-------------------------------------------------------------------------------
+# MACROS FOR SERIAL/PARALLEL
+#-------------------------------------------------------------------------------
+ifeq ($(MODE),$(MODE_SERIAL))
+else ifeq ($(MODE),$(MODE_PARALL))
+  MACROS+= -DPARALL
+  ADDMOD+=Communications.o  
+endif
+
+ifeq ($(DIM),$(DIM_3D))
+  MACROS+= -DTOR3D
+endif
+
+#-------------------------------------------------------------------------------
+# MACROS FOR LINEAR SYSTEM LIBRARIES
+#-------------------------------------------------------------------------------
+ifeq ($(PASTIX),$(LIB_YES))
+ MACROS+= -DWITH_PASTIX
+ ADDMODSOLV+=solve_pastix.o
+ ADDMOD+=solve_pastix.o
+endif
+ifeq ($(PETSC),$(LIB_YES))
+ MACROS+= -DWITH_PETSC
+ ADDMODSOLV+=solve_petsc.o
+ ADDMOD+=solve_petsc.o
+ # METIS (shipped with PETSc): domain decomposition split_mesh_metis.
+ # Add -DMHDG_METIS_IDX64 if METIS was built with IDXTYPEWIDTH 64 (see metis.h)
+ MACROS+= -DWITH_METIS
+endif
+ifeq ($(PSBLMG),$(LIB_YES))
+ MACROS+= -DWITH_PSBLAS
+ ADDMODSOLV+=solve_psblas.o
+ ADDMOD+=solve_psblas.o
+else ifeq ($(PSBLAS),$(LIB_YES))
+ MACROS+= -DWITH_PSBLAS
+ ADDMODSOLV+=solve_psblas.o
+ ADDMOD+=solve_psblas.o
+endif
+
+#-------------------------------------------------------------------------------
+# MACROS FOR COMPILING OPTIONS
+#-------------------------------------------------------------------------------
+ifeq ($(FC),$(COMPILER_GNU))
+
+####### Begin gfortran #######
+ifeq ($(COMPTYPE),$(COMPTYPE_DEB))
+ FCFLAGS = -Og -g -fbounds-check -fbacktrace -fbounds-check -ffpe-trap=zero,overflow,underflow,invalid
+ FCFLAGS += -Wall -Wextra -fcheck=all -Wuninitialized -Wtabs -Wno-unused-variable -Wno-unused-function -Wno-unused-parameter #-Werror=conversion -Werror=integer-division -Werror=conversion-extra
+else ifeq ($(COMPTYPE),$(COMPTYPE_PRO))
+ FCFLAGS = -Ofast
+else ifeq ($(COMPTYPE),$(COMPTYPE_OPT))
+ FCFLAGS = -O3 -march=native -mtune=native
+endif
+FCFLAGS += -cpp  #-fopenmp
+FCFLAGS += -fdefault-double-8 -fdefault-real-8
+FCFLAGS += -ffree-line-length-none -fimplicit-none -ffree-form -Wno-tabs
+######## End gfortran ########
+
+else ifeq ($(FC),$(COMPILER_INTEL))
+
+####### Begin ifort #########
+ifeq ($(COMPTYPE),$(COMPTYPE_DEB))
+ FCFLAGS = -fpp -O0 -r8 -qopenmp -g -traceback -fpe0 -check all -free -check bounds -debug all
+else ifeq ($(COMPTYPE),$(COMPTYPE_PRO))
+ FCFLAGS = -fpp -O3 -fpe0 -qopenmp -xHOST -r8 -free -g
+else ifeq ($(COMPTYPE),$(COMPTYPE_OPT))
+ FCFLAGS = -O3 -qopenmp -xHOST -r8 -free
+endif
+######### End ifort ##########
+FCFLAGS += -fpp -qopenmp 
+FCFLAGS += -r8 -real-size 64
+FCFLAGS += -free -implicitnone -heap-arrays
+endif
+
+#-------------------------------------------------------------------------------
+# Includes
+#-------------------------------------------------------------------------------
+# HDF5/HWLOC/X11
+#Local
+#FCFLAGS += -I/usr/include
+#FCFLAGS += -I/usr/include/x86_64-linux-gnu
+FCFLAGS += -I$(MHDG_HDF5_DIR)/include
+#FCFLAGS += -I/usr/include/hwloc
+#FCFLAGS += -I/usr/include/X11
+
+#GMSH
+FCFLAGS += -I$(MHDG_GMSH_DIR)/include
+
+# PASTIX
+ifeq ($(PASTIX),$(LIB_YES))
+ FCFLAGS += $(shell echo `PKG_CONFIG_PATH=${MHDG_PASTIX_DIR}/lib/pkgconfig/ pkg-config --cflags pastix pastixf`)
+endif
+
+# MKL
+FCFLAGS += -I$(MHDG_MKL_DIR)/include/
+# PSBLAS
+ifeq ($(PSBLAS),$(LIB_YES))
+ FCFLAGS += -I$(MHDG_PSBLAS_DIR)/include/
+ FCFLAGS += -I$(MHDG_PSBLAS_DIR)/modules/
+endif
+
+# PETSC
+ifeq ($(PETSC),$(LIB_YES))
+ FCFLAGS += $(shell echo `PKG_CONFIG_PATH=${MHDG_PETSC_DIR}/lib/pkgconfig/ pkg-config --cflags petsc`)
+ #FCFLAGS += $(shell PKG_CONFIG_PATH=$(MHDG_PETSC_DIR)/lib/pkgconfig pkg-config --cflags petsc) 
+#FCFLAGS += -I$(MHDG_PETSC_DIR)/include/
+ #FCFLAGS += -I$(MHDG_PETSC_DIR)/$(PETSC_ARCH)/include
+endif
+
+# MLD2P4
+ifeq ($(PSBLMG),$(LIB_YES))
+ FCFLAGS += -I$(MHDG_MLD2P4_DIR)/modules/
+ FCFLAGS += -I$(MHDG_MLD2P4_DIR)/include/
+endif
+
+#-------------------------------------------------------------------------------
+# Libraries needed for linking
+#-------------------------------------------------------------------------------
+# HDF5/HWLOC/X11
+#Local
+LIB += -L$(MHDG_HDF5_DIR)/lib -lhdf5_fortran -lhdf5 -Wl,-rpath,$(MHDG_HDF5_DIR)/lib
+ifeq ($(FC),$(COMPILER_GNU))
+LIB += -L/usr/lib/x86_64-linux-gnu -lz -lm -lrt -lpthread
+#LIB += -L/usr/lib/x86_64-linux-gnu/hwloc -lhwloc
+endif
+#LIB += -L/usr/lib/x86_64-linux-gnu -lX11
+#LIB += -L/usr/lib/x86_64-linux-gnu/xtables -lXt
+
+#GMSH
+LIB += -L$(MHDG_GMSH_DIR)/lib -Llib -lgmsh -L. -Wl,-rpath=$(MHDG_GMSH_DIR)/lib 
+
+
+# PASTIX
+ifeq ($(PASTIX),$(LIB_YES))
+ LIB += -L$(MHDG_SCOTCH_DIR)/lib -lptscotch -lscotch -lptscotcherr -lscotcherr -lz -lm -lrt -lpthread -lhwloc -Wl,-rpath,$(MHDG_SCOTCH_DIR)/lib
+ LIB += $(shell echo `PKG_CONFIG_PATH=${MHDG_PASTIX_DIR}/lib/pkgconfig/ pkg-config --libs pastix pastixf`)
+ #LIB += -Wl,-rpath,$(MHDG_PASTIX_DIR)/lib
+endif
+
+
+# BLAS/LAPACK
+#Local
+#LIB += -L/usr/lib/x86_64-linux-gnu -lblas -llapack -llapacke
+
+# MKL
+LIB += -L$(MKLROOT)/lib/intel64 \
+       -Wl,-rpath,$(MKLROOT)/lib/intel64 \
+       -lmkl_intel_lp64 \
+       -lmkl_intel_thread \
+       -lmkl_core \
+       -lmkl_scalapack_lp64 -lmkl_blacs_intelmpi_lp64 \
+       -liomp5 -lpthread -lm -ldl
+
+# PSBLAS/MLD2P4
+ifeq  ($(PSBLMG),$(LIB_YES)) 
+ LIB += -L$(MHDG_PSBLAS_DIR)/lib/ -L$(MHDG_MLD2P4_DIR)/lib/ 
+ LIB += -lpsb_krylov -lmld_prec -lpsb_prec -lpsb_krylov -lpsb_prec -lpsb_util -lpsb_base
+else ifeq ($(PSBLAS),$(LIB_YES)) 
+ LIB += -L$(MHDG_PSBLAS_DIR)/lib/
+ LIB += -lpsb_util -lpsb_krylov -lpsb_prec -lpsb_base
+endif
+
+ifeq ($(PSBLMG),$(LIB_YES))
+ include $(MHDG_MLD2P4_DIR)/include/Make.inc.mld2p4
+else ifeq ($(PSBLAS),$(LIB_YES))
+ include $(MHDG_PSBLAS_DIR)/include/Make.inc.psblas
+endif
+
+
+# PETSC
+#Local
+ifeq ($(PETSC),$(LIB_YES))
+  LIB += $(shell echo `PKG_CONFIG_PATH=$(MHDG_PETSC_DIR)/lib/pkgconfig/ pkg-config --libs petsc`)
+  LIB += -L$(MHDG_PETSC_DIR)/lib -lmetis
+  LIB += -Wl,-rpath,$(MHDG_PETSC_DIR)/lib
+# LIB += -L$(MHDG_PETSC_DIR)/lib -lpetsc
+# LIB += -L$(MHDG_PETSC_DIR)/$(PETSC_ARCH)/lib -lpetsc -Wl,-rpath=$(MHDG_PETSC_DIR)/$(PETSC_ARCH)/lib
+endif
+
+
+
+
+#-------------------------------------------------------------------------------
+# Add macros to the compiling flags
+#-------------------------------------------------------------------------------
+FCFLAGS += $(MACROS)
+
+#-------------------------------------------------------------------------------
+# Utilitaires
+#-------------------------------------------------------------------------------
+RM=/bin/rm -f
+CP=/bin/cp -f
+CMP=cmp

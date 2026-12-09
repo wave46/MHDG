@@ -77,20 +77,20 @@ CONTAINS
                ! Cartesian case, square mesh, horizontal field
                up(ind, 1) = 1.
              CASE (50:59)
-               IF (size(Mesh%T, 2)*N1D .EQ. size(up, 1)) THEN
-                  ! case in which analytical_solution is called to initialise the initial solution
-                  ind_fluxel = (j - 1)*Mesh%Nnodes + Mesh%T(iel, i)
-                  fluxel = phys%magnetic_flux(ind_fluxel)
-                  fluxel = (fluxel - phys%Flux2Dmin)/(phys%Flux2Dmax - phys%Flux2Dmin)
-                  sigma = 0.4
-                  up(ind, 1) = 1.*EXP(-fluxel**2/(2*sigma**2))
-               ELSE
-                  ! case in which analytical_solution is called to apply boundary conditions
-                  up(ind, 1) = 1.
-               END IF
+               ! Default initial density and neutrals (for boundary conditions or for initialisation without a core)
+               up(ind, 1) = 3.
 #ifdef NEUTRAL
                up(ind, 4) = 1.e-8
 #endif
+               ! Apply the magnetic-flux profile for initialisation only in case there is a core
+               IF (SIZE(Mesh%T, 2)*N1D .EQ. SIZE(up, 1) .AND. .NOT. ANY(Mesh%boundaryFlag .EQ. 8)) THEN
+                  ind_fluxel = (j - 1)*Mesh%Nnodes + Mesh%T(iel, i)
+                  fluxel = phys%magnetic_flux(ind_fluxel)
+                  fluxel = (fluxel - phys%Flux2Dmin) / (phys%Flux2Dmax - phys%Flux2Dmin)
+                  sigma = 0.4
+                  up(ind, 1) = 3.*EXP(-fluxel**2/(2.*sigma**2))
+               END IF
+
              CASE (60:64)
                up(ind, 1) = 1.
 #ifdef NEUTRAL
@@ -572,19 +572,18 @@ CONTAINS
          ! Cartesian case, square mesh, horizontal field
          up(:, 1) = 1.
        CASE (50:59)
-         IF (size(fluxel, 1) .EQ. size(up, 1)) THEN
-            ! case in which analytical_solution is called to initialise the initial solution
-            fluxel = phys%magnetic_flux(Mesh%T(iel, :))
-            fluxel = (fluxel - phys%Flux2Dmin)/(phys%Flux2Dmax - phys%Flux2Dmin)
-            sigma = 0.4
-            up(:, 1) = 1.*EXP(-fluxel**2/(2*sigma**2))
-         ELSE
-            ! case in which analytical_solution is called to apply boundary conditions
-            up(:, 1) = 1.
-         END IF
+         ! Default initial density and neutrals (for boundary conditions or for initialisation without a core)
+         up(:, 1) = 3.
 #ifdef NEUTRAL
          up(:, 4) = 1.e-8
 #endif
+         ! Apply the magnetic-flux profile for initialisation only in case there is a core
+         IF (size(fluxel,1) .EQ. size(up,1) .AND. .NOT. ANY(Mesh%boundaryFlag .EQ. 8)) THEN
+            fluxel = phys%magnetic_flux(Mesh%T(iel, :))
+            fluxel = (fluxel - phys%Flux2Dmin) / (phys%Flux2Dmax - phys%Flux2Dmin)
+            sigma = 0.4
+            up(:, 1) = 3.*EXP(-fluxel**2/(2.*sigma**2))
+         END IF
        CASE (60:64)
          up(:, 1) = 1.
 #ifdef NEUTRAL

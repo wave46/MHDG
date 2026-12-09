@@ -1018,7 +1018,7 @@ CONTAINS
       IF (MPIvar%glob_id .EQ. 0) THEN
          CALL HDF5_close(file_id)
          ! Message to confirm succesful creation and filling of file
-         PRINT *, 'Output written to file: ', TRIM(ADJUSTL(fname_complete))
+         PRINT '(A,A)', 'Output written to file: ', TRIM(ADJUSTL(fname_complete))
       END IF
 
    CONTAINS

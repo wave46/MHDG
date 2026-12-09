@@ -10,8 +10,8 @@ SUBROUTINE HDG_BC()
    USE globals
    USE LinearAlgebra
    USE physics
+   USE printUtils
    USE analytical, ONLY: analytical_solution
-   USE printutils, ONLY:saveMatrix
 
    IMPLICIT NONE
 #ifdef TOR3D
@@ -31,7 +31,7 @@ SUBROUTINE HDG_BC()
    REAL*8                       :: htor, Xf(Mesh%Nnodesperface, Mesh%Ndim)
    REAL*8                       :: uf(refElTor%Nfl*phys%neq)
    REAL*8                       :: thetafg(refElTor%Ngauss1d), dsurf(refElTor%Ngl), n_g(refElTor%Ngl, 3), t_g(refElPol%Ngauss1d, 2)
-   INTEGER*4                    :: ind_qf(refElTor%Nfl*3*phys%Neq), ind_ue(refElTor%Nfl*phys%Neq)
+   INTEGER*4                    :: ind_qf(refElTor%Nfl*3*phys%Neq)
    REAL*8                       :: qqf(refElTor%Nfl, 3*phys%Neq), qfg(refElTor%Ngl, phys%neq*3)
    REAL*8                       :: coefi, coefe
    REAL*8                       :: tdiv(numer%ntor + 1)
@@ -50,8 +50,10 @@ SUBROUTINE HDG_BC()
 
    REAL*8                       :: totalflux_pump, totalflux_puff, totalflux_parallel, totalflux_perpendicular, totalflux_neutral, totalflux_numerical
    REAL*8                       :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
+   REAL*8                       :: v_nn_Bou_el(refElTor%Ngl, 3)
    REAL*8                       :: tau_save_el(refElTor%Ngl, phys%neq), xy_g_save_el(refElTor%Ngl, 2)
    LOGICAL                      :: save_tau
+   REAL*8                       :: edge_length
 
    IF (utils%timing) THEN
       CALL cpu_TIME(timing%tps1)
@@ -185,7 +187,6 @@ SUBROUTINE HDG_BC()
          ind_fe = colint(tensorSumInt((/(i, i=1, Neq)/), (refElTor%faceNodes3(ifl, :) - 1)*Neq))
          ind_fg = colint(tensorSumInt((/(i, i=1, 3*Neq)/), (refElTor%faceNodes3(ifl, :) - 1)*3*Neq))
          ind_qf = (iel3 - 1)*Ndim*Neq*Npel + ind_fg
-         ind_ue = (iel3 - 1)*Neq*Npel + ind_fe
          qqf = TRANSPOSE(RESHAPE(sol%q(ind_qf), (/Ndim*Neq, Npfl/)))
 
          ! Solution in this face
@@ -207,7 +208,6 @@ SUBROUTINE HDG_BC()
 
          ! Set the face solution
          ufg = MATMUL(Nfi, TRANSPOSE(RESHAPE(uf, [neq, Npfl])))
-         ueg = MATMUL(Nfi, TRANSPOSE(RESHAPE(sol%u(ind_ue), [neq, Npfl])))
 
          ! Physical variables at Gauss points
          CALL cons2phys(ufg, upg)
@@ -233,14 +233,13 @@ SUBROUTINE HDG_BC()
           CASE (bc_Transmission)
             CALL set_Transmission_bc()
           CASE (bc_Bohm)
-            CALL set_Bohm_bc(tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+            CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length,faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
           CASE (bc_BohmPump)
-            CALL set_Bohm_bc(tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+            CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length,faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
           CASE (bc_BohmPuff)
-            CALL set_Bohm_bc(tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+            CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el,edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
           CASE (bc_iter_core)
-            WRITE (6, *) "Error: 3D ITER core boundary is not implemented"
-            ERROR STOP 1
+            !call set_itercore_bc()
           CASE DEFAULT
             WRITE (6, *) "Error: wrong boundary type"
             STOP
@@ -363,7 +362,7 @@ CONTAINS
             IF (numer%stab > 1) THEN
                ! Compute tau in the Gauss points
                IF (numer%stab < 6) THEN
-                  CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), iel, 1., xyf(igpol, :), tau_stab)
+                  CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), iel, 1., xyf(igpol, :), edge_length, tau_stab)
                ELSE
                   CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(igpol, :), 1., iel, tau_stab)
                END IF
@@ -426,9 +425,10 @@ CONTAINS
    !****************************
    ! Bohm
    !****************************
-   SUBROUTINE set_Bohm_bc(tau_save_el, xy_g_save_el, &
+   SUBROUTINE set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, &
       faceflux_pump, faceflux_puff, faceflux_parallel, &
       faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+      REAL*8, INTENT(OUT)                :: edge_length
       INTEGER                            :: i, j, k
       INTEGER                            :: g, igpol, igtor, delta
       REAL*8                             :: dsurfg
@@ -438,16 +438,12 @@ CONTAINS
       REAL*8                             :: soundSpeed
       REAL*8                             :: bn
       REAL                               :: tau_stab(Neq, Neq)
-      REAL*8, INTENT(OUT)                :: tau_save_el(:, :), xy_g_save_el(:, :)
+      REAL*8, INTENT(OUT)                :: v_nn_Bou_el(:, :), tau_save_el(:, :), xy_g_save_el(:, :)
+      REAL*8                             :: Vnng(Ndim) ! Assuming Ndim is 3 for 3D
       REAL*8                             :: dcs_du(Neq)
       REAL*8                             :: bohm_suppresion, energy_zero_threshold
       REAL*8, INTENT(OUT)                :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
       REAL*8                             :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
-
-      IF (numer%bohmtypebc /= 0) THEN
-         WRITE (6, *) "Error: 3D Bohm boundary type is not implemented", numer%bohmtypebc
-         ERROR STOP 1
-      END IF
 
       IF (utils%printflux) THEN
          faceflux_pump = 0.d0
@@ -539,7 +535,7 @@ CONTAINS
                ! Compute tau in the Gauss points
                IF (numer%stab < 6) THEN
                   ! Pass full 3D b vector and n_g vector
-                  CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), iel, 1.d0, xyf(igpol, :), tau_stab)
+                  CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), iel, 1.d0, xyf(igpol, :), edge_length, tau_stab)
                ELSE
                   CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(igpol, :), 1.d0, iel, tau_stab)
                END IF
@@ -549,7 +545,7 @@ CONTAINS
                      tau_save_el(g, i) = tau_stab(i, i)
                   END DO
                   ! Store 3D coordinates
-                  xy_g_save_el(g, 1:2) = xyf(igpol, 1:2)
+                  xy_g_save_el(g, 1:2) = xyf(g, 1:2)
                END IF
             ELSE
                tau_stab = 0.d0
@@ -560,16 +556,27 @@ CONTAINS
             !****************** end stabilization part******************************
 
             ! Assembly Bohm contribution
-            CALL assembly_bohm_bc(iel3, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :), ufg(g, :), upg(g, :), ueg(g, :), b(g, :), psig(igpol), n_g(g, :), tau_stab, setval, dcs_du, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), dsurfg, flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical)
+            IF (numer%bohmtypebc .EQ. 0) THEN
+               CALL assembly_bohm_bc(iel3, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :), ufg(g, :), upg(g, :), ueg(g, :), b(g, :), psig(igpol), n_g(g, :), tau_stab, setval, dcs_du, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), dsurfg, flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical)
 
-            IF (utils%printflux) THEN
-               ! Summing conribution from each part of the face
-               faceflux_pump = faceflux_pump + flgflux_pump
-               faceflux_puff = faceflux_puff + flgflux_puff
-               faceflux_parallel = faceflux_parallel + flgflux_parallel
-               faceflux_perpendicular = faceflux_perpendicular + flgflux_perpendicular
-               faceflux_neutral = faceflux_neutral + flgflux_neutral
-               faceflux_numerical = faceflux_numerical + flgflux_numerical
+               IF (utils%printflux) THEN
+                  ! Summing conribution from each part of the face
+                  faceflux_pump = faceflux_pump + flgflux_pump
+                  faceflux_puff = faceflux_puff + flgflux_puff
+                  faceflux_parallel = faceflux_parallel + flgflux_parallel
+                  faceflux_perpendicular = faceflux_perpendicular + flgflux_perpendicular
+                  faceflux_neutral = faceflux_neutral + flgflux_neutral
+                  faceflux_numerical = faceflux_numerical + flgflux_numerical
+               END IF
+            ELSE
+               !call assembly_bohm_bc_new(iel3, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :),&
+               !    &ufg(g, :), upg(g, :), b(g, :), n_g(g, :), tau_stab, setval, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), dsurfg, flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical)
+            END IF
+
+            IF (save_tau) THEN
+               ! Compute normal component of velocity at the boundary for 3D
+               !Vnng = dot_product(upg(g, 1:Ndim), n_g(g, :))
+               v_nn_Bou_el(g, :) = Vnng
             END IF
 
          END DO
@@ -615,6 +622,9 @@ CONTAINS
    REAL*8                       :: diff_ani_fac(phys%neq, phys%neq, refElPol%Ngauss1d)
    REAL*8                       :: totalflux_pump, totalflux_puff, totalflux_parallel, totalflux_perpendicular, totalflux_neutral, totalflux_numerical
    REAL*8                       :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
+
+   REAL*8                       :: edge_length
+
 #ifdef PARALL
    INTEGER                      :: ierr
 #endif
@@ -683,6 +693,11 @@ CONTAINS
 
       ! Coordinates of the nodes of the face
       Xf = Mesh%X(Mesh%T(iel, nod), :)
+
+      edge_length = 0.
+      DO i = 1, Mesh%Nnodesperface - 1
+         edge_length = edge_length + NORM2(Xf(i + 1, :) - Xf(i, :))
+      END DO
 
       !****************************************************
       !                      Magnetic field
@@ -796,11 +811,11 @@ CONTAINS
          CYCLE ! done in assembly
          !         call set_periodic_bc()
        CASE (bc_Bohm)
-         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
        CASE (bc_BohmPump)
-         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
        CASE (bc_BohmPuff)
-         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
        CASE (bc_iter_core)
          CALL set_itercore_bc()
        CASE DEFAULT
@@ -964,7 +979,7 @@ CONTAINS
          IF (numer%stab > 1) THEN
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), tau_stab)
+               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), edge_length, tau_stab)
             ELSE
                CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, 1:2), n_g, xyg(g, :), 1., iel, tau_stab)
             END IF
@@ -1012,7 +1027,7 @@ CONTAINS
          IF (numer%stab > 1) THEN
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), tau_stab)
+               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), edge_length, tau_stab)
             ELSE
                CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, 1:2), n_g, xyg(g, :), 1., iel, tau_stab)
             END IF
@@ -1090,7 +1105,7 @@ CONTAINS
          IF (numer%stab > 1) THEN
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), tau_stab)
+               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), edge_length, tau_stab)
             ELSE
                CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, 1:2), n_g, xyg(g, :), 1., iel, tau_stab)
             END IF
@@ -1141,8 +1156,9 @@ CONTAINS
    !****************************
    ! Bohm
    !****************************
-   SUBROUTINE set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+   SUBROUTINE set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
       INTEGER                   :: g, i
+      REAL*8, INTENT(IN)        :: edge_length
       REAL*8                    :: dline, xyDerNorm_g
       REAL*8                    :: setval
       REAL*8                    :: t_g(Ndim), n_g(Ndim)
@@ -1157,7 +1173,7 @@ CONTAINS
       REAL                      :: tau_stab(Neq, Neq)
       REAL*8                    :: bohm_suppresion, energy_zero_threshold
       REAL*8, INTENT(OUT)        :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
-      REAL*8                    :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
+      REAL*8                          :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
 
       IF (utils%printflux) THEN
          faceflux_pump = 0.
@@ -1200,8 +1216,8 @@ CONTAINS
             SoundSpeed = SQRT(phys%Mref)
          END IF
 #endif
+         !inc = bn/norm2(b(g, 1:2))
          inc = bn/norm2(b(g, :))
-
 #ifdef NGAMMA
          ! NEW BOHM BC
          ! Above angle threshold: Impose outgoing supersonic velocity everywhere
@@ -1211,7 +1227,8 @@ CONTAINS
          sn = SIGN(1., bn)
          delta = 1
 #ifndef TEMPERATURE
-         bohm_suppresion = 1.
+         bohm_suppresion = 1./(1.+1.e-2/ufg(g, 1))
+         !bohm_suppresion = 1.
 #else
          bohm_suppresion = MAX(ufg(g, 3), energy_zero_threshold)/(MAX(ufg(g, 3), energy_zero_threshold) + phys%bohm_energy_thresh)
 #endif
@@ -1225,6 +1242,7 @@ CONTAINS
          ELSE
             IF (ABS(upg(g, 2)) .LE. SoundSpeed/bohm_suppresion) THEN
                setval = sn*SoundSpeed*bohm_suppresion
+
 #ifdef TEMPERATURE
                dcs_du = sn*dcs_du*bohm_suppresion
 #endif
@@ -1236,7 +1254,6 @@ CONTAINS
             !  delta=1
             !endif
          END IF
-
 #endif
 
          ! Shape functions
@@ -1246,7 +1263,7 @@ CONTAINS
          IF (numer%stab > 1) THEN
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), tau_stab)
+               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), edge_length, tau_stab)
             ELSE
                CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, 1:2), n_g, xyg(g, :), 1., iel, tau_stab)
             END IF
@@ -1768,7 +1785,7 @@ CONTAINS
       REAL*8                    :: bn, Abohm(Neq, Neq), APinch(Neq, Ndim)
       INTEGER                   :: i, j, k, idm, Neqstab, Neqgrad
       REAL*8, INTENT(IN)        :: dline
-      REAL*8, INTENT(OUT)       :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
+      REAL*8, INTENT(OUT)             :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
 #ifdef VORTICITY
       INTEGER*4                 :: indk(Npfl)
       REAL*8                    :: kcoeff
@@ -1855,11 +1872,8 @@ CONTAINS
       END IF
 
       ! Jacobian matrix for pinch part
-#ifdef TOR3D
+      CALL computePinch(bg(1:2), psig, APinch)
       APinch = 0.
-#else
-      CALL computePinch(bg, psig, APinch)
-#endif
 
 #ifdef TEMPERATURE
 
@@ -1940,8 +1954,8 @@ CONTAINS
             indi = ind_asf + k
             indj = ind_ash + idm + (k - 1)*Ndim
             ! Non-tangent case
-            elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) -&
-            &NiNi*(ng(idm)*diffiso(k, k) - bn*bg(idm)*diffani(k, k))
+            elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - NiNi*(ng(idm)*diffiso(k, k) - bn*bg(idm)*diffani(k, k))
+            !elMat%fh(ind_ff(indi), iel) = elMat%fh(ind_ff(indi), iel) + Ni * (ng(idm)*diffiso(k, k) - bn*bg(idm)*diffani(k, k)) * Qpr(idm, k)
             IF (k == 2) THEN
                ! Assembly LQ
                j = 1 ! all other terms are 0 anyway in vector W2
@@ -2195,7 +2209,7 @@ CONTAINS
          j = 1
          indi = ind_asf + k
          indj = ind_ash + idm + (j - 1)*Ndim
-         elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - NiNi*(ng(idm)*diffiso(j, j) - bn*bg(idm)*diffani(j, j))*recycling_coeff
+         elMat%Alq(ind_ff(indi),ind_fG(indj),iel)=elMat%Alq(ind_ff(indi),ind_fG(indj),iel)-NiNi*(ng(idm)*diffiso(j,j)-bn*bg(idm)*diffani(j,j))*recycling_coeff
       END DO
 #else
       ! diffusive diagonal part

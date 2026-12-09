@@ -122,6 +122,14 @@ CONTAINS
                IF (r .LE. 0.05) THEN
                   up(ind, 2) = 1.
                END IF
+             CASE (85)
+               ! Default initial density (for boundary conditions or for initialisation without a core)
+               up(ind, 1) = 3.
+               up(ind, 3) = 18.
+               up(ind, 4) = 18.
+#ifdef NEUTRAL
+               up(ind, 11) = 1.e-8
+#endif
              CASE DEFAULT
                WRITE (6, *) "Error! Test case not valid"
                STOP
@@ -1311,14 +1319,21 @@ CONTAINS
                up(i, 2) = 1.
             END IF
          END DO
-       CASE (80:89)
+       CASE (85)
+         ! Default initial density (for boundary conditions or for initialisation without a core)
+         up(:, 1) = 3.
+         up(:, 3) = 18.
+         up(:, 4) = 18.
+#ifdef NEUTRAL
+         up(:, 11) = 1.e-8
+#endif
          !Define an anylitical solution with a Gaussian shape respect to the normalized flux surface
-         fluxel = phys%magnetic_flux(Mesh%T(iel,:))
-         fluxel = (fluxel - phys%Flux2Dmin)/(phys%Flux2Dmax - phys%Flux2Dmin)
-         sigma = 0.3
-         up(:, 1) = 1.*EXP(-fluxel**2/(2*sigma**2))
-         up(:, 3) = 18.*EXP(-fluxel**2/(2*sigma**2))
-         up(:, 4) = 18.*EXP(-fluxel**2/(2*sigma**2))
+         ! fluxel = phys%magnetic_flux(Mesh%T(iel,:))
+         ! fluxel = (fluxel - phys%Flux2Dmin)/(phys%Flux2Dmax - phys%Flux2Dmin)
+         ! sigma = 0.3
+         ! up(:, 1) = 1.*EXP(-fluxel**2/(2*sigma**2))
+         ! up(:, 3) = 18.*EXP(-fluxel**2/(2*sigma**2))
+         ! up(:, 4) = 18.*EXP(-fluxel**2/(2*sigma**2))
          !Define an anylitical solution with a Gaussian shape respect to geometrical center of symmetry of the domain
          !  sigma = 1.5
          !  up(:, 1) = 1.*exp(-((x*phys%lscale - xm*phys%lscale)**2 + (y*phys%lscale - ym*phys%lscale)**2)/(2*sigma**2))

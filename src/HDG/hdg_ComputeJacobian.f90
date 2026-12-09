@@ -8,15 +8,14 @@
 
 SUBROUTINE HDG_computeJacobian()
    USE globals
-   USE analytical, ONLY: body_force, analytical_solution
-   USE physics
-   USE hdg_limitingtechniques, ONLY: HDG_ShockCapturing
-   USE printutils, ONLY: saveMatrix
 #ifndef TOR3D
    USE LinearAlgebra, ONLY: tensorProduct, tensorSumInt, add_scaled_matrix, add_scaled_transpose_matrix
 #else
    USE LinearAlgebra, ONLY: tensorProduct, tensorSumInt, add_scaled_matrix, add_scaled_transpose_matrix, colint, col
 #endif
+   USE analytical, ONLY: body_force, analytical_solution
+   USE physics
+   USE hdg_limitingtechniques, ONLY: HDG_ShockCapturing
 
    IMPLICIT NONE
 
@@ -38,7 +37,7 @@ SUBROUTINE HDG_computeJacobian()
 #endif
 #ifdef TOR3D
    ! Definitions in 3D
-   INTEGER*4                    :: itor, iel3, ntorloc, itorg, Np1Dpol, Np1Dtor, Np2D, Npfp, Ng1dpol, Ng1dtor, Ngfp, Ngfl, Nfdir, Ngvo
+   INTEGER*4                      :: itor, iel3, ntorloc, itorg, Np1Dpol, Np1Dtor, Np2D, Npfp, Ng1dpol, Ng1dtor, Ngfp, Ngfl, Nfdir, Ngvo
    INTEGER*4                    :: inde(refElTor%Nnodes3D)
    INTEGER*4                    :: indft(refElTor%Nfl), indfp(Mesh%Nnodesperelem), indl(Mesh%Nnodesperelem)
    INTEGER*4                    :: ind_loc(refElPol%Nfaces, refElTor%Nfl*phys%Neq), perm(refElTor%Nfl*phys%Neq)
@@ -51,7 +50,7 @@ SUBROUTINE HDG_computeJacobian()
    REAL*8, ALLOCATABLE          :: qe(:, :)
    REAL*8, ALLOCATABLE          :: qefp(:, :), qeft(:, :)
    REAL*8, ALLOCATABLE          :: qres(:, :)
-   REAL*8, ALLOCATABLE          :: Bel(:, :), fluxel(:), Bfl(:, :), Bfp(:, :)
+   REAL*8, ALLOCATABLE          :: Bel(:, :), fluxel(:), psiel(:), Bfl(:, :), Bfp(:, :), psifl(:)
    INTEGER                      :: indbe(refElTor%Nnodes3d), indbp(Mesh%Nnodesperelem), indbt(refElTor%Nfl)
    REAL*8                       :: Jtorel(refElTor%Nnodes3d)
 #else
@@ -204,6 +203,7 @@ SUBROUTINE HDG_computeJacobian()
       u0res(:, :, i) = TRANSPOSE(RESHAPE(sol%u0(:, i), [Neq, sizeu/Neq]))
    END DO
    ALLOCATE (qres(sizeu/Neq, Neq*Ndim))
+
    qres = TRANSPOSE(RESHAPE(sol%q, [Neq*Ndim, sizeu/Neq]))
 
 #ifdef TOR3D
@@ -215,17 +215,18 @@ SUBROUTINE HDG_computeJacobian()
    !************************************
    !   Loop in elements
    !************************************
-   !$OMP PARALLEL DEFAULT(SHARED) &
-   !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
-   !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel)
    ALLOCATE (Xel(Mesh%Nnodesperelem, 2))
    ALLOCATE (Xfl(refElPol%Nfacenodes, 2))
-   ALLOCATE (Bel(refElTor%Nnodes3d, 3), fluxel(refElTor%Nnodes3d), Bfl(refElTor%Nfl, 3), Bfp(Mesh%Nnodesperelem, 3))
+   ALLOCATE (Bel(refElTor%Nnodes3d, 3), fluxel(refElTor%Nnodes3d), Bfl(refElTor%Nfl, 3), Bfp(Mesh%Nnodesperelem, 3), psifl(refElPol%Nfacenodes), psiel(refElPol%Nnodes2d))
    ALLOCATE (ue(refElTor%Nnodes3D, phys%Neq), u0e(refElTor%Nnodes3D, phys%Neq, time%tis))
    ALLOCATE (ufp(Mesh%Nnodesperelem, phys%Neq), uft(refElTor%Nfl, phys%Neq))
    ALLOCATE (uefp(Mesh%Nnodesperelem, phys%Neq), ueft(refElTor%Nfl, phys%Neq))
    ALLOCATE (qe(refElTor%Nnodes3D, phys%Neq*3))
    ALLOCATE (qefp(Mesh%Nnodesperelem, phys%Neq*3), qeft(refElTor%Nfl, phys%Neq*3))
+   !$OMP PARALLEL DEFAULT(SHARED) &
+   !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
+   !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel)
+
    !$OMP DO SCHEDULE(STATIC) COLLAPSE(2)
    DO itor = 1, ntorloc
       DO iel = 1, N2D
@@ -245,11 +246,13 @@ SUBROUTINE HDG_computeJacobian()
          Xel = Mesh%X(Mesh%T(iel, :), :)
 
          ! Magnetic field of the nodes of the element
-         indbe = colint(tensorSumInt(Mesh%T(iel, :), (itor - 1)*(Np1Dtor - 1)*Mesh%Nnodes + &
+         indbe = colint(tensorSumInt((Mesh%T(iel, :)), (itor - 1)*(Np1Dtor - 1)*Mesh%Nnodes + &
          &Mesh%Nnodes*((/(i, i=1, Np1Dtor)/) - 1)))
 
          Bel = phys%B(indbe, :)
          fluxel = phys%magnetic_flux(indbe)
+         ! Normalized magnetic flux of the nodes of the element: PSI el
+         !psiel = phys%magnetic_psi(Mesh%T(iel, :))
 
          ! Ohmic heating (toroidal current)
          IF (switch%ohmicsrc) THEN
@@ -266,7 +269,7 @@ SUBROUTINE HDG_computeJacobian()
          u0e = u0res(inde, :, :)
 
          ! Compute the matrices for the element
-         CALL elemental_matrices_volume(iel3, Xel, tel, Bel, fluxel, qe, ue, u0e, Jtorel)
+         CALL elemental_matrices_volume(iel3, Xel, tel, Bel, fluxel, psiel, qe, ue, u0e, Jtorel)
 
          !------------- First poloidal face-----------------
          ifa = 1
@@ -274,6 +277,8 @@ SUBROUTINE HDG_computeJacobian()
          ! Magnetic field of the nodes of the face
          indbp = (itor - 1)*Mesh%Nnodes*(Np1Dtor - 1) + Mesh%T(iel, :)
          Bfp = phys%B(indbp, :)
+         ! Normalized magnetic flux of the nodes of the face: PSI fl
+         !psifl = phys%magnetic_psi(Mesh%T(iel, refElPol%face_nodes(ifa, :)))
 
          ! Face solution
          dd = (itor - 1)*(N2D*Np2D + (Mesh%Nfaces - Nfdir)*Npfl)
@@ -298,6 +303,9 @@ SUBROUTINE HDG_computeJacobian()
             &(Np1Dtor - 1)*Mesh%Nnodes + Mesh%Nnodes*((/(i, i=1, Np1Dtor)/) - 1)))
             Bfl = phys%B(indbt, :)
 
+            ! Normalized magnetic flux of the nodes of the face: PSI fl
+            !psifl = phys%magnetic_psi(indbt)
+
             ! Face solution
             isdir = Mesh%Fdir(iel, ifa)
             IF (isdir) THEN
@@ -315,7 +323,7 @@ SUBROUTINE HDG_computeJacobian()
             IF (iface .LE. Mesh%Nintfaces) THEN
                CALL elemental_matrices_faces_int(iel3, ifa + 1, iel, Xfl, tel, Bfl, qeft, ueft, uft)
             ELSE
-               CALL elemental_matrices_faces_ext(iel3, ifa + 1, iel, Xfl, tel, Bfl, qeft, ueft, uft, isdir)
+               CALL elemental_matrices_faces_ext(iel3, ifa + 1, iel, Xfl, tel, Bfl, psifl, qeft, ueft, uft, isdir)
             END IF
             ! Flip faces
             IF (Mesh%flipface(iel, ifa)) THEN
@@ -333,6 +341,9 @@ SUBROUTINE HDG_computeJacobian()
          ! Magnetic field of the nodes of the face
          indbp = itor*Mesh%Nnodes*(Np1Dtor - 1) + Mesh%T(iel, :)
          Bfp = phys%B(indbp, :)
+
+         ! Normalized magnetic flux of the nodes of the face: PSI fl
+         !psifl = phys%magnetic_psi(Mesh%T(iel, refElPol%face_nodes(ifa, :)))
 
          ! Face solution
 
@@ -374,10 +385,10 @@ CONTAINS
    !***************************************************
    ! Volume computation in 3D
    !***************************************************
-   SUBROUTINE elemental_matrices_volume(iel, Xel, tel, Bel, fluxel, qe, ue, u0e, Jtorel)
+   SUBROUTINE elemental_matrices_volume(iel, Xel, tel, Bel, fluxel, psiel, qe, ue, u0e, Jtorel)
       INTEGER, INTENT(IN)          :: iel
       REAL*8, INTENT(IN)           :: Xel(:, :), tel(:)
-      REAL*8, INTENT(IN)           :: Bel(:, :), fluxel(:), Jtorel(:)
+      REAL*8, INTENT(IN)           :: Bel(:, :), fluxel(:), psiel(:), Jtorel(:)
       REAL*8, INTENT(IN)           :: qe(:, :)
       REAL*8, INTENT(IN)           :: ue(:, :)
       REAL*8, INTENT(IN)           :: u0e(:, :, :)
@@ -472,61 +483,61 @@ CONTAINS
       ! Body force at the integration points
       CALL body_force(xy(:, 1), xy(:, 2), teg, force)
 
-!       ! Some sources for West cases
-!       if (switch%testcase .ge. 51 .and. switch%testcase .le. 55) then
-!          fluxg = matmul(refElPol%N2D, fluxel)
-!          do g = 1, Ngvo
-!             if (switch%testcase == 51) then
-!                if (fluxg(g) .le. -0.88 .and. fluxg(g) .ge. -0.90) then
-!                   !force(g,1) = 3.20119388718018e-05
-!                   force(g, 1) = 4.782676673609557e-05
-!                end if
-!             else if (switch%testcase == 52) then
-!                sigma = 0.1
-!                x0 = 0.
-!                A = (phys%lscale**2)/(2*PI*sigma**2)
-! #ifndef NEUTRAL
-!                force(g, 1) = 0.4*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-! #endif
-! #ifdef TEMPERATURE
-!                force(g, 3) = 0.
-!                force(g, 4) = 30.*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-! #endif
-!                !if (fluxg(g) .le. -0.90 .and. fluxg(g) .ge. -1.) then
-!                !  force(g,1) = 9.45155008295538e-06
-!                !end if
-!             else if (switch%testcase == 53) then
-!                if (fluxg(g) .le. -0.90) then
-!                   force(g, 1) = 7.24032211339971e-06
-!                end if
-! #ifdef TEMPERATURE
-!                force(g, 3) = 18*force(g, 1)
-!                force(g, 4) = force(g, 3)
-! #endif
-!             else if (switch%testcase == 54) then
-! #ifndef NEUTRAL
-!                sigma = 0.22
-!                x0 = 0.
-!                A = (phys%lscale**2)/(2*PI*sigma**2)
-!                if (fluxg(g) .le. 0.35) then
-!                   force(g, 1) = 1.*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-!                end if
-!                !if (fluxg(g) .le. -1.03) then
-!                !  force(g,1) = 0.000115575293741846
-!                !end if
-! #endif
-!             else if (switch%testcase == 55) then
-!                if (fluxg(g) .le. -0.88 .and. fluxg(g) .ge. -0.90) then
-!                   force(g, 1) = 10
-!                end if
-! #ifdef TEMPERATURE
-!                force(g, 3) = 18*force(g, 1)
-!                force(g, 4) = force(g, 3)
-! #endif
-!             end if
-!          end do
-!       end if
-!       !! end sources
+      ! Some sources for West cases
+      IF (switch%testcase .GE. 51 .AND. switch%testcase .LE. 55) THEN
+         !fluxg = matmul(refElPol%N2D, fluxel)
+         DO g = 1, Ngvo
+            IF (switch%testcase == 51) THEN
+               IF (fluxg(g) .LE. -0.88 .AND. fluxg(g) .GE. -0.90) THEN
+                  !force(g,1) = 3.20119388718018e-05
+                  force(g, 1) = 4.782676673609557e-05
+               END IF
+            ELSE IF (switch%testcase == 52) THEN
+               sigma = 0.1
+               x0 = 0.
+               A = (phys%lscale**2)/(2*PI*sigma**2)
+#ifndef NEUTRAL
+               force(g, 1) = 0.4*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
+#endif
+#ifdef TEMPERATURE
+               force(g, 3) = 0.
+               force(g, 4) = 30.*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
+#endif
+               !if (fluxg(g) .le. -0.90 .and. fluxg(g) .ge. -1.) then
+               !  force(g,1) = 9.45155008295538e-06
+               !end if
+            ELSE IF (switch%testcase == 53) THEN
+               IF (fluxg(g) .LE. -0.90) THEN
+                  force(g, 1) = 7.24032211339971e-06
+               END IF
+#ifdef TEMPERATURE
+               force(g, 3) = 18*force(g, 1)
+               force(g, 4) = force(g, 3)
+#endif
+            ELSE IF (switch%testcase == 54) THEN
+#ifndef NEUTRAL
+               !sigma = 0.22
+               !x0 = 0.
+               !~A = (phys%lscale**2)/(2*PI*sigma**2)
+               !if (fluxg(g) .le. 0.35) then
+               !   force(g, 1) = 1.*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
+               !end if
+               !if (fluxg(g) .le. -1.03) then
+               !  force(g,1) = 0.000115575293741846
+               !end if
+#endif
+            ELSE IF (switch%testcase == 55) THEN
+               IF (fluxg(g) .LE. -0.88 .AND. fluxg(g) .GE. -0.90) THEN
+                  force(g, 1) = 10
+               END IF
+#ifdef TEMPERATURE
+               force(g, 3) = 18*force(g, 1)
+               force(g, 4) = force(g, 3)
+#endif
+            END IF
+         END DO
+      END IF
+      !! end sources
 
       ! Loop in 2D Gauss points
       J11 = MATMUL(refElPol%Nxi2D, Xel(:, 1))                           ! ng x 1
@@ -651,6 +662,7 @@ CONTAINS
       REAL*8                    :: Bmod_nod(Np2D), b_nod(Np2D, 3), b(Ng2d, 3), Bmod(Ng2d), Psig(Ng2d)
       REAL*8                    :: tau(Neq, Neq)
       REAL*8                    :: diff_iso_fac(Neq, Neq, Ng2D), diff_ani_fac(Neq, Neq, Ng2D)
+      REAL*8                    :: edge_length
 
       ind_asf = (/(i, i=0, Neq*(Np2D - 1), Neq)/)
       ind_ash = (/(i, i=0, Neq*(Np2D - 1)*Ndim, Neq*Ndim)/)
@@ -736,7 +748,7 @@ CONTAINS
             ! Non constant stabilization
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), iel2, 0., xyf(g, :), tau)
+               CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), iel2, 0., xyf(g, :), edge_length, tau)
             ELSE
                CALL computeTauGaussPoints_matrix(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(g, :), 0., iel2, tau)
             END IF
@@ -744,7 +756,7 @@ CONTAINS
 
          ! Assembly local contributions
          CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
-            n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+            n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
       END DO
       !      end do
 
@@ -778,6 +790,7 @@ CONTAINS
       REAL*8, PARAMETER          :: tol = 1e-12
       REAL*8                    :: Bmod_nod(Npfl), b_nod(Npfl, 3), b(Ngfl, 3), Bmod(Ngfl), Psig(Ng1Dpol)
       REAL*8                    :: diff_iso_fac(Neq, Neq, Ngfl), diff_ani_fac(Neq, Neq, Ngfl)
+      REAL*8                    :: edge_length
 
       ind_asf = (/(i, i=0, Neq*(Npfl - 1), Neq)/)
       ind_ash = (/(i, i=0, Neq*(Npfl - 1)*Ndim, Neq*Ndim)/)
@@ -878,7 +891,7 @@ CONTAINS
                ! Non constant stabilization
                ! Compute tau in the Gauss points
                IF (numer%stab < 6) THEN
-                  CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), iel2, 0., xyf(igpol, :), tau)
+                  CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), iel2, 0., xyf(igpol, :), edge_length, tau)
                ELSE
                   CALL computeTauGaussPoints_matrix(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(igpol, :), 0., iel2, tau)
                END IF
@@ -886,7 +899,7 @@ CONTAINS
 
             ! Assembly local contributions
             CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(igpol), &
-               n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+               n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
 
          END DO ! Gauss points
       END DO
@@ -897,10 +910,10 @@ CONTAINS
    !***************************************************
    ! Exterior faces computation in 3D
    !***************************************************
-   SUBROUTINE elemental_matrices_faces_ext(iel, ifa, iel2, Xfl, tel, Bfl, qef, uef, uf, isdir)
+   SUBROUTINE elemental_matrices_faces_ext(iel, ifa, iel2, Xfl, tel, Bfl, psifl, qef, uef, uf, isdir)
       INTEGER, INTENT(IN)                             :: iel, ifa, iel2
       REAL*8, INTENT(IN)         :: Xfl(:, :), tel(:)
-      REAL*8, INTENT(IN)         :: Bfl(:, :)
+      REAL*8, INTENT(IN)         :: Bfl(:, :), psifl(:)
       LOGICAL, INTENT(IN)        :: isdir
       REAL*8, INTENT(IN)         :: qef(:, :)
       REAL*8, INTENT(INOUT)      :: uef(:, :), uf(:, :)
@@ -925,6 +938,7 @@ CONTAINS
       REAL*8, PARAMETER         :: tol = 1e-12
       REAL*8                    :: Bmod_nod(Npfl), b_nod(Npfl, 3), b(Ngfl, 3), Bmod(Ngfl), Psig(Ng1dPol)
       REAL*8                    :: diff_iso_fac(Neq, Neq, Ngfl), diff_ani_fac(Neq, Neq, Ngfl)
+      REAL*8                    :: edge_length
 
       ! Indices
       ind_asf = (/(i, i=0, Neq*(Npfl - 1), Neq)/)
@@ -1042,7 +1056,7 @@ CONTAINS
                ! Non constant stabilization
                ! Compute tau in the Gauss points
                IF (numer%stab < 6) THEN
-                  CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), iel2, isext, xyf(igpol, :), tau)
+                  CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), iel2, isext, xyf(igpol, :), edge_length, tau)
 
                ELSE
                   CALL computeTauGaussPoints_matrix(upgf(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(igpol, :), isext, iel2, tau)
@@ -1054,14 +1068,14 @@ CONTAINS
             IF (Mesh%boundaryFlag(Mesh%F(iel2, ifa - 1) - Mesh%Nintfaces) .EQ. 0) THEN
                ! Ghost face: assembly it as interior
                CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(igpol), &
-                  n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+                  n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
             ELSE
                CALL assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(igpol), &
-                  n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+                  n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
             END IF
 #else
             CALL assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(igpol), &
-               n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+               n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
 #endif
          END DO ! Gauss points
       END DO
@@ -1106,8 +1120,8 @@ CONTAINS
    !************************************
 
    !$OMP PARALLEL DEFAULT(SHARED) &
-   !$OMP PRIVATE(iel,ifa,iface,inde,indf,Xel,Xfl,i,qe,qef,ue,uef,uf,u0e,Bel,Bfl,fluxel,psiel,psifl,isdir,Jtorel,El_n,El_nn) &
-   !$OMP PRIVATE(Xg_el,diff_nn_Vol_el,diff_nn_Fac_el,v_nn_Vol_el,v_nn_Fac_el,xy_g_save,xy_g_save_el,tau_save,tau_save_el) &
+   !$OMP private(iel,ifa,iface,inde,indf,Xel,Xfl,i,qe,qef,ue,uef,uf,u0e,Bel,Bfl,fluxel,psiel,psifl,isdir,Jtorel,El_n,El_nn) &
+   !$OMP private(Xg_el,diff_nn_Vol_el,diff_nn_Fac_el,v_nn_Vol_el,v_nn_Fac_el,xy_g_save,xy_g_save_el,tau_save,tau_save_el) &
    !$OMP FIRSTPRIVATE(phys)
 
    ALLOCATE (Xel(Mesh%Nnodesperelem, 2))
@@ -1115,7 +1129,7 @@ CONTAINS
 
    n = 0.
    nn = 0.
-   !$OMP DO SCHEDULE(STATIC) REDUCTION(+:n,nn)
+   !$OMP do SCHEDULE(STATIC) REDUCTION(+:n,nn)
    DO iel = 1, N2D
 
       ! Coordinates of the nodes of the element
@@ -1225,9 +1239,9 @@ CONTAINS
       END IF
 
    END DO
-   !$OMP END DO
+   !$OMP end do
    DEALLOCATE (Xel, Xfl)
-   !$OMP END PARALLEL
+   !$OMP end PARALLEL
 
 #ifdef PARALL
    CALL MPI_ALLREDUCE(MPI_IN_PLACE, n, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
@@ -1254,10 +1268,6 @@ CONTAINS
       CALL saveMatrix(xy_g_save, 'xy_g_save')
       DEALLOCATE (tau_save, xy_g_save)
       WRITE (6, *) "Done saving tau!"
-   END IF
-
-   IF (utils%printint > 1) THEN
-      WRITE (6, *) "Done!"
    END IF
 
    IF (utils%timing) THEN
@@ -1359,7 +1369,7 @@ CONTAINS
       qeg = MATMUL(refElPol%N2D, qe)
 
       ! Compute diffusion at Gauss points
-      CALL setLocalDiff(iel, xy, ueg, diff_iso_vol, diff_ani_vol)
+      CALL setLocalDiff(xy, ueg, diff_iso_vol, diff_ani_vol)
 
       IF (save_tau) THEN
          diff_nn_Vol_el = diff_iso_vol(neq, neq, :)
@@ -1384,16 +1394,26 @@ CONTAINS
       ! Body force at the integration points
       CALL body_force(xy(:, 1), xy(:, 2), force)
 
+      ! Some sources to limit low density and temeprauture values
+      !do g=1, Ng2d
+      !   if (ueg(g,1) .lt. 1.e-7) force(g,1) = 1.e-7 - ueg(g,1) !Th at n = 1.00E+12 [m^(-3)]
+      !   if (upg(g,7) .lt. 6.e-4) force(g,3) = 3./2.*ueg(g,1)*(1.e-3 - upg(g,7)) !Th at Ti 0.03 eV
+      !   if (upg(g,8) .lt. 6.e-4) force(g,4) = 3./2.*ueg(g,1)*(1.e-3 - upg(g,8)) !Th at Te 0.03 eV
+      !   if (ueg(g,5) .gt. 1.e+0) force(g,5) = 1.e+0 - ueg(g,5) !Th at nEe
+      !    if (ueg(g,3) .lt. 2.e-4) force(g,3) = 2.e-5
+      !    if (ueg(g,4) .lt. 2.e-4) force(g,4) = 2.e-5
+      !end do
+
       ! Some sources for West cases
       IF (switch%testcase .GE. 50 .AND. switch%testcase .LE. 59) THEN
          ! Compute flux surfaces and normalise them
-         fluxg = MATMUL(refElPol%N2D, fluxel)
+         fluxg = MATMUL(refElPol%N2D,fluxel)
          max_flux2D = MAXVAL(phys%magnetic_flux)
          min_flux2D = MINVAL(phys%magnetic_flux)
          fluxg = (fluxg - min_flux2D)/(max_flux2D - min_flux2D)
-         DO g = 1, Ng2d
-            IF (ueg(g, 1) .LT. th_n) THEN
-               force(g, 1) = th_n - ueg(g, 1)
+         DO g = 1,Ng2d
+            IF (ueg(g,1) .LT. th_n) THEN
+               force(g,1) = th_n - ueg(g,1)
             END IF
             ! WEST case with analytical Gaussian sources on density and energies, no puff.
             IF (switch%testcase == 52) THEN
@@ -1401,25 +1421,54 @@ CONTAINS
                x0 = 0.
                A = (phys%lscale**2)/SQRT((2*Pi*sigma**2))
                IF (fluxg(g) .LE. phys%fluxg_trunc) THEN
-                  force(g, 1) = phys%density_source*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
+                  force(g,1) = phys%density_source*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
 #ifdef TEMPERATURE
-                  force(g, 3) = phys%ener_source_e*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-                  force(g, 4) = phys%ener_source_ee*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
+                  force(g,3) = phys%ener_source_e*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
+                  force(g,4) = phys%ener_source_ee*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
 #endif
                END IF
+!#ifdef NEUTRAL
+!        ! WEST case only with analytical puff. Energy source is given by JTOR.
+!        else if (switch%testcase == 54) then
+!          ! location of the buffer differs for the mesh 3895_P4 and for the mesh 26830_P4
+!          !if (xy(g,1)*phys%lscale .gt. 2.36 .and. xy(g,2)*phys%lscale .lt. -0.69 ) then
+!          if (xy(g,1)*phys%lscale .gt. 2.446 .and. xy(g,1)*phys%lscale .lt. 2.59 .and. xy(g,2)*phys%lscale .gt. -0.7964 .and. xy(g,2)*phys%lscale .lt. -0.7304 ) then
+!            force(g,5) = phys%puff
+!          ENDIF
+!        else if(switch%testcase .eq. 59) then
+!          ! location of the buffer differs for the mesh 3895_P4 and for the mesh 26830_P4
+!          !if (xy(g,1)*phys%lscale .gt. 2.36 .and. xy(g,2)*phys%lscale .lt. -0.69 ) then
+!          if (xy(g,1)*phys%lscale .gt. 2.446 .and. xy(g,1)*phys%lscale .lt. 2.59 .and. xy(g,2)*phys%lscale .gt. -0.7964 .and. xy(g,2)*phys%lscale .lt. -0.7304 ) then
+!           ! if it is a time initialization simulation, the puff is analytical (from param.txt) otherwise experimental
+!            if(switch%time_init) then
+!              force(g,5) = phys%puff
+!            else
+!            ENDIF
+!          ENDIF
+!#endif
             END IF
-#ifdef TEMPERATURE
-            ! additional heating
+! #ifdef TEMPERATURE
+!             ! additional heating
 
-            IF (phys%heating_amplitude > 1e-10) THEN
-               IF (abs(xy(g, 1) - (phys%r_axis + phys%heating_dr)) < 3.*abs(phys%heating_sigmar)) THEN
-                  IF (abs(xy(g, 2) - (phys%z_axis + phys%heating_dz)) < 3.*abs(phys%heating_sigmaz)) THEN
-                     force(g, phys%heating_equation) = force(g, phys%heating_equation) + phys%heating_amplitude*exp(-((xy(g, 1) - (phys%r_axis + phys%heating_dr))**2)/(phys%heating_sigmar**2)) &
-                        *exp(-((xy(g, 2) - (phys%z_axis + phys%heating_dz))**2)/(phys%heating_sigmaz**2))
-                  END IF
-               END IF
-            END IF
-#endif
+!             if (phys%heating_amplitude>1e-10) then
+!                if (abs(xy(g,1)-(phys%r_axis+phys%heating_dr))<3.*abs(phys%heating_sigmar)) then
+!                   if (abs(xy(g,2)-(phys%z_axis+phys%heating_dz))<3.*abs(phys%heating_sigmaz)) then
+!                      gaussian_heating = phys%heating_amplitude*exp(-((xy(g,1)-(phys%r_axis+phys%heating_dr))**2)/(phys%heating_sigmar**2)) &
+!                         *exp(-((xy(g,2)-(phys%z_axis+phys%heating_dz))**2)/(phys%heating_sigmaz**2))
+!                      force(g,3) = force(g,3)+phys%heating_ion_fraction*gaussian_heating
+!                      force(g,4) = force(g,4)+(1.d0-phys%heating_ion_fraction)*gaussian_heating
+!                   end if
+!                end if
+!             end if
+!             ! external heating
+!             if (switch%external_heating) then
+!                ! ion heating
+!                force(g,3) = force(g,3)+external_heating_ions_gauss(g)
+!                ! electron heating
+!                force(g,4) = force(g,4)+external_heating_electrons_gauss(g)
+!             end if
+
+! #endif
          END DO
       END IF
 
@@ -1525,8 +1574,8 @@ CONTAINS
 
          ! Shape functions products
          Ni = refElPol%N2D(g, :)*dvolu
-         NNi = tensorProduct(Ni, refElPol%N2D(g, :))                        ! Npel x Npel
-         NxNi = tensorProduct(Nxg, Ni)                                     ! Npel x Npel
+         NNi = TensorProduct(Ni, refElPol%N2D(g, :))
+         NxNi = tensorProduct(Nxg, Ni)
          NyNi = tensorProduct(Nyg, Ni)                                     ! Npel x Npel
          NNxy = b(g, 1)*NxNi + b(g, 2)*NyNi                                                        ! Npel x Npel
          NxyzNi = 0.
@@ -1595,6 +1644,11 @@ CONTAINS
       REAL*8                    :: diff_iso_fac(Neq, Neq, Ng1d), diff_ani_fac(Neq, Neq, Ng1d)
       REAL*8                    :: auxdiffsc(Ng1d)
 
+      REAL*8                    :: edge_length
+      REAL*8                    :: xy(Mesh%Nnodesperface, Mesh%ndim)
+      INTEGER                   :: nod(Mesh%Nnodesperface)
+      INTEGER                   :: ifl
+
       ind_asf = (/(i, i=0, Neq*(Npfl - 1), Neq)/)
       ind_ash = (/(i, i=0, Neq*(Npfl - 1)*Ndim, Neq*Ndim)/)
 
@@ -1640,8 +1694,20 @@ CONTAINS
       ! Gradient solution at face gauss points
       qfg = MATMUL(refElPol%N1D, qef)
 
+      ! Face local numbering
+      ifl = mesh%extfaces(ifa, 2)
+      ! Face nodes in local numbering
+      nod = refElPol%Face_nodes(ifl, :)
+      ! Coordinates of the nodes of the face
+      xy = mesh%X(mesh%T(iel, nod), :)
+
+      edge_length = 0.
+      DO i = 1, mesh%Nnodesperface - 1
+         edge_length = edge_length + NORM2(xy(i + 1, :) - xy(i, :))
+      END DO
+
       ! Compute diffusion at faces Gauss points
-      CALL setLocalDiff(iel, xyf, uefg, diff_iso_fac, diff_ani_fac)
+      CALL setLocalDiff(xyf, uefg, diff_iso_fac, diff_ani_fac)
 
       IF (save_tau) THEN
          indsave = (ifa - 1)*Ngauss + (/(i, i=1, Ngauss)/)
@@ -1689,15 +1755,15 @@ CONTAINS
             ! Non constant stabilization
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g, iel, 0., xyf(g, :), tau)
+               CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g, iel, 0., xyf(g, :), edge_length, tau)
             ELSE
                CALL computeTauGaussPoints_matrix(upgf(g, :), ufg(g, :), b(g, :), n_g, xyf(g, :), 0., iel, tau)
             END IF
          END IF
 
-! Assembly local contributions
+         ! Assembly local contributions
          CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
-            n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+            n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
 
          IF (save_tau) THEN
             DO i = 1, Neq
@@ -1741,6 +1807,11 @@ CONTAINS
       REAL*8                    :: diff_iso_fac(Neq, Neq, Ng1d), diff_ani_fac(Neq, Neq, Ng1d)
       REAL*8                    :: auxdiffsc(Ng1d)
       REAL*8                    :: Vnng(Ndim)
+
+      REAL*8                    :: xy(mesh%Nnodesperface, 2)
+      INTEGER                   :: nod(mesh%Nnodesperface)
+      INTEGER                   :: ifl
+      REAL*8                    :: edge_length
       ind_asf = (/(i, i=0, Neq*(Npfl - 1), Neq)/)
       ind_ash = (/(i, i=0, Neq*(Npfl - 1)*Ndim, Neq*Ndim)/)
 
@@ -1762,20 +1833,23 @@ CONTAINS
       b_nod(:, 1) = Bfl(:, 1)/Bmod_nod
       b_nod(:, 2) = Bfl(:, 2)/Bmod_nod
       b_nod(:, 3) = Bfl(:, 3)/Bmod_nod
+
       ! Magnetic field norm and direction at Gauss points
       Bmod = MATMUL(refElPol%N1D, Bmod_nod)
       b = MATMUL(refElPol%N1D, b_nod)
 
-      ! Normalaized magnetic flux at Gauss points: PSI
+      ! Normalized magnetic flux at Gauss points: PSI
       Psig = MATMUL(refElPol%N1D, psifl)
 
       ! Trace solution at face Gauss points
       xyf = MATMUL(refElPol%N1D, Xfl)
+      ! Shape function derivatives at Gauss points
+      xyDer = MATMUL(refElPol%Nxi1D, Xfl)
+
       IF (isdir) THEN
          CALL analytical_solution(iel, xyf(:, 1), xyf(:, 2), ufg)
       ELSE
 #ifdef PARALL
-         ! FOR SOME UNKNOWN REASON EXTERNAL FACES do NOT NEED TO BE FLIPPED only AT THE VERY FIRST ITERATION.
          IF (Mesh%flipFace(iel, ifa)) THEN
             uf = uf((/(i, i=Npfl, 1, -1)/), :)
          END IF
@@ -1790,7 +1864,7 @@ CONTAINS
       qfg = MATMUL(refElPol%N1D, qef)
 
       ! Compute diffusion at faces Gauss points
-      CALL setLocalDiff(iel, xyf, uefg, diff_iso_fac, diff_ani_fac)
+      CALL setLocalDiff(xyf, uefg, diff_iso_fac, diff_ani_fac)
 
       IF (save_tau) THEN
          indsave = (ifa - 1)*Ngauss + (/(i, i=1, Ngauss)/)
@@ -1807,8 +1881,17 @@ CONTAINS
       ! Physical variables at face Gauss points
       CALL cons2phys(ufg, upgf)
 
-      ! Shape function derivatives at Gauss points
-      xyDer = MATMUL(refElPol%Nxi1D, Xfl)
+      ! Face local numbering
+      ifl = mesh%extfaces(ifa, 2)
+      ! Face nodes in local numbering
+      nod = refElPol%Face_nodes(ifl, :)
+      ! Coordinates of the nodes of the face
+      xy = mesh%X(mesh%T(iel, nod), :)
+
+      edge_length = 0.
+      DO i = 1, mesh%Nnodesperface - 1
+         edge_length = edge_length + NORM2(xy(i + 1, :) - xy(i, :))
+      END DO
 
       ! Loop in 1D Gauss points
       DO g = 1, NGauss
@@ -1819,6 +1902,7 @@ CONTAINS
          IF (switch%axisym) THEN
             dline = dline*xyf(g, 1)
          END IF
+
          ! Unit normal to the boundary
          t_g = xyDer(g, :)/xyDerNorm_g
          n_g = [t_g(2), -t_g(1)]
@@ -1840,7 +1924,7 @@ CONTAINS
             ! Non constant stabilization
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g, iel, isext, xyf(g, :), tau)
+               CALL computeTauGaussPoints(upgf(g, :), ufg(g, :), b(g, :), n_g, iel, isext, xyf(g, :), edge_length, tau)
             ELSE
                CALL computeTauGaussPoints_matrix(upgf(g, :), ufg(g, :), b(g, :), n_g, xyf(g, :), isext, iel, tau)
             END IF
@@ -1857,16 +1941,16 @@ CONTAINS
          IF (Mesh%boundaryFlag(Mesh%F(iel, ifa) - Mesh%Nintfaces) .EQ. 0) THEN
             ! Ghost face: assembly it as interior
             CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
-               n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+               n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
 
          ELSE
             CALL assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
-               n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+               n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
          END IF
 #else
 
          CALL assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
-            n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
+            n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), edge_length, tau)
 #endif
          IF (save_tau) THEN
             DO i = 1, Neq
@@ -1974,7 +2058,6 @@ CONTAINS
    !
    !********************************************************************
 
-#ifdef TOR3D
    SUBROUTINE assemblyVolumeContribution(Auq, Auu, rhs, b3, psi, divb, drift, f,&
    &ktis, diffiso, diffani, Ni, NNi, Nxyzg, NNxy, NxyzNi, NNbb, upe, ue, qe, u0e, Jtor)
       REAL*8, INTENT(INOUT)       :: Auq(:, :, :), Auu(:, :, :), rhs(:, :)
@@ -2629,504 +2712,6 @@ CONTAINS
 #endif
 
    END SUBROUTINE assemblyVolumeContribution
-#else
-   SUBROUTINE assemblyVolumeContribution(Auq, Auu, rhs, b3, psi, divb, drift, f,&
-   &ktis, diffiso, diffani, Ni, NNi, Nxyzg, NNxy, NxyzNi, NNbb, upe, ue, qe, u0e, Jtor)
-      REAL*8, INTENT(INOUT)     :: Auq(:, :, :), Auu(:, :, :), rhs(:, :)
-      REAL*8, INTENT(IN)        :: b3(:), psi, divb, drift(:), f(:), ktis(:)
-      REAL*8, INTENT(IN)         :: diffiso(:, :), diffani(:, :)
-      REAL*8, INTENT(IN)         :: Ni(:), NNi(:, :), Nxyzg(:, :), NNxy(:, :), NxyzNi(:, :, :), NNbb(:)
-      REAL*8, INTENT(IN)         :: upe(:), ue(:), Jtor
-      REAL*8, INTENT(INOUT)      :: u0e(:, :)
-      REAL*8, INTENT(IN)         :: qe(:)
-#ifdef VORTICITY
-      REAL*8                    :: kcoeff, exb(3)
-      INTEGER*4                 :: alpha, beta, ii
-#endif
-      INTEGER*4                 :: i, j, k, iord, z
-      REAL*8, DIMENSION(neq, neq) :: A
-      REAL*8, DIMENSION(neq, Ndim):: APinch
-      REAL*8                    :: Qpr(Ndim, Neq), bb(3)
-      REAL*8                    :: W2(Neq), dW2_dU(Neq, Neq), QdW2(Ndim, Neq)
-      REAL*8                    :: qq(3, Neq), b(Ndim)
-      REAL*8                    :: grad_n(3), gradpar_n
-
-#ifdef TEMPERATURE
-      REAL*8, DIMENSION(neq, neq) :: GG
-      REAL*8                    :: Telect
-      REAL*8                    :: Vveci(Neq), dV_dUi(Neq, Neq), Alphai, dAlpha_dUi(Neq), gmi, taui(Ndim, Neq)
-      REAL*8                    :: Vvece(Neq), dV_dUe(Neq, Neq), Alphae, dAlpha_dUe(Neq), gme, taue(Ndim, Neq)
-      REAL*8                    :: W, dW_dU(Neq, Neq), s, ds_dU(Neq), Zet(ndim, Neq)
-      REAL*8                    :: Sohmic, dSohmic_dU(Neq) ! Ohmic heating
-      REAL*8                    :: W3(Neq), dW3_dU(Neq, Neq), QdW3(Ndim, Neq)
-      REAL*8                    :: W4(Neq), dW4_dU(Neq, Neq), QdW4(Ndim, Neq)
-#else
-      REAL*8                    :: auxvec(Neq)
-#endif
-#ifdef NEUTRAL
-      REAL*8                    :: niz, nrec, fGammacx, fGammarec
-      REAL*8                    :: dniz_dU(Neq), dnrec_dU(Neq), dfGammacx_dU(Neq), dfGammarec_dU(Neq)
-#ifdef TEMPERATURE
-      REAL*8                    :: sigmaviz, sigmavrec, sigmavcx, Tloss, Tlossrec, fEiiz, fEirec, fEicx
-      !amjuel radiation losses
-      REAL*8                    :: sigmavEiz, sigmavErec
-      REAL*8                    :: dsigmavEiz_dU(Neq), dsigmavErec_dU(Neq)
-      REAL*8                    :: dsigmaviz_dU(Neq), dsigmavrec_dU(Neq), dsigmavcx_dU(Neq), dTloss_dU(Neq), dTlossrec_dU(Neq)
-      REAL*8                    :: dfEiiz_dU(Neq), dfEirec_dU(Neq), dfEicx_dU(Neq)
-      REAL*8                    :: Dnn_dU(Neq), Dnn_dU_U
-#endif
-      REAL*8                    :: Sn(Neq, Neq), Sn0(Neq)
-#endif
-      REAL*8                    :: kmult(SIZE(Auq, 1), SIZE(Auq, 2))
-
-      b = b3(1:Ndim)
-
-      bb = 0.
-      bb = b3
-
-      ! Jacobian for convection term
-      CALL jacobianMatrices(ue, A)
-
-      ! Jacobian for pinch term
-      CALL computePinch(b, psi, APinch)
-
-      ! Compute Q^T^(k-1)
-      Qpr = RESHAPE(qe, (/Ndim, Neq/))
-
-      ! Split diffusion matrices/vectors for the momentum equation
-      CALL compute_W2(ue, W2, diffiso(1, 1), diffiso(2, 2))
-      CALL compute_dW2_dU(ue, dW2_dU, diffiso(1, 1), diffiso(2, 2))
-      QdW2 = MATMUL(Qpr, dW2_dU)
-
-      qq = 0.
-      qq(1:Ndim, :) = Qpr
-
-      ! Perpendicular gradient of density
-      grad_n = qq(:, 1)
-      gradpar_n = dot_PRODUCT(grad_n, b3)
-
-#ifdef TEMPERATURE
-      ! Jacobian for the curvature term
-      CALL GimpMatrix(ue, divb, GG)
-
-      ! Compute V(U^(k-1))
-      CALL computeVi(ue, Vveci)
-      CALL computeVe(ue, Vvece)
-
-      ! Compute dV_dU (k-1)
-      CALL compute_dV_dUi(ue, dV_dUi)
-      CALL compute_dV_dUe(ue, dV_dUe)
-
-      ! Compute Alpha(U^(k-1))
-      Alphai = computeAlphai(ue)
-      Alphae = computeAlphae(ue)
-
-      ! Compute dAlpha/dU^(k-1)
-      CALL compute_dAlpha_dUi(ue, dAlpha_dUi)
-      CALL compute_dAlpha_dUe(ue, dAlpha_dUe)
-
-      gmi = dot_PRODUCT(MATMUL(Qpr, Vveci), b)    ! scalar
-      gme = dot_PRODUCT(MATMUL(Qpr, Vvece), b)    ! scalar
-      Taui = MATMUL(Qpr, dV_dUi)                 ! Ndim x Neq
-      Taue = MATMUL(Qpr, dV_dUe)                 ! Ndim x Neq
-
-      ! Parallel current term
-      ! Compute W(U^(k-1))
-      CALL compute_W(ue, W)
-      ! Compute dW_dU(U^(k-1))
-      CALL compute_dW_dU(ue, dW_dU)
-
-      ! Split diffusion matrices/vectors for the energies equations
-      CALL compute_W3(ue, W3, diffiso(1, 1), diffiso(2, 2), diffiso(3, 3))
-      CALL compute_dW3_dU(ue, dW3_dU, diffiso(1, 1), diffiso(2, 2), diffiso(3, 3))
-      QdW3 = MATMUL(Qpr, dW3_dU)
-
-      CALL compute_W4(ue, W4, diffiso(1, 1), diffiso(4, 4))
-      CALL compute_dW4_dU(ue, dW4_dU, diffiso(1, 1), diffiso(4, 4))
-      QdW4 = MATMUL(Qpr, dW4_dU)
-
-      ! Temperature exchange terms
-      ! s(U^(k-1))
-      CALL compute_S(ue, s)
-      ! ds_du(U^(k-1))
-      CALL compute_dS_dU(ue, ds_dU)
-
-      !Ohmic Heating
-      IF (switch%ohmicsrc) THEN
-         !Compute Sohmic(U^(k-1))
-         CALL compute_Sohmic(ue, Sohmic)
-         !Compute dSohmic_dU(U^(k-1))
-         CALL compute_dSohmic_dU(ue, dSohmic_dU)
-      END IF
-
-      Zet = MATMUL(Qpr, dW_dU)       ! Ndim x Neq
-
-#endif
-
-#ifdef NEUTRAL
-      !Neutral Source Terms needed in the plasma and neutral density equations
-      CALL compute_niz(ue, niz)
-      CALL compute_nrec(ue, nrec)
-      CALL compute_dniz_dU(ue, dniz_dU)
-      CALL compute_dnrec_dU(ue, dnrec_dU)
-#ifdef TEMPERATURE
-      CALL compute_sigmaviz(ue, sigmaviz)
-      CALL compute_sigmavrec(ue, sigmavrec)
-      CALL compute_dsigmaviz_dU(ue, dsigmaviz_dU)
-      CALL compute_dsigmavrec_dU(ue, dsigmavrec_dU)
-#endif
-      !Neutral Source Terms needed in the plasma momentum equation
-      CALL compute_fGammacx(ue, fGammacx)
-      CALL compute_dfGammacx_dU(ue, dfGammacx_dU)
-      CALL compute_fGammarec(ue, fGammarec)
-      CALL compute_dfGammarec_dU(ue, dfGammarec_dU)
-#ifdef TEMPERATURE
-      CALL compute_sigmavcx(ue, sigmavcx)
-      CALL compute_dsigmavcx_dU(ue, dsigmavcx_dU)
-      !Neutral Source Terms needed in the ion energy equation
-      CALL compute_fEiiz(ue, fEiiz)
-      CALL compute_dfEiiz_dU(ue, dfEiiz_dU)
-      CALL compute_fEirec(ue, fEirec)
-      CALL compute_dfEirec_dU(ue, dfEirec_dU)
-      CALL compute_fEicx(ue, fEicx)
-      CALL compute_dfEicx_dU(ue, dfEicx_dU)
-      !Neutral Source Terms needed in the electron energy equation
-      CALL compute_Tloss(ue, Tloss)
-      CALL compute_dTloss_dU(ue, dTloss_dU)
-      CALL compute_Tlossrec(ue, Tlossrec)
-      CALL compute_dTlossrec_dU(ue, dTlossrec_dU)
-
-#ifdef AMJUELSPLINES
-      !Amjuel energy losses
-      CALL compute_sigmavEiz(ue, sigmavEiz)
-      CALL compute_sigmavErec(ue, sigmavErec)
-      CALL compute_dsigmavEiz_dU(ue, dsigmavEiz_dU)
-      CALL compute_dsigmavErec_dU(ue, dsigmavErec_dU)
-#else
-      !! hot fix do NOT use
-      WRITE (*, *) this is a hotfix.DO not USE.STOPPING.
-      STOP
-      sigmavEiz = sigmaviz*Tloss
-      sigmavErec = sigmavrec*Tlossrec
-#endif
-
-      CALL compute_Dnn_dU(ue, Dnn_dU)
-      Dnn_dU_u = dot_PRODUCT(Dnn_dU, Ue)
-
-#endif
-
-      !Assembly the matrix for neutral sources
-#ifdef TEMPERATURE
-#ifdef AMJUELSPLINES
-      CALL assemblyNeutral(ue, niz, dniz_dU, nrec, dnrec_dU, sigmaviz, dsigmaviz_dU, sigmavrec, dsigmavrec_dU,&
-      &fGammacx, dfGammacx_dU, fGammarec, dfGammarec_dU, sigmavcx, dsigmavcx_dU, fEiiz,&
-      &dfEiiz_dU, fEirec, dfEirec_dU, fEicx, dfEicx_dU, Sn, Sn0, &
-         sigmavEiz=sigmavEiz, dsigmavEiz_dU=dsigmavEiz_dU, sigmavErec=sigmavErec, dsigmavErec_dU=dsigmavErec_dU)
-#else
-      CALL assemblyNeutral(ue, niz, dniz_dU, nrec, dnrec_dU, sigmaviz, dsigmaviz_dU, sigmavrec, dsigmavrec_dU,&
-      &fGammacx, dfGammacx_dU, fGammarec, dfGammarec_dU, sigmavcx, dsigmavcx_dU, fEiiz,&
-      &dfEiiz_dU, fEirec, dfEirec_dU, fEicx, dfEicx_dU, Sn, Sn0, &
-         Tloss=Tloss, dTloss_dU=dTloss_dU, Tlossrec=Tlossrec, dTlossrec_dU=dTlossrec_dU)
-#endif
-#else
-      CALL assemblyNeutral(ue, niz, dniz_dU, nrec, dnrec_dU, fGammacx, dfGammacx_dU, fGammarec, dfGammarec_dU, Sn, Sn0)
-#endif
-#endif
-!NEUTRAL
-
-      ! Assembly local matrix
-      ! Loop in equations
-      DO i = 1, Neq
-         ! ind_i = i + ind_ass
-         IF (.NOT. switch%steady) THEN
-            ! Time derivative contribution
-#ifdef VORTICITY
-            ! in the vorticity model I don't assemble the mass matrix for the potential equation
-            IF (i .NE. 4) THEN
-#endif
-               z = i + (i - 1)*Neq
-               Auu(:, :, z) = Auu(:, :, z) + ktis(1)*NNi/time%dt
-#ifdef VORTICITY
-            END IF
-#endif
-         END IF
-
-#ifndef TEMPERATURE
-         IF (i == 2) THEN
-            ! Curvature contribution (isothermal)
-            z = i + (i - 2)*Neq
-            IF (switch%logrho) THEN
-               Auu(:, :, z) = Auu(:, :, z) - phys%a*divb*upe(1)*NNi
-               rhs(:, i) = rhs(:, i) + Ni*phys%a*divb*upe(1)*(1 - ue(1))
-            ELSE
-               Auu(:, :, z) = Auu(:, :, z) - phys%a*divb*NNi
-            END IF
-
-            ! split diffusion momentum equation (LU) (isothermal)
-            DO j = 1, Neq
-               z = i + (j - 1)*Neq
-               DO k = 1, Ndim
-                  Auu(:, :, z) = Auu(:, :, z) + (NxyzNi(:, :, k)*QdW2(k, j))
-               END DO
-               Auu(:, :, z) = Auu(:, :, z) - (dot_PRODUCT(QdW2(:, j), b))*NNxy
-            END DO
-         END IF
-#ifdef VORTICITY
-         IF (switch%driftdia .AND. i .NE. 4) THEN
-#else
-         IF (switch%driftdia) THEN
-#endif
-            ! B x GradB drift (isothermal)
-            DO k = 1, Ndim
-               z = i + (i - 1)*Neq
-               Auu(:, :, z) = Auu(:, :, z) + TRANSPOSE(NxyzNi(:, :, k))*drift(k)
-            END DO
-         END IF
-#else
-         IF (i == 2) THEN
-            DO j = 1, Neq
-               z = i + (j - 1)*Neq
-               ! Curvature contribution (non-isothermal)
-               Auu(:, :, z) = Auu(:, :, z) - GG(i, j)*NNi
-
-               ! split diffusion momentum equation (LU) (non-isothermal)
-               DO k = 1, Ndim
-                  Auu(:, :, z) = Auu(:, :, z) + (NxyzNi(:, :, k)*QdW2(k, j))
-               END DO
-               Auu(:, :, z) = Auu(:, :, z) - (dot_PRODUCT(QdW2(:, j), b))*NNxy
-            END DO
-         END IF
-
-         IF (switch%driftdia) THEN
-            Telect = upe(8)
-            ! B x GradB drift (non-isothermal)
-            DO k = 1, Ndim
-               z = i + (i - 1)*Neq
-               Auu(:, :, z) = Auu(:, :, z) + Telect*TRANSPOSE(NxyzNi(:, :, k))*drift(k)
-            END DO
-         END IF
-
-         ! Parallel diffusion for the temperature
-         IF (i == 3) THEN
-            DO j = 1, 4
-               Auu(:, :, i + (j - 1)*Neq) = Auu(:, :, i + (j - 1)*Neq) + coefi*(gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), b)))*NNxy + &
-               &(dot_PRODUCT(Zet(:, j), b) + ds_dU(j))*NNi
-               DO k = 1, Ndim
-                  z = i + (k - 1)*Neq + (j - 1)*Neq*Ndim
-                  Auq(:, :, z) = Auq(:, :, z) + coefi*Alphai*Vveci(j)*b(k)*NNxy
-                  IF (j == 4) THEN
-                     Auq(:, :, z) = Auq(:, :, z) + W*NNi*b(k)
-                  END IF
-               END DO
-               ! split diffusion electron energy equation (LU)
-               z = i + (j - 1)*Neq
-               DO k = 1, Ndim
-                  Auu(:, :, z) = Auu(:, :, z) + (NxyzNi(:, :, k)*QdW3(k, j))
-               END DO
-               Auu(:, :, z) = Auu(:, :, z) - (dot_PRODUCT(QdW3(:, j), b))*NNxy
-            END DO
-            rhs(:, i) = rhs(:, i) + coefi*Alphai*(dot_PRODUCT(MATMUL(TRANSPOSE(Taui), b), ue))*NNbb + s*Ni
-         ELSEIF (i == 4) THEN
-            DO j = 1, 4
-               z = i + (j - 1)*Neq
-               Auu(:, :, z) = Auu(:, :, z) + coefe*(gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), b)))*NNxy - (dot_PRODUCT(Zet(:, j), b) + ds_dU(j))*NNi
-               IF (switch%ohmicsrc) THEN
-                  Auu(:, :, z) = Auu(:, :, z) - dSohmic_dU(j)*(Jtor**2)*NNi
-               END IF
-               DO k = 1, Ndim
-                  z = i + (k - 1)*Neq + (j - 1)*Neq*Ndim
-                  Auq(:, :, z) = Auq(:, :, z) + coefe*Alphae*Vvece(j)*b(k)*NNxy
-                  IF (j == 4) THEN
-                     Auq(:, :, z) = Auq(:, :, z) - W*NNi*b(k)
-                  END IF
-               END DO
-               ! split diffusion electron energy equation (LU)
-               z = i + (j - 1)*Neq
-               DO k = 1, Ndim
-                  Auu(:, :, z) = Auu(:, :, z) + (NxyzNi(:, :, k)*QdW4(k, j))
-               END DO
-               Auu(:, :, z) = Auu(:, :, z) - (dot_PRODUCT(QdW4(:, j), b))*NNxy
-            END DO
-            rhs(:, i) = rhs(:, i) + coefe*Alphae*(dot_PRODUCT(MATMUL(TRANSPOSE(Taue), b), ue))*NNbb - s*Ni
-            IF (switch%ohmicsrc) THEN
-               rhs(:, i) = rhs(:, i) + Sohmic*(Jtor**2)*Ni
-            END IF
-#ifdef NEUTRAL
-         ELSEIF (i == neq) THEN
-            DO j = 1, neq
-               z = i + (j - 1)*Neq
-               DO k = 1, Ndim
-                  !z = i+(k-1)*Neq+(j-1)*Neq*Ndim
-                  Auu(:, :, z) = Auu(:, :, z) + (NxyzNi(:, :, k)*Dnn_dU(j)*Qpr(k, i))
-               END DO
-            END DO
-
-            DO k = 1, Ndim
-               rhs(:, i) = rhs(:, i) + Dnn_dU_U*Qpr(k, i)*Nxyzg(:, k)
-            END DO
-#endif
-         END IF
-#endif
-
-         ! Convection contribution
-         DO j = 1, Neq
-            z = i + (j - 1)*Neq
-            Auu(:, :, z) = Auu(:, :, z) - A(i, j)*NNxy
-#ifdef NEUTRAL
-            !Sources
-            Auu(:, :, z) = Auu(:, :, z) + Sn(i, j)*NNi
-#endif
-         END DO
-
-         ! Pinch contribution
-         z = i + (i - 1)*Neq
-         Auu(:, :, z) = Auu(:, :, z) - (APinch(i, 1)*NxyzNi(:, :, 1) + APinch(i, 2)*NxyzNi(:, :, 2))
-
-         DO k = 1, Ndim
-            ! split diffusion contributions (LQ)
-            IF (i == 2) THEN
-               DO j = 1, Neq
-                  z = i + (k - 1)*Neq + (j - 1)*Neq*Ndim
-                  Auq(:, :, z) = Auq(:, :, z) + W2(j)*(NxyzNi(:, :, k) - NNxy*b(k))
-               END DO
-#ifdef TEMPERATURE
-            ELSEIF (i == 3) THEN
-               DO j = 1, Neq
-                  z = i + (k - 1)*Neq + (j - 1)*Neq*Ndim
-                  Auq(:, :, z) = Auq(:, :, z) + W3(j)*(NxyzNi(:, :, k) - NNxy*b(k))
-               END DO
-            ELSEIF (i == 4) THEN
-               DO j = 1, Neq
-                  z = i + (k - 1)*Neq + (j - 1)*Neq*Ndim
-                  Auq(:, :, z) = Auq(:, :, z) + W4(j)*(NxyzNi(:, :, k) - NNxy*b(k))
-               END DO
-#endif
-            END IF
-
-            ! Diagonal terms for perpendicular diffusion
-            z = i + (k - 1)*Neq + (i - 1)*Neq*Ndim
-            kmult = diffiso(i, i)*NxyzNi(:, :, k) - diffani(i, i)*NNxy*b(k)
-#ifdef VORTICITY
-            IF (i == 4) THEN
-               kmult = kmult/ue(1)
-            END IF
-#endif
-
-            Auq(:, :, z) = Auq(:, :, z) + kmult
-
-#ifndef TEMPERATURE
-            ! Added term for n=exp(x) change of variable \Grad \chi **2
-            IF (switch%logrho) THEN
-               IF (i == 1) THEN
-                  Auq(:, :, z) = Auq(:, :, z) - 2*(diffiso(i, i)*grad_n(k) - diffani(i, i)*b(k)*gradpar_n)*NNi
-                  rhs(:, i) = rhs(:, i) - Ni*(diffiso(i, i)*grad_n(k)*grad_n(k) - diffani(i, i)*gradpar_n**2/Ndim)
-               END IF
-            END IF
-#endif
-
-#ifdef VORTICITY
-            IF (switch%bxgradb) THEN
-               ! B x GradB current in the vorticity equation
-               IF (i == 3) THEN
-                  ii = 1
-                  z = i + (ii - 1)*Neq
-                  IF (switch%logrho) THEN
-                     Auu(:, :, z) = Auu(:, :, z) + 2*upe(1)*TRANSPOSE(NxyzNi(:, :, k))*drift(k) ! TODO: first order linearization
-                  ELSE
-                     Auu(:, :, z) = Auu(:, :, z) + 2*TRANSPOSE(NxyzNi(:, :, k))*drift(k)
-                  END IF
-               END IF
-            END IF
-            IF (switch%driftexb .AND. i .NE. 4) THEN
-               ! ExB terms
-               kcoeff = phys%dfcoef*numer%exbdump/Bmod
-               CALL ijk_cross_product(k, alpha, beta)
-               ii = 4
-               z = i + (k - 1)*Neq + (ii - 1)*Neq*Ndim
-               Auq(:, :, z) = Auq(:, :, z) + kcoeff*(NxyzNi(:, :, alpha)*b3(beta) - NxyzNi(:, :, beta)*b3(alpha))*ue(i)
-               CALL cross_product(qq(:, ii), bb, exb)
-               z = i + (i - 1)*Neq
-               Auu(:, :, z) = Auu(:, :, z) + kcoeff*exb(k)*NxyzNi(:, :, k)
-               rhs(:, i) = rhs(:, i) + kcoeff*exb(k)*ue(i)*Nxyzg(:, k)
-            END IF
-
-            ! Non-diagonal terms for perpendicular diffusion
-            DO ii = 1, Neq
-               IF (ii == i) CYCLE ! diagonal already assembled
-               IF (ABS(diffiso(i, ii)) < 1e-12 .AND. ABS(diffani(i, ii)) < 1e-12) CYCLE
-               kcoeff = 1.
-               ! Non-linear correction for non-linear diffusive terms.
-               ! TODO: find a smarter way to include it,avoiding if statements and model dependencies (i==3,ii==1 only holds for Isothermal+Vorticity model)
-
-               !if ((i == 3 .or. i == 4) .and. ii == 1) then
-               IF ((i == 3) .AND. ii == 1) THEN
-                  z = i + (ii - 1)*Neq
-                  kcoeff = 1./ue(1)
-                  Auu(:, :, z) = Auu(:, :, z) - kcoeff**2*(diffiso(i, ii)*Qpr(k, ii)*NxyzNi(:, :, k) - diffani(i, ii)*Qpr(k, ii)*b(k)*NNxy)
-                  rhs(:, i) = rhs(:, i) - kcoeff*(diffiso(i, ii)*Qpr(k, ii)*Nxyzg(:, k) - diffani(i, ii)*Qpr(k, ii)*b(k)*NNbb)
-               END IF
-               z = i + (k - 1)*Neq + (ii - 1)*Ndim*Neq
-               Auq(:, :, z) = Auq(:, :, z) + kcoeff*diffiso(i, ii)*NxyzNi(:, :, k) - kcoeff*diffani(i, ii)*NNxy*b(k)
-
-            END DO
-#endif
-         END DO ! loop in k: 1-Ndim
-
-#ifdef VORTICITY
-         ! The vorticity is the source term in the potential equation
-         IF (i == 4) THEN
-            j = 3
-            z = i + (j - 1)*Neq
-            Auu(:, :, z) = Auu(:, :, z) + NNi
-         END IF
-#endif
-
-#ifdef VORTICITY
-
-         IF (switch%testcase .EQ. 7) THEN
-            IF ((xy(1) - geom%R0)/phys%lscale .GT. 0.4) THEN
-               ! implicit sources to take into account parallel losses
-               IF (switch%logrho) THEN
-                  IF (i == 1) THEN
-                     rhs(:, i) = rhs(:, i) - phys%diagsource(i)*Ni
-                  ELSE IF (i == 3) THEN
-                     j = 4
-                     z = i + (j - 1)*Neq
-                     Auu(:, :, z) = Auu(:, :, z) + phys%diagsource(i)*NNi
-                  END IF
-               ELSE
-                  IF (i == 1) THEN
-                     z = i + (i - 1)*Neq
-                     Auu(:, :, z) = Auu(:, :, z) + phys%diagsource(i)*NNi
-                  ELSE IF (i == 3) THEN
-                     j = 4
-                     z = i + (j - 1)*Neq
-                     Auu(:, :, z) = Auu(:, :, z) + phys%diagsource(i)*NNi
-                  END IF
-               END IF
-            END IF
-         END IF
-#endif
-      END DO ! Loop in equations
-
-      ! Assembly RHS
-      IF (.NOT. switch%steady) THEN
-#ifdef VORTICITY
-         u0e(4, :) = 0.
-#endif
-         DO iord = 1, time%tis
-            ! Time derivative contribution
-            rhs = rhs + ktis(iord + 1)*tensorProduct(Ni, u0e(:, iord))/time%dt
-         END DO
-      END IF
-
-      ! Linear body force contribution
-      rhs = rhs + tensorProduct(Ni, f)
-#ifdef NEUTRAL
-      rhs = rhs - tensorProduct(Ni, Sn0)
-#endif
-   END SUBROUTINE assemblyVolumeContribution
-#endif
 
    !********************************************************************
    !
@@ -3135,7 +2720,7 @@ CONTAINS
    !********************************************************************
 
    SUBROUTINE assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe,&
-   &ind_fg, b3, psi, n, diffiso, diffani, NNif, Nif, Nfbn, uf, qf, tau)
+   &ind_fg, b3, psi, n, diffiso, diffani, NNif, Nif, Nfbn, uf, qf, edge_length, tau)
 
       INTEGER*4, INTENT(IN)               :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fe(:), ind_fg(:)
       REAL*8, INTENT(IN)                  :: b3(:), n(:), psi
@@ -3143,6 +2728,7 @@ CONTAINS
       REAL*8, INTENT(IN)                  :: NNif(:, :), Nif(:), Nfbn(:)
       REAL*8, INTENT(IN)                  :: uf(:)
       REAL*8, INTENT(IN)                  :: qf(:)
+      REAL*8, INTENT(IN)                  :: edge_length
       REAL*8, OPTIONAL, INTENT(INOUT)     :: tau(:, :)
       REAL*8                              :: b(Ndim)
       INTEGER*4                           :: i, j, k
@@ -3175,11 +2761,7 @@ CONTAINS
       CALL jacobianMatrices(uf, A)
 
       ! Jacobian for pinch term
-#ifdef TOR3D
       CALL computePinch(b(1:2), psi, APinch)
-#else
-      CALL computePinch(b, psi, APinch)
-#endif
 
       ! Compute Q^T^(k-1)
       Qpr = RESHAPE(qf, (/Ndim, Neq/))
@@ -3236,7 +2818,6 @@ CONTAINS
          DO k = 1, Ndim
             ind_kf = ind_ash + k + (i - 1)*Ndim
             kmult = NNif*(n(k)*diffiso(i, i) - bn*b(k)*diffani(i, i))
-
 #ifdef VORTICITY
             IF (i == 4) THEN
                kmult = kmult/uf(1)
@@ -3354,7 +2935,6 @@ CONTAINS
          ! Pinch contribution
          elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) + (APinch(i, 1)*n(1) + APinch(i, 2)*n(2))*NNif
          elMat%ALL(ind_ff(ind_if), ind_ff(ind_if), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_if), iel) + (APinch(i, 1)*n(1) + APinch(i, 2)*n(2))*NNif
-
 #endif
 #ifdef TEMPERATURE
          ! Parallel diffusion for the temperature
@@ -3443,7 +3023,7 @@ CONTAINS
    !********************************************************************
 
    SUBROUTINE assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe,&
-   &ind_fg, b3, psi, n, diffiso, diffani, NNif, Nif, Nfbn, uf, qf, tau)
+   &ind_fg, b3, psi, n, diffiso, diffani, NNif, Nif, Nfbn, uf, qf, edge_length, tau)
 
       INTEGER*4, INTENT(IN)           :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fe(:), ind_fg(:)
       LOGICAL, INTENT(IN)             :: isdir
@@ -3452,6 +3032,7 @@ CONTAINS
       REAL*8, INTENT(IN)              :: NNif(:, :), Nif(:), Nfbn(:)
       REAL*8, INTENT(IN)              :: uf(:)
       REAL*8, INTENT(IN)              :: qf(:)
+      REAL*8, INTENT(IN)              :: edge_length
       REAL*8, OPTIONAL, INTENT(INOUT) :: tau(:, :)
       REAL*8                          :: bn, kmult(Npfl, Npfl), kmultf(Npfl)
       REAL*8                          :: Qpr(Ndim, Neq)
@@ -3484,11 +3065,7 @@ CONTAINS
       CALL jacobianMatrices(uf, A)
 
       ! Jacobian matrices Pinch
-#ifdef TOR3D
       CALL computePinch(b(1:2), psi, APinch)
-#else
-      CALL computePinch(b, psi, APinch)
-#endif
 
       ! Compute Q^T^(k-1)
       Qpr = RESHAPE(qf, (/Ndim, Neq/))
@@ -3546,6 +3123,7 @@ CONTAINS
          DO k = 1, Ndim
             ind_kf = ind_ash + k + (i - 1)*Ndim
             kmult = NNif*(n(k)*diffiso(i, i) - bn*b(k)*diffani(i, i))
+
 #ifdef VORTICITY
             IF (i == 4) THEN
                kmult = kmult/uf(1)
@@ -3553,6 +3131,7 @@ CONTAINS
 #endif
             ! Diagonal terms for perpendicular diffusion
             elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+
             IF (i == 2) THEN
                ! Assembly LQ
                j = 1 ! other terms are 0 anyway in vector W2

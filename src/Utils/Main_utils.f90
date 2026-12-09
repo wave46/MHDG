@@ -502,12 +502,14 @@ CONTAINS
       INTEGER                   :: ieq
       REAL*8, ALLOCATABLE       :: uphy(:, :)
       REAL*8                    :: Vmax(phys%npv), Vmin(phys%npv)
+
       nu = SIZE(sol%u)
 
       ALLOCATE (uphy(nu/phys%Neq, phys%npv))
 
       ! Compute physical variables
       CALL cons2phys(TRANSPOSE(RESHAPE(sol%u, (/phys%Neq, nu/phys%Neq/))), uphy)
+
       DO ieq = 1, phys%npv
          Vmax(ieq) = MAXVAL(uphy(:, ieq))
          Vmin(ieq) = MINVAL(uphy(:, ieq))
@@ -544,23 +546,60 @@ CONTAINS
    !************************************************
    ! Compute the residual
    !************************************************
+   ! RMS of (u - uref)/coeff over the element unknowns of the whole domain, each counted once:
+   ! the poloidal ghost elements (held also by their owner) and, with toroidal partitions, the
+   ! extra toroidal slice (owned by the next partition) are left out. u is ordered by toroidal
+   ! slice, then 2D element (sol%u layout), with the same number of values per element.
    FUNCTION computeResidual(u, uref, coeff) RESULT(res)
       REAL*8                    :: u(:), uref(:)
-      INTEGER                   :: nglo
-      REAL*8                    :: res, sum2, coeff
+      REAL*8                    :: res, sum2, coeff, cnt
+      INTEGER                   :: ntl, nown, N2D, ndof, itor, iel, i0
 #ifdef PARALL
       INTEGER                   :: ierr
+      REAL*8                    :: buf(2)
 #endif
 
-      sum2 = SUM((u - uref)**2)
-      nglo = SIZE(u)
+      N2D = Mesh%Nelems
+#ifdef TOR3D
+#ifdef PARALL
+      IF (MPIvar%ntor .GT. 1) THEN
+         ntl = numer%ntor/MPIvar%ntor + 1
+         nown = ntl - 1
+      ELSE
+         ntl = numer%ntor
+         nown = ntl
+      END IF
+#else
+      ntl = numer%ntor
+      nown = ntl
+#endif
+#else
+      ntl = 1
+      nown = 1
+#endif
+      ndof = SIZE(u)/(N2D*ntl)
+
+      sum2 = 0.d0
+      cnt = 0.d0
+      DO itor = 1, nown
+         DO iel = 1, N2D
+#ifdef PARALL
+            IF (Mesh%ghostElems(iel) .NE. 0) CYCLE
+#endif
+            i0 = ((itor - 1)*N2D + iel - 1)*ndof
+            sum2 = sum2 + SUM((u(i0 + 1:i0 + ndof) - uref(i0 + 1:i0 + ndof))**2)
+            cnt = cnt + ndof
+         END DO
+      END DO
 
 #ifdef PARALL
-      CALL mpi_allreduce(MPI_IN_PLACE, sum2, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
-      CALL mpi_allreduce(nu, nglo, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD, ierr)
+      buf = [sum2, cnt]
+      CALL mpi_allreduce(MPI_IN_PLACE, buf, 2, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
+      sum2 = buf(1)
+      cnt = buf(2)
 #endif
 
-      res = SQRT(sum2)/SQRT(REAL(nglo))/coeff
+      res = SQRT(sum2)/SQRT(cnt)/coeff
    END FUNCTION computeResidual
 
    !************************************************

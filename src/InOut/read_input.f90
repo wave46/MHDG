@@ -14,7 +14,8 @@ SUBROUTINE READ_input()
    USE MPI_OMP, ONLY: MPIvar
    IMPLICIT NONE
 
-   LOGICAL                       :: driftdia,driftexb, axisym, steady,dotiming,psdtime,decoup,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt, reorder_matrix
+   LOGICAL                       :: driftdia,driftexb, axisym, steady,dotiming,psdtime,decoup,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5, dd_metis,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt, reorder_matrix
+   LOGICAL                      :: rescale_matrix, rescale_mg_levels, coo_assembly
    LOGICAL                      :: ckeramp,saveNR,filter,saveTau,lstiming,fixdPotLim,dirivortcore,dirivortlim,convvort,logrho, printflux
    INTEGER                      :: thresh, difcor, tis, stab, pertini, init, order_2d
    INTEGER                       :: itmax, itrace, rest, istop, sollib, kspitrace,rprecond, Nrprecond, kspitmax, kspnorm, gmresres, mglevels, mgorder, mgcycletype, mgtypeform
@@ -42,7 +43,7 @@ SUBROUTINE READ_input()
 
    ! Info for input and output
    CHARACTER(len=1000)          :: field_path, jtor_path, save_folder, geometry_path, puff_path
-   INTEGER                      :: field_dimensions(1:2), jtor_dimensions(1:2), puff_dimension
+   INTEGER                      :: field_dimensions(1:3), jtor_dimensions(1:2), puff_dimension
    LOGICAL                      :: field_from_grid, compute_from_flux, divide_by_2pi
 
    ! RMP and Ripple
@@ -57,7 +58,7 @@ SUBROUTINE READ_input()
    LOGICAL                      :: ME
 
    ! Defining the variables to READ from the file
-   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym, init, driftdia, driftexb, testcase, OhmicSrc, ME, RMP, Ripple, psdtime, diffred, diffmin, &
+   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, dd_metis, axisym, init, driftdia, driftexb, testcase, OhmicSrc, ME, RMP, Ripple, psdtime, diffred, diffmin, &
    & shockcp, limrho, difcor, thresh, filter, decoup, ckeramp, saveNR, saveTau, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
    & logrho, bxgradb
    NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,divide_by_2pi, jtor_path, jtor_dimensions, save_folder,puff_path,puff_dimension
@@ -69,7 +70,7 @@ SUBROUTINE READ_input()
    NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, v_p, diff_nn,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, apply_trim, puff,cryopump_power,puff_slope, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,Zeff, Pohmic, Tbg, bcflags, bohmth,&
    &bohm_energy_thresh, Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat, diagsource
    NAMELIST /UTILS_LST/ PRINTint, printflux, dotiming, freqdisp, freqsave
-   NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,reorder_matrix, theta, mglevels, mgorder, mgcycletype, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
+   NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,reorder_matrix, rescale_matrix, rescale_mg_levels, coo_assembly, theta, mglevels, mgorder, mgcycletype, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
    &smther, jsweeps,&
    &novr, restr, prol, solve, fill, thrsol, smther2, jsweeps2, novr2, restr2, prol2, solve2, fill2, thrsol2, mlcycle,&
    &outer_sweeps, maxlevs, csize, aggr_prol, par_aggr_alg, aggr_ord, aggr_filter, mncrratio, athres,&
@@ -78,6 +79,11 @@ SUBROUTINE READ_input()
    ! Reading the file
    uinput = 100
    diagsource = 0.
+   dd_metis = .TRUE.
+   rescale_matrix = .TRUE.
+   coo_assembly = .TRUE.
+   rescale_mg_levels = .FALSE.
+   field_dimensions = 0   ! (3) > 0 only for 3D field files (toroidal, R, Z)
    OPEN (uinput, file='param.txt', status='unknown')
    READ (uinput, SWITCH_LST)
    READ (uinput, INPUT_LST)
@@ -119,6 +125,7 @@ SUBROUTINE READ_input()
    switch%saveNR = saveNR
    switch%saveTau = saveTau
    switch%gmsh2h5 = gmsh2h5
+   switch%dd_metis = dd_metis
    switch%fixdPotLim = fixdPotLim
    switch%dirivortcore = dirivortcore
    switch%dirivortlim = dirivortlim
@@ -259,6 +266,9 @@ SUBROUTINE READ_input()
    lssolver%pctype = pctype
    lssolver%gmresres = gmresres
    lssolver%reorder_matrix = reorder_matrix
+   lssolver%rescale_matrix = rescale_matrix
+   lssolver%coo_assembly = coo_assembly
+   lssolver%rescale_mg_levels = rescale_mg_levels
    lssolver%theta = theta
    lssolver%mgorder = mgorder
    lssolver%mglevels = mglevels
@@ -537,6 +547,6 @@ SUBROUTINE READ_input()
          PRINT *, '                - MultiGrid (MG) type form                          ', lssolver%mgtypeform
       END IF
 
-      PRINT *, '        ***************** end of linear solver params ******************'
+      PRINT *, '        '
    END IF
 END SUBROUTINE READ_input

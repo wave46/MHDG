@@ -3,7 +3,10 @@
 # Makefile
 # date: 12/02/2016
 #---------------------------------------
-include Make.inc/arch.make
+# arch file: local Intel build by default; Pitagora sets MHDG_ARCH=arch.make_pitagora
+# (Make.inc/init_vars_lib.sh)
+MHDG_ARCH ?= arch.make_intel
+include Make.inc/$(MHDG_ARCH)
 
 .PHONY : clean
 
@@ -153,7 +156,7 @@ solve_pastix.o : solve_pastix.F matrices_types.o matrices_tools.o globals.o type
 endif
 
 ifeq ($(PETSC),$(LIB_YES))
-solve_petsc.F : $(SDIR)/LinearAlgebra/solve_petsc.f90
+solve_petsc.F : $(SDIR)/LinearAlgebra/solve_petsc_local.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 solve_petsc.o : solve_petsc.F matrices_types.o matrices_tools.o globals.o types.o initialization.o
