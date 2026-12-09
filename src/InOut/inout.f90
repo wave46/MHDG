@@ -28,7 +28,7 @@ CONTAINS
       CHARACTER(10)               :: str
       REAL*8, PARAMETER           ::tol = 1e-6
       REAL*8                      :: xmin
-      INTEGER                     :: elemType, ndim, Nnodes, Nelems, Nnodesperelem, Nfaces
+      INTEGER                     :: elemType, ndim, Nnodes, Nelems, Nnodesperelem
       INTEGER                     :: Nextfaces, Nnodesperface, IERR
       INTEGER(HID_T)              :: file_id
 
@@ -49,11 +49,6 @@ CONTAINS
       CALL HDF5_integer_reading(file_id, elemType, 'elemType', ierr)
       IF (IERR .NE. 0) THEN
          WRITE (6, *) "Error reading integer: elemType"
-         STOP
-      END IF
-      CALL HDF5_integer_reading(file_id, Nfaces, 'Nfaces', ierr)
-      IF (IERR .NE. 0) THEN
-         WRITE (6, *) "Error reading integer: Nfaces"
          STOP
       END IF
       CALL HDF5_integer_reading(file_id, ndim, 'Ndim', ierr)
@@ -479,6 +474,223 @@ CONTAINS
    END SUBROUTINE load_mesh_h5
 
    !**********************************************************************
+   ! save mesh in HDF5 file format
+   !**********************************************************************
+   SUBROUTINE HDF5_save_mesh(Mesh_in, fname)
+#ifdef PARALL
+      USE communications, ONLY: gather_mesh
+#endif
+
+      IMPLICIT NONE
+
+      TYPE(Mesh_type), INTENT(IN)    :: Mesh_in
+      CHARACTER(LEN=*), INTENT(IN)    :: fname
+      CHARACTER(len=1000)         :: fname_complete
+      INTEGER(HID_T)              :: file_id, group_id1
+      INTEGER                     :: ierr
+
+#ifdef PARALL
+      INTEGER, POINTER            :: T_glob(:,:), Tb_glob(:,:), extfaces_glob(:,:), intfaces_glob(:,:), boundaryFlag_glob(:), periodic_faces_glob(:), F_glob(:,:), N_glob(:,:), Tlin_glob(:,:), flag_elems_sc_glob(:)
+      REAL*8, POINTER             :: elemSize_glob(:), scdiff_nodes_glob(:,:)
+      REAL*8, POINTER             :: X_glob(:, :)
+
+      NULLIFY(T_glob, X_glob, Tb_glob, extfaces_glob, intfaces_glob, boundaryFlag_glob, periodic_faces_glob, F_glob, N_glob, Tlin_glob, flag_elems_sc_glob, elemSize_glob, scdiff_nodes_glob)
+#endif
+
+      fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+
+#ifndef PARALL
+      CALL hdf5_save_mesh_serial(Mesh_in, fname_complete)
+#else
+
+      IF ((switch%shockcp .NE. 0) .OR. ((adapt%shockcp_adapt .NE. 0) .AND. (adapt%adaptivity .EQV. .TRUE.))) THEN
+         CALL gather_Mesh(Mesh_in, T_glob, X_glob, Tb_glob, F_glob, N_glob, intfaces_glob, extfaces_glob, boundaryFlag_glob, Tlin_glob, periodic_faces_glob, elemSize_glob, flag_elems_sc_glob, scdiff_nodes_glob)
+      ELSE
+         CALL gather_Mesh(Mesh_in, T_glob, X_glob, Tb_glob, F_glob, N_glob, intfaces_glob, extfaces_glob, boundaryFlag_glob, Tlin_glob, periodic_faces_glob, elemSize_glob)
+      END IF
+
+      ! save to file
+      IF (MPIvar%glob_id .EQ. 0) THEN
+
+         CALL HDF5_create(fname_complete, file_id, ierr)
+
+         CALL HDF5_group_create('Mesh_in', file_id, group_id1, ierr)
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Ndim, 'Ndim')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nno_glob, 'Nnodes')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nel_glob, 'Nelems')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nfa_glob, 'Nfaces')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nextfaces_glob, 'Nextfaces')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nintfaces_glob, 'Nintfaces')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Ndir_glob, 'Ndir')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nnodesperelem, 'Nnodesperelem')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nnodesperface, 'Nnodesperface')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%elemType, 'elemType')
+         ! these are already reduced in preprocess or load Mesh_in
+         CALL HDF5_real_saving(group_id1, Mesh_in%puff_area, 'puff_area')
+         CALL HDF5_real_saving(group_id1, Mesh_in%core_area, 'core_area')
+         CALL HDF5_real_saving(group_id1, Mesh_in%xmax, 'xmax')
+         CALL HDF5_real_saving(group_id1, Mesh_in%xmin, 'xmin')
+         CALL HDF5_real_saving(group_id1, Mesh_in%ymax, 'ymax')
+         CALL HDF5_real_saving(group_id1, Mesh_in%ymin, 'ymin')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nfa_glob, 'ukf')
+
+         CALL HDF5_array2D_saving_int(group_id1, T_glob, SIZE(T_glob, 1), SIZE(T_glob, 2), 'T')
+         CALL HDF5_array2D_saving_int(group_id1, Tb_glob, SIZE(Tb_glob, 1), SIZE(Tb_glob, 2), 'Tb')
+         CALL HDF5_array2D_saving(group_id1, X_glob*phys%lscale, SIZE(X_glob, 1), SIZE(X_glob, 2), 'X')
+
+         !call HDF5_array1D_saving_int(file_id,Mesh_in%boundaryFlag, SIZE(Mesh_in%boundaryFlag), 'boundaryFlag')
+         CALL HDF5_array2D_saving_int(group_id1, F_glob, SIZE(F_glob, 1), SIZE(F_glob, 2), 'F')
+         CALL HDF5_array2D_saving_int(group_id1, N_glob, SIZE(N_glob, 1), SIZE(N_glob, 2), 'N')
+
+         CALL HDF5_array1D_saving(group_id1, elemSize_glob, SIZE(elemSize_glob), 'elemSize')
+
+         ! save boundary structure
+         CALL HDF5_array2D_saving_int(group_id1, extfaces_glob, SIZE(extfaces_glob, 1), SIZE(extfaces_glob, 2), 'extfaces')
+         CALL HDF5_array2D_saving_int(group_id1, intfaces_glob, SIZE(intfaces_glob, 1), SIZE(intfaces_glob, 2), 'intfaces')
+         CALL HDF5_array1D_saving_int(group_id1, boundaryFlag_glob, SIZE(boundaryFlag_glob, 1), 'boundaryFlag')
+
+         IF (ALLOCATED(Mesh_in%periodic_faces)) THEN
+            CALL HDF5_array1D_saving_int(group_id1, periodic_faces_glob, SIZE(periodic_faces_glob), 'periodic_faces')
+         END IF
+         IF (ASSOCIATED(Mesh_in%Tlin)) THEN
+            CALL HDF5_array2D_saving_int(group_id1, Tlin_glob, SIZE(Tlin_glob, 1), SIZE(Tlin_glob, 2), 'Tlin')
+         END IF
+         IF (ALLOCATED(Mesh_in%flag_elems_sc)) THEN
+            CALL HDF5_array1D_saving_int(group_id1, flag_elems_sc_glob, SIZE(flag_elems_sc_glob), 'flag_elems_sc')
+         END IF
+         IF (ALLOCATED(Mesh_in%scdiff_nodes)) THEN
+            CALL HDF5_array2D_saving(group_id1, scdiff_nodes_glob, SIZE(scdiff_nodes_glob, 1), SIZE(scdiff_nodes_glob, 2), 'scdiff_nodes')
+         END IF
+
+#ifdef TOR3D
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nnodes_toroidal, 'Nnodes_toroidal')
+         CALL HDF5_array1D_saving(group_id1, Mesh_in%toroidal, SIZE(Mesh_in%toroidal), 'toroidal')
+#endif
+         CALL HDF5_group_close(group_id1, ierr)
+
+         CALL HDF5_close(file_id)
+         ! Message to confirm succesful creation and filling of file
+         PRINT *, 'Output written to file ', TRIM(ADJUSTL(fname_complete))
+
+      END IF
+      IF (ASSOCIATED(T_glob)) THEN
+         DEALLOCATE (T_glob, Tb_glob, extfaces_glob, intfaces_glob, boundaryFlag_glob, periodic_faces_glob, F_glob, N_glob, Tlin_glob)
+         DEALLOCATE (elemSize_glob, X_glob)
+         NULLIFY (T_glob, X_glob, Tb_glob, extfaces_glob, intfaces_glob, boundaryFlag_glob, periodic_faces_glob, F_glob, N_glob, Tlin_glob)
+      END IF
+
+      IF (ASSOCIATED(flag_elems_sc_glob)) THEN
+         DEALLOCATE (flag_elems_sc_glob)
+         NULLIFY (flag_elems_sc_glob)
+      END IF
+      IF (ASSOCIATED(scdiff_nodes_glob)) THEN
+         DEALLOCATE (scdiff_nodes_glob)
+         NULLIFY (scdiff_nodes_glob)
+      END IF
+#endif
+
+
+   END SUBROUTINE HDF5_save_mesh
+
+   SUBROUTINE HDF5_save_mesh_serial(Mesh_in, fname)
+      TYPE(Mesh_type), INTENT(IN)    :: Mesh_in
+      CHARACTER(LEN=*), INTENT(IN)    :: fname
+      CHARACTER(len=1000)         :: fname_complete
+      INTEGER(HID_T)              :: file_id, group_id1
+      INTEGER                     :: ierr
+
+      IF (MPIvar%glob_id .EQ. 0) THEN
+
+         fname_complete = TRIM(ADJUSTL(fname)) //'.h5'
+
+         ! Create file
+         CALL HDF5_create(fname_complete, file_id, ierr)
+
+         ! save Mesh_in related arrays
+         CALL HDF5_group_create('mesh', file_id, group_id1, ierr)
+         ! save boundary structure
+         CALL HDF5_array2D_saving_int(group_id1, Mesh_in%extfaces, SIZE(Mesh_in%extfaces, 1), SIZE(Mesh_in%extfaces, 2), 'extfaces')
+         CALL HDF5_array1D_saving_int(group_id1, Mesh_in%boundaryFlag, SIZE(Mesh_in%boundaryFlag, 1), 'boundaryFlag')
+
+         IF (switch%shockcp .EQ. 3) THEN
+            CALL HDF5_array2D_saving(group_id1, Mesh_in%scdiff_nodes, SIZE(Mesh_in%scdiff_nodes, 1), SIZE(Mesh_in%scdiff_nodes, 2), 'scdiff_nodes')
+         END IF
+
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Ndim, 'Ndim')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nnodes, 'Nnodes')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nnodesperelem, 'Nnodesperelem')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nnodesperface, 'Nnodesperface')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nelems, 'Nelems')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nfaces, 'Nfaces')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nextfaces, 'Nextfaces')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nintfaces, 'Nintfaces')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%elemType, 'elemType')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Ndir, 'Ndir')
+         CALL HDF5_integer_saving(group_id1, Mesh_in%ukf, 'ukf')
+         CALL HDF5_array2D_saving_int(group_id1, Mesh_in%T, SIZE(Mesh_in%T, 1), SIZE(Mesh_in%T, 2), 'T')
+         CALL HDF5_array2D_saving_int(group_id1, Mesh_in%Tb, SIZE(Mesh_in%Tb, 1), SIZE(Mesh_in%Tb, 2), 'Tb')
+         CALL HDF5_array2D_saving_int(group_id1, Mesh_in%Tlin, SIZE(Mesh_in%Tlin, 1), SIZE(Mesh_in%Tlin, 2), 'Tlin')
+         CALL HDF5_array2D_saving_int(group_id1, Mesh_in%F, SIZE(Mesh_in%F, 1), SIZE(Mesh_in%F, 2), 'F')
+         CALL HDF5_array2D_saving_int(group_id1, Mesh_in%N, SIZE(Mesh_in%N, 1), SIZE(Mesh_in%N, 2), 'N')
+
+         IF (ALLOCATED(Mesh_in%faces)) THEN
+            CALL HDF5_array3D_saving(group_id1, REAL(Mesh_in%faces), SIZE(Mesh_in%faces, 1), SIZE(Mesh_in%faces, 2), SIZE(Mesh_in%faces, 3), 'faces')
+         END IF
+         CALL HDF5_array2D_saving_int(group_id1, Mesh_in%intfaces, SIZE(Mesh_in%intfaces, 1), SIZE(Mesh_in%intfaces, 2), 'intfaces')
+         !call HDF5_array2D_saving_int(file_id,int(Mesh_in%flipface), SIZE(Mesh_in%flipface,1),SIZE(Mesh_in%flipface,2), 'flipface')
+         !call HDF5_array2D_saving_logical(file_id,Mesh_in%Fdir, SIZE(Mesh_in%Fdir,1),SIZE(Mesh_in%Fdir,2), 'Fdir')
+         IF (ALLOCATED(Mesh_in%periodic_faces)) THEN
+            CALL HDF5_array1D_saving_int(group_id1, Mesh_in%periodic_faces, SIZE(Mesh_in%periodic_faces), 'periodic_faces')
+         END IF
+         IF (ALLOCATED(Mesh_in%Diric)) THEN
+            CALL HDF5_array1D_saving_int(group_id1, Mesh_in%Diric, SIZE(Mesh_in%Diric), 'Diric')
+         END IF
+         IF (ALLOCATED(Mesh_in%numberbcs)) THEN
+            CALL HDF5_array1D_saving_int(group_id1, Mesh_in%numberbcs, SIZE(Mesh_in%numberbcs), 'numberbcs')
+         END IF
+         CALL HDF5_array1D_saving(group_id1, Mesh_in%elemSize*phys%lscale, SIZE(Mesh_in%elemSize), 'elemSize')
+         CALL HDF5_array2D_saving(group_id1, Mesh_in%X*phys%lscale, SIZE(Mesh_in%X, 1), SIZE(Mesh_in%X, 2), 'X')
+#ifdef TOR3D
+         CALL HDF5_integer_saving(group_id1, Mesh_in%Nnodes_toroidal, 'Nnodes_toroidal')
+         CALL HDF5_array1D_saving(group_id1, Mesh_in%toroidal, SIZE(Mesh_in%toroidal), 'toroidal')
+#endif
+         IF (ALLOCATED(Mesh_in%flag_elems_rho)) THEN
+            CALL HDF5_array1D_saving_int(group_id1, Mesh_in%flag_elems_rho, SIZE(Mesh_in%flag_elems_rho), 'flag_elems_rho')
+         END IF
+         IF (ALLOCATED(Mesh_in%flag_elems_sc)) THEN
+            CALL HDF5_array1D_saving_int(group_id1, Mesh_in%flag_elems_sc, SIZE(Mesh_in%flag_elems_sc), 'flag_elems_sc')
+         END IF
+         IF (ALLOCATED(Mesh_in%minrho_elems)) THEN
+            CALL HDF5_array1D_saving(group_id1, Mesh_in%minrho_elems, SIZE(Mesh_in%minrho_elems), 'minrho_elems')
+         END IF
+         IF (ALLOCATED(Mesh_in%sour_elems)) THEN
+            CALL HDF5_array1D_saving(group_id1, Mesh_in%sour_elems, SIZE(Mesh_in%sour_elems), 'sour_elems')
+         END IF
+         IF (ALLOCATED(Mesh_in%diff_elems)) THEN
+            CALL HDF5_array1D_saving(group_id1, Mesh_in%diff_elems, SIZE(Mesh_in%diff_elems), 'diff_elems')
+         END IF
+         IF (ALLOCATED(Mesh_in%scdiff_nodes)) THEN
+            CALL HDF5_array2D_saving(group_id1, Mesh_in%scdiff_nodes, SIZE(Mesh_in%scdiff_nodes, 1), SIZE(Mesh_in%scdiff_nodes, 2), 'scdiff_nodes')
+         END IF
+         CALL HDF5_real_saving(group_id1, Mesh_in%xmax*phys%lscale, 'xmax')
+         CALL HDF5_real_saving(group_id1, Mesh_in%xmin*phys%lscale, 'xmin')
+         CALL HDF5_real_saving(group_id1, Mesh_in%ymax*phys%lscale, 'ymax')
+         CALL HDF5_real_saving(group_id1, Mesh_in%ymin*phys%lscale, 'ymin')
+         CALL HDF5_real_saving(group_id1, Mesh_in%puff_area*phys%lscale**2, 'puff_area')
+         CALL HDF5_real_saving(group_id1, Mesh_in%core_area*phys%lscale**2, 'core_area')
+         CALL HDF5_group_close(group_id1, ierr)
+
+         CALL HDF5_close(file_id)
+
+         ! Message to confirm succesful creation and filling of file
+         PRINT *, 'Mesh saved to file: ', TRIM(ADJUSTL(fname_complete))
+         PRINT *, '        '
+
+      END IF
+
+   END SUBROUTINE HDF5_save_mesh_serial
+
+   !**********************************************************************
    ! save solution in HDF5 file format
    !**********************************************************************
    SUBROUTINE HDF5_save_solution(fname)
@@ -497,17 +709,14 @@ CONTAINS
       INTEGER(HID_T)              :: file_id, group_id1
       INTEGER                     :: ierr
 
-#ifdef TOR3D
-      CHARACTER(70)               :: nip, nit, ngd
-#endif
 #ifdef PARALL
       INTEGER, POINTER            :: T_glob(:,:), Tb_glob(:,:), extfaces_glob(:,:), intfaces_glob(:,:), boundaryFlag_glob(:), periodic_faces_glob(:), F_glob(:,:), N_glob(:,:), Tlin_glob(:,:), flag_elems_sc_glob(:)
       REAL*8, POINTER             :: u_tilde_glob(:), u_glob(:), q_glob(:), magnetic_psi_glob(:), magnetic_flux_glob(:), Jtor_glob(:), elemSize_glob(:), scdiff_nodes_glob(:,:)
-      REAL*8, POINTER             :: X_glob(:, :), B_glob(:, :), Bperturb_glob(:, :)
+      REAL*8, POINTER             :: X_glob(:, :), B_glob(:, :), B_axi_glob(:, :), Bperturb_glob(:, :), r2D_glob(:), z2D_glob(:)
 
       NULLIFY(T_glob, Tb_glob, extfaces_glob, intfaces_glob, boundaryFlag_glob, periodic_faces_glob, F_glob, N_glob, Tlin_glob, flag_elems_sc_glob)
       NULLIFY (u_tilde_glob, u_glob, q_glob, magnetic_psi_glob, magnetic_flux_glob, Jtor_glob, elemSize_glob, scdiff_nodes_glob)
-      NULLIFY (X_glob, B_glob, Bperturb_glob)
+      NULLIFY (X_glob, B_glob, B_axi_glob, Bperturb_glob, r2D_glob, z2D_glob)
 
 #endif
 
@@ -542,6 +751,10 @@ CONTAINS
       CALL HDF5_array1D_saving(group_id1, phys%magnetic_psi, SIZE(phys%magnetic_psi), 'magnetic_psi')
       ! save magnetic flux
       CALL HDF5_array1D_saving(group_id1, phys%magnetic_flux, SIZE(phys%magnetic_flux), 'magnetic_flux')
+      ! save r2D
+      CALL HDF5_array1D_saving(group_id1, phys%r2D, SIZE(phys%r2D), 'r2D')
+      ! save z2D
+      CALL HDF5_array1D_saving(group_id1, phys%z2D, SIZE(phys%z2D), 'z2D')
       ! save toroidal current
       IF (switch%ohmicsrc) THEN
          CALL HDF5_array1D_saving(group_id1, phys%Jtor, SIZE(phys%Jtor), 'Jtor')
@@ -643,19 +856,10 @@ CONTAINS
       CALL gather_solution(Mesh_in = Mesh, Nnodesperelem = Mesh%Nnodesperelem, Nnodesperface = Mesh%Nnodesperface, u_tilde_in = sol%u_tilde, u_in = sol%u, q_in = sol%q,  u_tilde_glob = u_tilde_glob, u_glob = u_glob, q_glob = q_glob)
 
       IF (switch%OhmicSrc) THEN
-         IF ((switch%RMP) .OR. (switch%Ripple)) THEN
-            CALL gather_magnetic_field(Mesh, B_glob, magnetic_flux_glob, magnetic_psi_glob, Bperturb_glob, Jtor_glob)
-         ELSE
-            CALL gather_magnetic_field(Mesh_in = Mesh, B_glob = B_glob, magnetic_flux_glob = magnetic_flux_glob, magnetic_psi_glob = magnetic_psi_glob, Jtor_glob = Jtor_glob)
-         END IF
+         CALL gather_magnetic_field(Mesh_in = Mesh, r2D_glob = r2D_glob, z2D_glob = z2D_glob, B_glob = B_glob, magnetic_flux_glob = magnetic_flux_glob, magnetic_psi_glob = magnetic_psi_glob, Jtor_glob = Jtor_glob)
       ELSE
-         IF ((switch%RMP) .OR. (switch%Ripple)) THEN
-            CALL gather_magnetic_field(Mesh_in = Mesh, B_glob = B_glob, magnetic_flux_glob = magnetic_flux_glob, magnetic_psi_glob = magnetic_psi_glob, Bperturb_glob = Bperturb_glob)
-         ELSE
-            CALL gather_magnetic_field(Mesh_in=Mesh, B_glob=B_glob, magnetic_flux_glob=magnetic_flux_glob, magnetic_psi_glob=magnetic_psi_glob)
-         END IF
+         CALL gather_magnetic_field(Mesh_in=Mesh, r2D_glob = r2D_glob, z2D_glob = z2D_glob, B_glob=B_glob, magnetic_flux_glob=magnetic_flux_glob, magnetic_psi_glob=magnetic_psi_glob)
       END IF
-
 #else
 
       ! gather solution, mesh and magnetic related arrays
@@ -663,15 +867,15 @@ CONTAINS
 
       IF (switch%OhmicSrc) THEN
          IF ((switch%RMP) .OR. (switch%Ripple)) THEN
-            CALL gather_magnetic_field(Mesh, B_glob, magnetic_flux_glob, magnetic_psi_glob, Bperturb_glob, Jtor_glob)
+            CALL gather_magnetic_field(Mesh, r2D_glob = r2D_glob, z2D_glob = z2D_glob, B_glob = B_glob, magnetic_flux_glob = magnetic_flux_glob, magnetic_psi_glob = magnetic_psi_glob, Bperturb_glob = Bperturb_glob, B_axi_glob = B_axi_glob, Jtor_glob = Jtor_glob)
          ELSE
-            CALL gather_magnetic_field(Mesh_in = Mesh, B_glob = B_glob, magnetic_flux_glob = magnetic_flux_glob, magnetic_psi_glob = magnetic_psi_glob, Jtor_glob = Jtor_glob)
+            CALL gather_magnetic_field(Mesh_in = Mesh, r2D_glob = r2D_glob, z2D_glob = z2D_glob, B_glob = B_glob, magnetic_flux_glob = magnetic_flux_glob, magnetic_psi_glob = magnetic_psi_glob, Jtor_glob = Jtor_glob)
          END IF
       ELSE
          IF ((switch%RMP) .OR. (switch%Ripple)) THEN
-            CALL gather_magnetic_field(Mesh_in = Mesh, B_glob = B_glob, magnetic_flux_glob = magnetic_flux_glob, magnetic_psi_glob = magnetic_psi_glob, Bperturb_glob = Bperturb_glob)
+            CALL gather_magnetic_field(Mesh_in = Mesh, r2D_glob = r2D_glob, z2D_glob = z2D_glob, B_glob = B_glob, magnetic_flux_glob = magnetic_flux_glob, magnetic_psi_glob = magnetic_psi_glob, Bperturb_glob = Bperturb_glob, B_axi_glob = B_axi_glob)
          ELSE
-            CALL gather_magnetic_field(Mesh_in=Mesh, B_glob=B_glob, magnetic_flux_glob=magnetic_flux_glob, magnetic_psi_glob=magnetic_psi_glob)
+            CALL gather_magnetic_field(Mesh_in=Mesh, r2D_glob = r2D_glob, z2D_glob = z2D_glob, B_glob=B_glob, magnetic_flux_glob=magnetic_flux_glob, magnetic_psi_glob=magnetic_psi_glob)
          END IF
       END IF
 
@@ -694,7 +898,7 @@ CONTAINS
          CALL HDF5_array1D_saving(group_id1, u_tilde_glob, SIZE(u_tilde_glob), 'u_tilde')
          CALL HDF5_array1D_saving(group_id1, u_glob, SIZE(u_glob), 'u')
          CALL HDF5_array1D_saving(group_id1, q_glob, SIZE(q_glob), 'q')
-         CALL HDF5_group_close(group_id1)
+         CALL HDF5_group_close(group_id1, ierr)
 
          CALL HDF5_group_create('mesh', file_id, group_id1, ierr)
          CALL HDF5_integer_saving(group_id1, Mesh%Ndim, 'Ndim')
@@ -757,10 +961,14 @@ CONTAINS
          IF (switch%ripple) THEN
             CALL HDF5_array2D_saving(group_id1, magn%coils_ripple, SIZE(magn%coils_ripple, 1), SIZE(magn%coils_ripple, 2), 'coils_ripple')
          END IF
-         ! save magnetic field
+         ! save magnetic field + ripple/RMP if present
          CALL HDF5_array2D_saving(group_id1, B_glob, SIZE(B_glob, 1), SIZE(B_glob, 2), 'magnetic_field')
          ! save magnetic flux
          CALL HDF5_array1D_saving(group_id1, magnetic_flux_glob, SIZE(magnetic_flux_glob), 'magnetic_flux')
+         ! save r2D
+         CALL HDF5_array1D_saving(group_id1, r2D_glob, SIZE(r2D_glob), 'r2D')
+         ! save z2D
+         CALL HDF5_array1D_saving(group_id1, z2D_glob, SIZE(z2D_glob), 'z2D')
          ! save normalized psi
          CALL HDF5_array1D_saving(group_id1, magnetic_psi_glob, SIZE(magnetic_psi_glob), 'magnetic_psi')
          ! save toroidal current
@@ -770,6 +978,7 @@ CONTAINS
          ! save magnetic perturbation and related fields
          IF ((switch%rmp) .OR. (switch%ripple)) THEN
             CALL HDF5_array2D_saving(group_id1, Bperturb_glob, SIZE(Bperturb_glob, 1), SIZE(Bperturb_glob, 2), 'magnetic_perturbation')
+            CALL HDF5_array2D_saving(group_id1, B_axi_glob, SIZE(B_axi_glob, 1), SIZE(B_axi_glob, 2), 'magnetic_field_axi')
          END IF
 
          IF (switch%shockcp .EQ. 3) THEN
@@ -778,11 +987,12 @@ CONTAINS
          CALL HDF5_group_close(group_id1, ierr)
 
       END IF
+
       IF (ASSOCIATED(T_glob)) THEN
          DEALLOCATE (T_glob, Tb_glob, extfaces_glob, intfaces_glob, boundaryFlag_glob, periodic_faces_glob, F_glob, N_glob, Tlin_glob)
-         DEALLOCATE (u_tilde_glob, u_glob, q_glob, magnetic_psi_glob, magnetic_flux_glob, elemSize_glob, X_glob, B_glob)
+         DEALLOCATE (u_tilde_glob, u_glob, q_glob, magnetic_psi_glob, magnetic_flux_glob, elemSize_glob, X_glob, B_glob, r2D_glob, z2D_glob)
          NULLIFY (T_glob, Tb_glob, extfaces_glob, intfaces_glob, boundaryFlag_glob, periodic_faces_glob, F_glob, N_glob, Tlin_glob)
-         NULLIFY (u_tilde_glob, u_glob, q_glob, magnetic_psi_glob, magnetic_flux_glob, elemSize_glob, X_glob, B_glob)
+         NULLIFY (u_tilde_glob, u_glob, q_glob, magnetic_psi_glob, magnetic_flux_glob, elemSize_glob, X_glob, B_glob, r2D_glob, z2D_glob)
       END IF
 
       IF (ASSOCIATED(Jtor_glob)) THEN
@@ -792,6 +1002,8 @@ CONTAINS
       IF (ASSOCIATED(Bperturb_glob)) THEN
          DEALLOCATE (Bperturb_glob)
          NULLIFY (Bperturb_glob)
+         DEALLOCATE (B_axi_glob)
+         NULLIFY (B_axi_glob)
       END IF
       IF (ASSOCIATED(flag_elems_sc_glob)) THEN
          DEALLOCATE (flag_elems_sc_glob)
@@ -806,9 +1018,9 @@ CONTAINS
       IF (MPIvar%glob_id .EQ. 0) THEN
          CALL HDF5_close(file_id)
          ! Message to confirm succesful creation and filling of file
-         PRINT *, 'Output written to file ', TRIM(ADJUSTL(fname_complete))
-         PRINT *, '        '
+         PRINT '(A,A)', 'Output written to file: ', TRIM(ADJUSTL(fname_complete))
       END IF
+
    CONTAINS
 
       !**********************************************************************
@@ -999,21 +1211,16 @@ CONTAINS
       CHARACTER(LEN=*)            :: fname
       CHARACTER(len=1000)         :: fname_complete
       CHARACTER(10)               :: str
-      REAL*8, PARAMETER           ::tol = 1e-6
-      REAL*8                      :: xmin
       INTEGER                     :: elemType, ndim, Nnodes, Nelems, Nnodesperelem
-      INTEGER                     :: Nextfaces, Nnodesperface, Nfaces, IERR
+      INTEGER                     :: Nextfaces, Nnodesperface, IERR
       INTEGER(HID_T)              :: file_id, group_id
-#ifdef TOR3D
-      INTEGER                     :: i
-#endif
 
       fname_complete = TRIM(ADJUSTL(fname))//'.h5'
 
       IF (utils%printint > 0) THEN
          IF (MPIvar%glob_id .EQ. 0) THEN
             WRITE (*, *) "*************************************************"
-            WRITE (*, *) "            LOADING MESH FROM SOLUTION           "
+            WRITE (*, *) "*            LOADING MESH FROM SOLUTION         *"
             WRITE (*, *) "*************************************************"
          END IF
       END IF
@@ -1064,12 +1271,6 @@ CONTAINS
          WRITE (6, *) "Error reading integer: Nextfaces"
          STOP
       END IF
-      CALL HDF5_integer_reading(group_id, Nfaces, 'Nfaces', ierr)
-      IF (IERR .NE. 0) THEN
-         WRITE (6, *) "Error reading integer: Nfaces"
-         STOP
-      END IF
-
       ALLOCATE (Mesh%T(Nelems, Nnodesperelem))
       ALLOCATE (Mesh%X(Nnodes, ndim))
 
@@ -1177,7 +1378,6 @@ CONTAINS
 #endif
 
 #ifdef TOR3D
-      CHARACTER(70)               :: nip, nit, ngd
       INTEGER                     :: ntorloc, iel, ifa, iface, Fi, itor, dd, iel3, i, j, N2d, Nfl, Np1d, Np2d
       INTEGER, ALLOCATABLE        :: ind_q_add(:), indu2D(:), indq2D(:), indu3D(:), indq3D(:), indufp(:), induf2D(:), induf3D(:), indul(:), indql(:), indutl(:)
       REAL*8, ALLOCATABLE         :: u2D(:), q2D(:), ut2D(:), q2D_add(:, :)
@@ -1185,7 +1385,7 @@ CONTAINS
 #else
       REAL*8                      :: t
 #endif
-      INTEGER                     :: Neq, Ndim, Nel, Np, Nfg, Nf, sizeutilde, sizeu, it
+      INTEGER                     :: Neq, Ndim, Nel, Np, Nf, sizeutilde, sizeu, it
       REAL*8, ALLOCATABLE         :: uaux(:, :), utaux(:, :), qaux(:, :)
       INTEGER                     :: logrho_ptr = 0
 
@@ -1211,7 +1411,6 @@ CONTAINS
       Np2d = refElPol%Nnodes2D             ! N. of nodes for each poloidal 2D element
       Np = Np2d*Np1d                     ! N. of nodes for each 3D element
       Nfl = refElPol%Nnodes1D*Np1d        ! N. of nodes in the lateral faces
-      Nfg = Np2d*2 + refElPol%Nfaces*Nfl    ! N. of nodes in all the faces of a 3D element
       Nf = Mesh%Nfaces                   ! N. of faces in the 2D mesh
       sizeu = Neq*Nel*Np                    ! Size of u
 
@@ -1231,7 +1430,6 @@ CONTAINS
       Nel = Mesh%Nelems
       Np = refElPol%Nnodes2D
       Nf = refElPol%Nfaces
-      Nfg = refElPol%Nfacenodes*Nf
       sizeu = Neq*Nel*Np
       sizeutilde = Neq*Mesh%Nfaces*Mesh%Nnodesperface
 #endif
@@ -1247,7 +1445,11 @@ CONTAINS
 
       IF (INDEX(fname, "Sol3D") .NE. 0) THEN
          ! Initialization with a 3D solution
-         WRITE (6, *) "3D initial solution"
+         IF (MPIvar%glob_id .EQ. 0) THEN
+            WRITE (6, *) '**************************************************'
+            WRITE (6, *) '*            3D INITIAL SOLUTION                 *'
+            WRITE (6, *) '**************************************************'
+         END IF
          fname_complete = TRIM(ADJUSTL(fname))//'.h5'
 
          CALL HDF5_open(fname_complete, file_id, IERR)
@@ -1511,7 +1713,6 @@ CONTAINS
       ! Message to confirm succesful reading of file
       IF (MPIvar%glob_id .EQ. 0) THEN
          PRINT *, 'Solution read from file: ', TRIM(ADJUSTL(fname_complete))
-         PRINT *, '        '
       END IF
 
    END SUBROUTINE HDF5_load_solution
@@ -1547,7 +1748,6 @@ CONTAINS
       ! Message to confirm succesful creation and filling of file
       IF (MPIvar%glob_id .EQ. 0) THEN
          PRINT *, 'Output written to file ', TRIM(ADJUSTL(fname_complete))
-         PRINT *, '        '
       END IF
 
    END SUBROUTINE HDF5_save_CSR_matrix
@@ -1720,14 +1920,9 @@ CONTAINS
 
       CHARACTER(len=*), INTENT(IN) :: source_file
       CHARACTER(len=*), INTENT(IN) :: destination_file
-      CHARACTER(len=255)        :: temp_source_file
-      CHARACTER(len=255)        :: temp_destination_file
       CHARACTER(len=1000)       :: buffer
       INTEGER                     :: unit_in, unit_out
       INTEGER                     :: ios
-
-      temp_source_file = TRIM(ADJUSTL(source_file))
-      temp_destination_file = TRIM(ADJUSTL(destination_file))
 
       CALL get_unit(unit_in)
       ! Open the source file for reading

@@ -112,7 +112,6 @@ CONTAINS
       INTEGER(kind=4) i, END
       INTEGER(kind=4) i4_dummy, i4_dummy_save
       INTEGER(kind=4) ierror
-      INTEGER(kind=4) indx
       INTEGER(kind=4) inputt
       INTEGER(kind=4) input_stat
       INTEGER(kind=4) j
@@ -177,7 +176,7 @@ CONTAINS
                EXIT
             ELSE
                j = j + 1
-               CALL s_to_i4(text, indx, ierror, length)
+               CALL s_to_i4(text, i4_dummy, ierror, length)
                text = text(length + 1:)
                DO i = 1, node_dim
                   CALL s_to_r8(text, x, ierror, length)
@@ -353,7 +352,7 @@ CONTAINS
 
       close (unit=inputt)
 
-      IF (element_order - 1 .GT. 5) THEN
+      IF (element_order - 1 .GE. 5) THEN
          ALLOCATE (indices(element_order*(element_order + 1)/2))
       END IF
 
@@ -470,7 +469,7 @@ CONTAINS
       CALL create_reference_element(refEl, SIZE(node_x, 1), verbose=0)
       CALL generate_fekete_nodes(Mesh%X, Mesh%T, element_order - 1, refEl)
 
-      DEALLOCATE (Tb_IN, Tb_OUT, Tb_LIM, T, Tb_PUFF, Tb_PUMP, boundaryFlag)
+      DEALLOCATE (Tb_IN, Tb_OUT, Tb_LIM, T, Tb_PUFF, Tb_PUMP, Tb, boundaryFlag)
 
       CALL free_reference_element_pol(refEl)
 
@@ -482,58 +481,44 @@ CONTAINS
       INTEGER, DIMENSION(:), INTENT(OUT), ALLOCATABLE      :: boundaryFlag
       INTEGER, DIMENSION(:, :), INTENT(OUT), ALLOCATABLE    :: Tb
       INTEGER, INTENT(IN)                                  :: element_order
-      INTEGER                                              :: n_boundaries
       INTEGER                                              :: s1, s2, index
 
-      n_boundaries = 0
       s1 = 0
 
       IF (allocated(Tb_Dirichlet)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_Dirichlet, 1)
       END IF
       IF (allocated(Tb_LEFT)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_LEFT, 1)
       END IF
       IF (allocated(Tb_RIGHT)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_RIGHT, 1)
       END IF
       IF (allocated(Tb_UP)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_UP, 1)
       END IF
       IF (allocated(Tb_DOWN)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_DOWN, 1)
       END IF
       IF (allocated(Tb_WALL)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_WALL, 1)
       END IF
       IF (allocated(Tb_IN)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_IN, 1)
       END IF
       IF (allocated(Tb_LIM)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_LIM, 1)
       END IF
       IF (allocated(Tb_OUT)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_OUT, 1)
       END IF
       IF (allocated(Tb_PUFF)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_PUFF, 1)
       END IF
       IF (allocated(Tb_PUMP)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_PUMP, 1)
       END IF
       IF (allocated(Tb_ULIM)) THEN
-         n_boundaries = n_boundaries + 1
          s1 = s1 + SIZE(Tb_ULIM, 1)
       END IF
 
@@ -870,7 +855,6 @@ CONTAINS
       INTEGER(kind=4) element_order
       CHARACTER(len=*) gmsh_filename
       INTEGER(kind=4) ierror
-      INTEGER(kind=4) indx
       INTEGER(kind=4) inputt
       INTEGER(kind=4) input_stat
       INTEGER(kind=4) k
@@ -933,7 +917,7 @@ CONTAINS
             IF (flag) THEN
                EXIT
             ELSE
-               CALL s_to_i4(text, indx, ierror, length)
+               CALL s_to_i4(text, element_order, ierror, length)
                text = text(length + 1:)
                CALL s_to_r8(text, x, ierror, length)
                x_min = MIN(x_min, x)
@@ -988,7 +972,7 @@ CONTAINS
             ELSE
                k = 0
                DO
-                  CALL s_to_i4(text, indx, ierror, length)
+                  CALL s_to_i4(text, element_order, ierror, length)
                   text = text(length + 1:)
 
                   IF (ierror /= 0) THEN

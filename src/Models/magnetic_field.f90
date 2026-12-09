@@ -10,10 +10,10 @@
 MODULE magnetic_field
    USE prec_const
    USE globals
-   USE in_out
    USE HDF5_io_module
    USE HDF5
    USE interpolation
+   USE MPI_OMP
 CONTAINS
 
    !**********************************************
@@ -64,7 +64,11 @@ CONTAINS
          ! Magnetic field loaded from file in a cartesian grid
          ! Interpolation is needed
          IF (input%field_from_grid) THEN
-            CALL load_magnetic_field_grid
+            IF (input%field_dimensions(3) > 0) THEN
+               CALL load_magnetic_field_3D_grid
+            ELSE
+               CALL load_magnetic_field_grid
+            END IF
          ELSE
             CALL load_magnetic_field_nodes
          END IF
@@ -78,10 +82,30 @@ CONTAINS
          ! Magnetic field loaded from file in the mesh nodes
          CALL load_magnetic_field_nodes
 
-       CASE (80:89)
+       CASE (80:84)
          ! Magnetic field loaded from file in a cartesian grid
          ! Interpolation is needed
-         CALL load_magnetic_field_grid
+         IF (input%field_dimensions(3) > 0) THEN
+            CALL load_magnetic_field_3D_grid
+         ELSE
+            CALL load_magnetic_field_grid
+         END IF
+
+       CASE (85)
+         ! 2D test: load only first toroidal slice from 3D HDF5 file
+#ifndef TOR3D
+         CALL load_magnetic_field_3D_first_slice
+#else
+         CALL load_magnetic_field_3D_grid
+#endif
+       CASE (86:89)
+         ! Magnetic field loaded from file in a cartesian grid
+         ! Interpolation is needed
+         IF (input%field_dimensions(3) > 0) THEN
+            CALL load_magnetic_field_3D_grid
+         ELSE
+            CALL load_magnetic_field_grid
+         END IF
 
       END SELECT
 #ifdef TOR3D
@@ -411,6 +435,7 @@ CONTAINS
          time%dt_ME = dt_ME
          time%t_ME = t_ME
       END IF
+
       ! Free memory
       DEALLOCATE (Br2D, Bz2D, Bphi2D, xvec, yvec, xq, yq, Br_nodes, Bz_nodes, Bt_nodes, flux_nodes)
       DEALLOCATE (r2D, z2D, flux2D)
@@ -419,19 +444,459 @@ CONTAINS
    END SUBROUTINE load_magnetic_field_grid
 
    !***********************************************************************
+   ! Magnetic field loaded by a hdf5 file in a 3D cartesian grid
+   ! The file contains 3D field data (toroidal + poloidal dimensions)
+   ! 3D interpolation is performed to get values at mesh nodes
+   !***********************************************************************
+   SUBROUTINE load_magnetic_field_3D_grid()
+
+      USE reference_element
+
+      INTEGER                           :: i, ierr, ip, jp, kp, ind, k
+      INTEGER                           :: j, inode, iel
+      INTEGER(HID_T)                    :: file_id
+      REAL*8, POINTER, DIMENSION(:, :)  :: r2D, z2D
+      REAL*8, POINTER, DIMENSION(:, :, :) :: flux3D, Br3D, Bz3D, Bphi3D
+      REAL*8, POINTER, DIMENSION(:)    :: phi_array
+      CHARACTER(LEN=1000)               :: fname
+      CHARACTER(50)                     :: nit
+      INTEGER                           :: min_ind(3)
+      REAL*8                            :: psiSep, dt_ME, t_ME
+
+      REAL*8, ALLOCATABLE, DIMENSION(:) :: xvec, yvec, zvec
+      REAL*8, ALLOCATABLE, DIMENSION(:) :: xq, yq, zq
+      REAL*8, ALLOCATABLE, DIMENSION(:) :: Br_nodes, Bz_nodes, Bt_nodes, flux_nodes
+      REAL*8                            :: x, y, z, Br, Bz, Bt, flux
+      REAL*8                            :: phi_mesh, r_mesh, z_mesh
+      REAL*8                            :: phi_interp, r_interp, z_interp
+      INTEGER                           :: iphi_low, iphi_high
+      REAL*8                            :: phi_weight
+      REAL*8, ALLOCATABLE, DIMENSION(:) :: Br_at_phi, Bz_at_phi, Bt_at_phi, flux_at_phi
+      REAL*8, ALLOCATABLE, DIMENSION(:) :: Br_interp, Bz_interp, Bt_interp, flux_interp
+
+      ! Variables for computation derivatives of the flux
+      REAL*8                            :: shapeFunctions(refElpol%Nnodes2D, refElpol%Nnodes2D, 3)
+      REAL*8                            :: Xel(refElpol%Nnodes2D, 2)
+      REAL*8                            :: J11(refElpol%Nnodes2D), J12(refElpol%Nnodes2D)
+      REAL*8                            :: J21(refElpol%Nnodes2D), J22(refElpol%Nnodes2D)
+      REAL*8                            :: iJ11(refElpol%Nnodes2D), iJ12(refElpol%Nnodes2D)
+      REAL*8                            :: iJ21(refElpol%Nnodes2D), iJ22(refElpol%Nnodes2D)
+      REAL*8                            :: Nxn(refElpol%Nnodes2D), Nyn(refElpol%Nnodes2D)
+      REAL*8                            :: detJ(refElpol%Nnodes2D)
+      REAL*8                            :: coord2D_fixed(refElpol%Nnodes2D, 2)
+
+      CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
+
+      NULLIFY (r2D, z2D, flux3D, Br3D, Bz3D, Bphi3D, phi_array)
+
+      IF (utils%printint > 0) THEN
+         IF (MPIvar%glob_id .EQ. 0) THEN
+            WRITE (6, *) '*************************************************'
+            WRITE (6, *) '*      LOADING 3D MAGNETIC FIELD                *'
+            WRITE (6, *) '*************************************************'
+         END IF
+      END IF
+
+      ! Determine file path based on test case
+      ! For both testcase 50-59 and 80-89, use input%field_path
+      fname = input%field_path
+      IF (switch%ME .EQV. .TRUE.) THEN
+         WRITE (nit, "(i10)") INT(time%it + 1)
+         nit = TRIM(ADJUSTL(nit))
+         k = INDEX(nit, " ") - 1
+         fname = TRIM(ADJUSTL(fname))//'_'//REPEAT("0", 4 - k)//TRIM(ADJUSTL(nit))//'.h5'
+      END IF
+
+      IF (MPIvar%glob_id .EQ. 0) THEN
+         WRITE (6, *) 'Magnetic field (3D) loaded from file: ', TRIM(ADJUSTL(fname))
+      END IF
+
+      CALL HDF5_open(fname, file_id, IERR)
+
+      ! Read dimensions from file or assume from input
+      ! For 3D stellarator file: dimensions are (toroidal, poloidal_r, poloidal_z)
+      kp = input%field_dimensions(1)  ! toroidal dimension
+      ip = input%field_dimensions(2)  ! radial dimension
+      jp = input%field_dimensions(3)  ! vertical dimension
+
+      ! allocate 3D arrays
+      ALLOCATE (r2D(ip, jp))
+      ALLOCATE (z2D(ip, jp))
+      ! The file stores the 3D fields in C order as (phi, R, Z); the Fortran HDF5 interface sees
+      ! them with the dimensions reversed, (Z, R, phi), the same (Z, R) order as r2D and z2D
+      ! (H5Dread copies the data without checking the shape of the buffer)
+      ALLOCATE (flux3D(ip, jp, kp))
+      ALLOCATE (Br3D(ip, jp, kp))
+      ALLOCATE (Bz3D(ip, jp, kp))
+      ALLOCATE (Bphi3D(ip, jp, kp))
+      ALLOCATE (phi_array(kp))
+
+      ! Read data from HDF5 file
+      CALL HDF5_array2D_reading(file_id, r2D, 'r2D')
+      CALL HDF5_array2D_reading(file_id, z2D, 'z2D')
+      CALL HDF5_array3D_reading(file_id, flux3D, 'flux3D')
+      CALL HDF5_array3D_reading(file_id, Br3D, 'Br3D')
+      CALL HDF5_array3D_reading(file_id, Bz3D, 'Bz3D')
+      CALL HDF5_array3D_reading(file_id, Bphi3D, 'Bphi3D')
+      CALL HDF5_array1D_reading(file_id, phi_array, 'phi')
+
+      IF (switch%ME) THEN
+         CALL HDF5_real_reading(file_id, dt_ME, 'dt')
+         CALL HDF5_real_reading(file_id, t_ME, 'time')
+      END IF
+
+      CALL HDF5_close(file_id)
+
+      ! Apply length scale
+      r2D = r2D/phys%lscale
+      z2D = z2D/phys%lscale
+
+      ! Find axis (using minimum flux)
+      min_ind = MINLOC(flux3D)   ! (Z index, R index, phi index)
+      phys%r_axis = r2D(min_ind(1), min_ind(2))
+      phys%z_axis = z2D(min_ind(1), min_ind(2))
+
+      ! Setup interpolation vectors for poloidal grid
+      ALLOCATE (xvec(jp))
+      ALLOCATE (yvec(ip))
+      ALLOCATE (xq(Mesh%Nnodes), yq(Mesh%Nnodes), zq(Mesh%Nnodes_toroidal))
+      ALLOCATE (Br_nodes(Mesh%Nnodes), Bz_nodes(Mesh%Nnodes), Bt_nodes(Mesh%Nnodes), flux_nodes(Mesh%Nnodes))
+      ALLOCATE (Br_at_phi(Mesh%Nnodes), Bz_at_phi(Mesh%Nnodes), Bt_at_phi(Mesh%Nnodes), flux_at_phi(Mesh%Nnodes))
+      ALLOCATE (Br_interp(Mesh%Nnodes), Bz_interp(Mesh%Nnodes), Bt_interp(Mesh%Nnodes), flux_interp(Mesh%Nnodes))
+
+      xvec = r2D(1, :)
+      yvec = z2D(:, 1)
+      xq = Mesh%X(:, 2)
+      yq = Mesh%X(:, 1)
+      zq = Mesh%toroidal
+
+      ! Interpolate field for each mesh node
+      ! For each toroidal position on the mesh, interpolate between nearest toroidal slices in file
+      DO j = 1, Mesh%Nnodes_toroidal
+         phi_mesh = zq(j)
+
+         ! Find bracketing indices in toroidal array using binary search
+         iphi_low = binarysearch(kp, REAL(phi_array), REAL(phi_mesh))
+         iphi_low = MAX(1, MIN(kp - 1, iphi_low))
+         iphi_high = MIN(kp, iphi_low + 1)
+
+         ! Linear interpolation weight in toroidal direction
+         IF (iphi_low == iphi_high) THEN
+            phi_weight = 1.0d0
+         ELSE
+            phi_weight = (phi_array(iphi_high) - phi_mesh)/(phi_array(iphi_high) - phi_array(iphi_low))
+            phi_weight = MAX(0.0d0, MIN(1.0d0, phi_weight))
+         END IF
+
+         ! Interpolate 2D fields at both toroidal slices
+         CALL spline2d_vec(ip, yvec, jp, xvec, Br3D(:, :, iphi_low), xq, yq, Br_at_phi)
+         CALL spline2d_vec(ip, yvec, jp, xvec, Bz3D(:, :, iphi_low), xq, yq, Bz_at_phi)
+         CALL spline2d_vec(ip, yvec, jp, xvec, Bphi3D(:, :, iphi_low), xq, yq, Bt_at_phi)
+         CALL spline2d_vec(ip, yvec, jp, xvec, flux3D(:, :, iphi_low), xq, yq, flux_at_phi)
+
+         CALL spline2d_vec(ip, yvec, jp, xvec, Br3D(:, :, iphi_high), xq, yq, Br_interp)
+         CALL spline2d_vec(ip, yvec, jp, xvec, Bz3D(:, :, iphi_high), xq, yq, Bz_interp)
+         CALL spline2d_vec(ip, yvec, jp, xvec, Bphi3D(:, :, iphi_high), xq, yq, Bt_interp)
+         CALL spline2d_vec(ip, yvec, jp, xvec, flux3D(:, :, iphi_high), xq, yq, flux_interp)
+
+         ! Interpolate in toroidal direction and store in mesh
+         DO i = 1, Mesh%Nnodes
+            Br = phi_weight*Br_at_phi(i) + (1.0d0 - phi_weight)*Br_interp(i)
+            Bz = phi_weight*Bz_at_phi(i) + (1.0d0 - phi_weight)*Bz_interp(i)
+            Bt = phi_weight*Bt_at_phi(i) + (1.0d0 - phi_weight)*Bt_interp(i)
+            flux = phi_weight*flux_at_phi(i) + (1.0d0 - phi_weight)*flux_interp(i)
+
+            ind = (j - 1)*Mesh%Nnodes + i
+            phys%B(ind, 1) = Br
+            phys%B(ind, 2) = Bz
+            phys%B(ind, 3) = Bt
+            phys%magnetic_flux(ind) = flux
+         END DO
+      END DO
+
+      ! Field from fluxes (only 2D, only triangles checked)
+      IF (input%compute_from_flux) THEN
+         coord2D_fixed = refElpol%coord2d
+         coord2D_fixed(3, 2) = coord2D_fixed(3, 2) - 1.e-10
+         CALL compute_shape_functions_at_points(refElpol, coord2D_fixed, shapeFunctions)
+         DO iel = 1, Mesh%Nelems
+            Xel = Mesh%X(Mesh%T(iel, :), :)
+            J11 = MATMUL(shapeFunctions(:, :, 2), Xel(:, 1))
+            J12 = MATMUL(shapeFunctions(:, :, 2), Xel(:, 2))
+            J21 = MATMUL(shapeFunctions(:, :, 3), Xel(:, 1))
+            J22 = MATMUL(shapeFunctions(:, :, 3), Xel(:, 2))
+            detJ = J11*J22 - J21*J12
+            iJ11 = J22/detJ
+            iJ12 = -J12/detJ
+            iJ21 = -J21/detJ
+            iJ22 = J11/detJ
+            DO inode = 1, Mesh%Nnodesperelem
+               Nxn = iJ11(inode)*shapeFunctions(inode, :, 2) + iJ12(inode)*shapeFunctions(inode, :, 3)
+               Nyn = iJ21(inode)*shapeFunctions(inode, :, 2) + iJ22(inode)*shapeFunctions(inode, :, 3)
+               Br = -1.*dot_PRODUCT(Nyn, phys%magnetic_flux(Mesh%T(iel, :)))/Xel(inode, 1)/simpar%refval_length**2
+               Bz = dot_PRODUCT(Nxn, phys%magnetic_flux(Mesh%T(iel, :)))/Xel(inode, 1)/simpar%refval_length**2
+               phys%B(Mesh%T(iel, inode), 1) = Br
+               phys%B(Mesh%T(iel, inode), 2) = Bz
+            END DO
+         END DO
+         IF (input%divide_by_2pi) THEN
+            phys%B(:, 1) = phys%B(:, 1)/2./PI
+            phys%B(:, 2) = phys%B(:, 2)/2./PI
+         END IF
+      END IF
+
+      IF ((switch%RMP) .OR. (switch%Ripple)) THEN
+         phys%B_axis = phys%B
+      END IF
+
+      ! Min and Max flux for initialization
+      phys%Flux2Dmin = MINVAL(phys%magnetic_flux)
+      phys%Flux2Dmax = MAXVAL(phys%magnetic_flux)
+
+#ifdef PARALL
+      CALL MPI_ALLREDUCE(MPI_IN_PLACE, phys%Flux2Dmax, 1, MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
+      CALL MPI_ALLREDUCE(MPI_IN_PLACE, phys%Flux2Dmin, 1, MPI_REAL8, MPI_MIN, MPI_COMM_WORLD, ierr)
+#endif
+
+      ! Magnetic flux normalized to separatrix: PSI
+      phys%magnetic_psi = (phys%magnetic_flux - phys%Flux2Dmin)/(psiSep - phys%Flux2Dmin)
+
+      IF (switch%ME) THEN
+         time%dt_ME = dt_ME
+         time%t_ME = t_ME
+      END IF
+
+      ! Free memory
+      DEALLOCATE (Br3D, Bz3D, Bphi3D)
+      DEALLOCATE (xvec, yvec, zq, xq, yq)
+      DEALLOCATE (Br_nodes, Bz_nodes, Bt_nodes, flux_nodes)
+      DEALLOCATE (Br_at_phi, Bz_at_phi, Bt_at_phi, flux_at_phi)
+      DEALLOCATE (Br_interp, Bz_interp, Bt_interp, flux_interp)
+      DEALLOCATE (r2D, z2D, flux3D, phi_array)
+      NULLIFY (r2D, z2D, flux3D, Br3D, Bz3D, Bphi3D, phi_array)
+
+   END SUBROUTINE load_magnetic_field_3D_grid
+
+   !***********************************************************************
+   ! 2D test: load only first toroidal slice from 3D HDF5 file
+   ! Reads 3D magnetic field, extracts slice at phi(1), and interpolates
+   ! onto 2D mesh nodes (no toroidal extrusion)
+   !***********************************************************************
+   SUBROUTINE load_magnetic_field_3D_first_slice()
+
+      USE reference_element
+
+      INTEGER                           :: i, ierr, ip, jp, kp, ind, k
+      INTEGER                           :: j
+      INTEGER(HID_T)                    :: file_id
+      REAL*8, POINTER, DIMENSION(:, :)  :: r2D, z2D
+      REAL*8, POINTER, DIMENSION(:, :, :) :: flux3D, Br3D, Bz3D, Bphi3D
+      REAL*8, POINTER, DIMENSION(:)    :: phi_array
+      CHARACTER(LEN=1000)               :: fname
+      CHARACTER(50)                     :: nit
+      INTEGER                           :: min_ind(2)
+      REAL*8                            :: psiSep, dt_ME, t_ME
+
+      REAL*8, ALLOCATABLE, DIMENSION(:) :: xvec, yvec
+      REAL*8, ALLOCATABLE, DIMENSION(:) :: xq, yq
+      REAL*8, ALLOCATABLE, DIMENSION(:) :: Br_nodes, Bz_nodes, Bt_nodes, flux_nodes
+      REAL*8                            :: Br, Bz, Bt, flux
+
+      ! Variables for computation derivatives of the flux
+      REAL*8                            :: shapeFunctions(refElpol%Nnodes2D, refElpol%Nnodes2D, 3)
+      REAL*8                            :: Xel(refElpol%Nnodes2D, 2)
+      REAL*8                            :: J11(refElpol%Nnodes2D), J12(refElpol%Nnodes2D)
+      REAL*8                            :: J21(refElpol%Nnodes2D), J22(refElpol%Nnodes2D)
+      REAL*8                            :: iJ11(refElpol%Nnodes2D), iJ12(refElpol%Nnodes2D)
+      REAL*8                            :: iJ21(refElpol%Nnodes2D), iJ22(refElpol%Nnodes2D)
+      REAL*8                            :: Nxn(refElpol%Nnodes2D), Nyn(refElpol%Nnodes2D)
+      REAL*8                            :: detJ(refElpol%Nnodes2D)
+      REAL*8                            :: coord2D_fixed(refElpol%Nnodes2D, 2)
+      INTEGER                           :: iel, inode
+
+      CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
+
+      NULLIFY (r2D, z2D, flux3D, Br3D, Bz3D, Bphi3D, phi_array)
+
+      IF (utils%printint > 0) THEN
+         IF (MPIvar%glob_id .EQ. 0) THEN
+            WRITE (6, *) '*************************************************'
+            WRITE (6, *) '*  LOADING 3D MAGNETIC FIELD - 2D TEST (1st slice) *'
+            WRITE (6, *) '*************************************************'
+         END IF
+      END IF
+
+      ! Determine file path based on test case
+      fname = input%field_path
+      IF (switch%ME .EQV. .TRUE.) THEN
+         WRITE (nit, "(i10)") INT(time%it + 1)
+         nit = TRIM(ADJUSTL(nit))
+         k = INDEX(nit, " ") - 1
+         fname = TRIM(ADJUSTL(fname))//'_'//REPEAT("0", 4 - k)//TRIM(ADJUSTL(nit))//'.h5'
+      END IF
+
+      IF (MPIvar%glob_id .EQ. 0) THEN
+         WRITE (6, *) 'Magnetic field (3D) loaded from file: ', TRIM(ADJUSTL(fname))
+         WRITE (6, *) 'Using first toroidal slice (phi=1) for 2D test'
+      END IF
+
+      CALL HDF5_open(fname, file_id, IERR)
+
+      ! Read dimensions from input (must match the 3D file)
+      kp = input%field_dimensions(1)  ! toroidal dimension
+      ip = input%field_dimensions(2)  ! radial dimension
+      jp = input%field_dimensions(3)  ! vertical dimension
+
+      ! allocate 3D arrays (to read full data)
+      ! Note: shape (kp, ip, jp) = (72, 193, 193) in the file as seen from C/Python; (ip, jp, kp) here
+      ALLOCATE (r2D(ip, jp))
+      ALLOCATE (z2D(ip, jp))
+      ! The file stores the 3D fields in C order as (phi, R, Z); the Fortran HDF5 interface sees
+      ! them with the dimensions reversed, (Z, R, phi), the same (Z, R) order as r2D and z2D
+      ! (H5Dread copies the data without checking the shape of the buffer)
+      ALLOCATE (flux3D(ip, jp, kp))
+      ALLOCATE (Br3D(ip, jp, kp))
+      ALLOCATE (Bz3D(ip, jp, kp))
+      ALLOCATE (Bphi3D(ip, jp, kp))
+      ALLOCATE (phi_array(kp))
+
+      ! Read data from HDF5 file
+      CALL HDF5_array2D_reading(file_id, r2D, 'r2D')
+      CALL HDF5_array2D_reading(file_id, z2D, 'z2D')
+      CALL HDF5_array3D_reading(file_id, flux3D, 'flux3D')
+      CALL HDF5_array3D_reading(file_id, Br3D, 'Br3D')
+      CALL HDF5_array3D_reading(file_id, Bz3D, 'Bz3D')
+      CALL HDF5_array3D_reading(file_id, Bphi3D, 'Bphi3D')
+      CALL HDF5_array1D_reading(file_id, phi_array, 'phi')
+
+      IF (switch%ME) THEN
+         CALL HDF5_real_reading(file_id, dt_ME, 'dt')
+         CALL HDF5_real_reading(file_id, t_ME, 'time')
+      END IF
+
+      CALL HDF5_close(file_id)
+
+      ! Apply length scale
+      r2D = r2D/phys%lscale
+      z2D = z2D/phys%lscale
+
+      ! Find axis (using minimum flux from first slice): first toroidal slice is (:, :, 1)
+      min_ind = MINLOC(flux3D(:, :, 1))
+      phys%r_axis = r2D(min_ind(1), min_ind(2))
+      phys%z_axis = z2D(min_ind(1), min_ind(2))
+
+      ! Setup interpolation vectors for poloidal grid
+      ALLOCATE (xvec(jp))
+      ALLOCATE (yvec(ip))
+      ALLOCATE (xq(Mesh%Nnodes), yq(Mesh%Nnodes))
+      ALLOCATE (Br_nodes(Mesh%Nnodes), Bz_nodes(Mesh%Nnodes), Bt_nodes(Mesh%Nnodes), flux_nodes(Mesh%Nnodes))
+
+      xvec = r2D(1, :)
+      yvec = z2D(:, 1)
+      xq = Mesh%X(:, 2)
+      yq = Mesh%X(:, 1)
+
+      ! Interpolate 2D fields from first toroidal slice (index 1 in Fortran): (:, :, 1), i.e. (Z, R)
+      CALL spline2d_vec(ip, yvec, jp, xvec, Br3D(:, :, 1), xq, yq, Br_nodes)
+      CALL spline2d_vec(ip, yvec, jp, xvec, Bz3D(:, :, 1), xq, yq, Bz_nodes)
+      CALL spline2d_vec(ip, yvec, jp, xvec, Bphi3D(:, :, 1), xq, yq, Bt_nodes)
+      CALL spline2d_vec(ip, yvec, jp, xvec, flux3D(:, :, 1), xq, yq, flux_nodes)
+
+      ! Store interpolated values in physics arrays
+      DO i = 1, Mesh%Nnodes
+         Br = Br_nodes(i)
+         Bz = Bz_nodes(i)
+         Bt = Bt_nodes(i)
+         flux = flux_nodes(i)
+         ind = i
+#ifdef TOR3D
+         DO j = 1, Mesh%Nnodes_toroidal
+            ind = (j - 1)*Mesh%Nnodes + i
+#endif
+            phys%B(ind, 1) = Br
+            phys%B(ind, 2) = Bz
+            phys%B(ind, 3) = Bt
+            phys%magnetic_flux(ind) = flux
+#ifdef TOR3D
+         END DO
+#endif
+      END DO
+
+      ! Field from fluxes (only 2D, only triangles checked)
+      IF (input%compute_from_flux) THEN
+         coord2D_fixed = refElpol%coord2d
+         coord2D_fixed(3, 2) = coord2D_fixed(3, 2) - 1.e-10
+         CALL compute_shape_functions_at_points(refElpol, coord2D_fixed, shapeFunctions)
+         DO iel = 1, Mesh%Nelems
+            Xel = Mesh%X(Mesh%T(iel, :), :)
+            J11 = MATMUL(shapeFunctions(:, :, 2), Xel(:, 1))
+            J12 = MATMUL(shapeFunctions(:, :, 2), Xel(:, 2))
+            J21 = MATMUL(shapeFunctions(:, :, 3), Xel(:, 1))
+            J22 = MATMUL(shapeFunctions(:, :, 3), Xel(:, 2))
+            detJ = J11*J22 - J21*J12
+            iJ11 = J22/detJ
+            iJ12 = -J12/detJ
+            iJ21 = -J21/detJ
+            iJ22 = J11/detJ
+            DO inode = 1, Mesh%Nnodesperelem
+               Nxn = iJ11(inode)*shapeFunctions(inode, :, 2) + iJ12(inode)*shapeFunctions(inode, :, 3)
+               Nyn = iJ21(inode)*shapeFunctions(inode, :, 2) + iJ22(inode)*shapeFunctions(inode, :, 3)
+               Br = -1.*dot_PRODUCT(Nyn, phys%magnetic_flux(Mesh%T(iel, :)))/Xel(inode, 1)/simpar%refval_length**2
+               Bz = dot_PRODUCT(Nxn, phys%magnetic_flux(Mesh%T(iel, :)))/Xel(inode, 1)/simpar%refval_length**2
+               phys%B(Mesh%T(iel, inode), 1) = Br
+               phys%B(Mesh%T(iel, inode), 2) = Bz
+            END DO
+         END DO
+         IF (input%divide_by_2pi) THEN
+            phys%B(:, 1) = phys%B(:, 1)/2./PI
+            phys%B(:, 2) = phys%B(:, 2)/2./PI
+         END IF
+      END IF
+
+      IF ((switch%RMP) .OR. (switch%Ripple)) THEN
+         phys%B_axis = phys%B
+      END IF
+
+      ! Min and Max flux for initialization
+      phys%Flux2Dmin = MINVAL(phys%magnetic_flux)
+      phys%Flux2Dmax = MAXVAL(phys%magnetic_flux)
+
+#ifdef PARALL
+      CALL MPI_ALLREDUCE(MPI_IN_PLACE, phys%Flux2Dmax, 1, MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
+      CALL MPI_ALLREDUCE(MPI_IN_PLACE, phys%Flux2Dmin, 1, MPI_REAL8, MPI_MIN, MPI_COMM_WORLD, ierr)
+#endif
+
+      ! Magnetic flux normalized to separatrix: PSI
+      phys%magnetic_psi = (phys%magnetic_flux - phys%Flux2Dmin)/(psiSep - phys%Flux2Dmin)
+
+      IF (switch%ME) THEN
+         time%dt_ME = dt_ME
+         time%t_ME = t_ME
+      END IF
+
+      ! Free memory
+      DEALLOCATE (Br3D, Bz3D, Bphi3D)
+      DEALLOCATE (xvec, yvec, xq, yq)
+      DEALLOCATE (Br_nodes, Bz_nodes, Bt_nodes, flux_nodes)
+      DEALLOCATE (r2D, z2D, flux3D, phi_array)
+      NULLIFY (r2D, z2D, flux3D, Br3D, Bz3D, Bphi3D, phi_array)
+
+   END SUBROUTINE load_magnetic_field_3D_first_slice
+
+   !***********************************************************************
    ! Magnetic field loaded by a hdf5 file in the nodes !TODO modify for 3D
    !***********************************************************************
    SUBROUTINE load_magnetic_field_nodes()
 
       USE MPI_OMP, ONLY: MPIvar
-      INTEGER                   ::  ierr, k
-      CHARACTER(LEN=1000)       :: fname = 'Evolving_equilibrium'
-      CHARACTER(50)             :: npr, nid, nit
-      CHARACTER(len=1000)       :: fname_complete
-      INTEGER(HID_T)            :: file_id
+      INTEGER                      ::  ierr, k
+      CHARACTER(LEN=1000)          :: fname = 'Evolving_equilibrium'
+      CHARACTER(50)                :: npr, nid, nit
+      CHARACTER(len=1000)          :: fname_complete
+      INTEGER(HID_T)               :: file_id
       REAL*8, POINTER, DIMENSION(:) :: Br, Bz, Bt, flux
-      REAL*8                    :: psiSep, dt_ME, t_ME
-      INTEGER                   :: nnodes
+      REAL*8                       :: psiSep, dt_ME, t_ME
+      INTEGER                      :: nnodes
       INTEGER                            :: min_ind(1)
 #ifdef PARALL
       REAL*8                              :: minflux_in(2), minflux_out(2)
@@ -559,10 +1024,6 @@ CONTAINS
       xmin = Mesh%xmin
       ymax = Mesh%ymax
       ymin = Mesh%ymin
-      !xmax = 2314.57127827459!Mesh%xmax
-      !xmin = 1262.49342451341!Mesh%xmin
-      !ymax = 526.038926880589!Mesh%ymax
-      !ymin = -526.038926880589!Mesh%ymin
       xm = 0.5*(xmax + xmin)
       ym = 0.5*(ymax + ymin)
 
@@ -624,6 +1085,7 @@ CONTAINS
       END DO
       DEALLOCATE (brmp, bripple)
    END SUBROUTINE addMagneticPerturbation
+
 
    !********************************
    ! A subroutine drawing the (rectangular) coils for RMP and computing B RMP field
@@ -889,6 +1351,7 @@ CONTAINS
 
                   rr2 = rrx**2 + rry**2 + rrz**2
                   rr3 = rr2**(3./2)
+
 
                   dBx = par*(dlyy*rrz - dlzz*rry)/rr3/phys%lscale
                   dBy = par*(dlzz*rrx - dlxx*rrz)/rr3/phys%lscale
@@ -1168,6 +1631,14 @@ CONTAINS
          END IF
       END IF
 
+      ! Error messange in case the simulation was ran with Ohmic source but the mesh does not have a core
+      IF(ANY(Mesh%boundaryFlag .EQ. 8)) THEN
+         IF (MPIvar%glob_id .EQ. 0) THEN
+            WRITE(6, *) 'ERROR: simulation was ran with Ohmic source but the mesh does not have a core. STOPPING.'
+            CALL MPI_Abort(MPI_COMM_WORLD, 1, ierr)
+         END IF
+      END IF
+
       ! allocate storing space in phys
       phys%Jtor = 0.
 
@@ -1273,18 +1744,18 @@ CONTAINS
    SUBROUTINE loadMagneticFieldFromExperimentalData()
 
       USE MPI_OMP, ONLY: MPIvar
-      INTEGER                   :: ierr, k, ip, jp, i, ind
+      INTEGER                      :: ierr, k, ip, jp, i, ind
       REAL*8, POINTER, DIMENSION(:, :) :: r2D, z2D, flux2D, Br2D, Bz2D, Bphi2D
       REAL*8, ALLOCATABLE, DIMENSION(:)   :: xvec, yvec, Bmod
-      REAL*8                            :: x, y, Br, Bz, Bt, flux
+      REAL*8                            :: x, y, Br, Bz, Bt, flux, r2D_int, z2D_int
 #ifdef TOR3D
-      INTEGER                   :: j
+      INTEGER                      :: j
 
 #endif
-      CHARACTER(LEN=25)         :: fname = 'WEST_54487'
-      CHARACTER(10)             :: npr, nid, nit
-      CHARACTER(len=1000)       :: fname_complete
-      INTEGER(HID_T)            :: file_id
+      CHARACTER(LEN=25)            :: fname = 'WEST_54487'
+      CHARACTER(10)                :: npr, nid, nit
+      CHARACTER(len=1000)          :: fname_complete
+      INTEGER(HID_T)               :: file_id
 
       ! Dimensions of the file storing the magnetic field for West
       ip = 457
@@ -1357,20 +1828,20 @@ CONTAINS
       END DO
 
       ! Free memory
-      DEALLOCATE (Br2D, Bz2D, Bphi2D, xvec, yvec)
+      DEALLOCATE (Br2D, Bz2D, Bphi2D,xvec, yvec)
       DEALLOCATE (r2D, z2D, flux2D)
 
    END SUBROUTINE loadMagneticFieldFromExperimentalData
 
    SUBROUTINE computeIplasma()
-      REAL*8                    :: Xel(refElPol%Nnodes2D, 2), xyg(refElPol%NGauss2D, 2), dvolu
-      REAL*8                    :: Jtorel(refElPol%Nnodes2D), Jtorg(refElPol%NGauss2D)
-      REAL*8                    :: J11(refElPol%NGauss2D), J12(refElPol%NGauss2D)
-      REAL*8                    :: J21(refElPol%NGauss2D), J22(refElPol%NGauss2D)
-      REAL*8                    :: detJ(refElPol%NGauss2D)
-      INTEGER                   :: iel, g
+      REAL*8                       :: Xel(refElPol%Nnodes2D, 2), xyg(refElPol%NGauss2D, 2), dvolu
+      REAL*8                       :: Jtorel(refElPol%Nnodes2D), Jtorg(refElPol%NGauss2D)
+      REAL*8                       :: J11(refElPol%NGauss2D), J12(refElPol%NGauss2D)
+      REAL*8                       :: J21(refElPol%NGauss2D), J22(refElPol%NGauss2D)
+      REAL*8                       :: detJ(refElPol%NGauss2D)
+      INTEGER                      :: iel, g
 #ifdef PARALL
-      INTEGER                   :: ierr
+      INTEGER                      :: ierr
 #endif
 
       phys%I_p = 0.
@@ -1450,16 +1921,16 @@ CONTAINS
 
    SUBROUTINE SetPuff()
 
-      INTEGER                   :: ierr, i
-      CHARACTER(LEN=1000)       :: fname
-      INTEGER(HID_T)            :: file_id
-      INTEGER                   :: qp, Nn2D
-      INTEGER                   :: T(Mesh%Nelems, refElPol%Nnodes2D)
-      REAL*8                    :: lower, upper, nli, n_Gw, n_la, a = 2.
-      REAL*8                    :: X(Mesh%Nnodes, 2), u(Mesh%Nelems*refElPol%Nnodes2D, phys%Neq)
-      REAL*8                    :: linex(1000), liney(1000), n_i(Mesh%Nelems*refElPol%Nnodes2D)
+      INTEGER                      :: ierr, i
+      CHARACTER(LEN=1000)          :: fname
+      INTEGER(HID_T)               :: file_id
+      INTEGER                      :: qp, Nn2D
+      INTEGER                      :: T(Mesh%Nelems, refElPol%Nnodes2D)
+      REAL*8                       :: lower, upper, nli, n_Gw, n_la, a = 2.
+      REAL*8                       :: X(Mesh%Nnodes, 2), u(Mesh%Nelems*refElPol%Nnodes2D, phys%Neq)
+      REAL*8                       :: linex(1000), liney(1000), n_i(Mesh%Nelems*refElPol%Nnodes2D)
       REAL*8, POINTER, DIMENSION(:) :: puff_time
-      INTEGER                   :: puff_time_idx, puff_len
+      INTEGER                      :: puff_time_idx, puff_len
 
       fname = input%puff_path
       puff_len = input%puff_dimension

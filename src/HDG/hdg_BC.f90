@@ -10,7 +10,8 @@ SUBROUTINE HDG_BC()
    USE globals
    USE LinearAlgebra
    USE physics
-   USE analytical, only: analytical_solution
+   USE printUtils
+   USE analytical, ONLY: analytical_solution
 
    IMPLICIT NONE
 #ifdef TOR3D
@@ -19,37 +20,53 @@ SUBROUTINE HDG_BC()
    !                            VERSION 3D TOROIDAL
    !
    !***********************************************************************
-   INTEGER                   :: itor, iel3, ifa, ifl, iel, fl, bc, Neq, Npel, i, j, Ndim, Fi, N2D, Ngfl
-   INTEGER*4                 :: Np2D, Np1Dpol, Np1Dtor, Npfl, ntorloc, itorg, Nfdir
-   INTEGER                   :: nod(refElPol%Nfacenodes)
-   INTEGER                   :: NGaussPol, NGaussTor, dd, delta
-   INTEGER*4                 :: ind_uf(refElTor%Nfl*phys%neq), ind_fe(refElTor%Nfl*phys%neq), ind_ff(refElTor%Nfl*phys%neq)
-   INTEGER*4                 :: ind_fg(refElTor%Nfl*3*phys%neq)
-   INTEGER*4                 :: ind_loc(refElPol%Nfaces, refElTor%Nfl*phys%Neq), ind(refElPol%Ngauss1d)
-   REAL*8                    :: tel(refElTor%Nnodes1d)
-   REAL*8                    :: htor, Xf(Mesh%Nnodesperface, Mesh%Ndim)
-   REAL*8                    :: uf(refElTor%Nfl*phys%neq)
-   REAL*8                    :: thetafg(refElTor%Ngauss1d), dsurf(refElTor%Ngl), n_g(refElTor%Ngl, 3), t_g(refElPol%Ngauss1d, 2)
-   INTEGER*4                 :: ind_qf(refElTor%Nfl*3*phys%Neq)
-   REAL*8                    :: qqf(refElTor%Nfl, 3*phys%Neq), qfg(refElTor%Ngl, phys%neq*3)
-   REAL*8                    :: coefi, coefe
-   REAL*8                    :: tdiv(numer%ntor + 1)
-   REAL*8                    :: tau_save_el(refElPol%Ngauss1d, phys%neq), xy_g_save_el(refElPol%Ngauss1d, 2)
-   REAL*8                    :: xyf(refElPol%Ngauss1d, 2), xyd_g(refElPol%Ngauss1d, 2), xydNorm_g(refElPol%Ngauss1d)
-   INTEGER                   :: ind_asf(refElTor%Nfl), ind_ash(refElTor%Nfl)
-   REAL*8                    :: Bfl(refElTor%Nfl, 3)
-   INTEGER                   :: indbt(refElTor%Nfl)
-   REAL*8                    :: Bmod_nod(refElTor%Nfl), b_nod(refElTor%Nfl, 3)
-   REAL*8                    :: uex(refElTor%Ngl, phys%neq), uexpg(refElTor%Ngl, phys%npv)
-   REAL*8                    :: upg(refElTor%Ngl, phys%npv)
-   REAL*8, POINTER            :: Nfi(:, :)
-   REAL*8                    :: ug(refElTor%Ngl), ufg(refElTor%Ngl, phys%neq)
-   REAL*8                    :: diff_iso_fac(phys%neq, phys%neq, refElTor%Ngl), diff_ani_fac(phys%neq, phys%neq, refElTor%Ngl)
-   REAL*8                    :: Bmod(refElTor%Ngl), b(refElTor%Ngl, 3)
+   INTEGER                      :: itor, iel3, ifa, ifl, iel, fl, bc, Neq, Npel, i, j, Ndim, Fi, N2D, Ngfl
+   INTEGER*4                    :: Np2D, Np1Dpol, Np1Dtor, Npfl, ntorloc, itorg, Nfdir
+   INTEGER                      :: nod(refElPol%Nfacenodes)
+   INTEGER                      :: NGaussPol, NGaussTor, dd, delta
+   INTEGER*4                    :: ind_uf(refElTor%Nfl*phys%neq), ind_fe(refElTor%Nfl*phys%neq), ind_ff(refElTor%Nfl*phys%neq)
+   INTEGER*4                    :: ind_fg(refElTor%Nfl*3*phys%neq)
+   INTEGER*4                    :: ind_loc(refElPol%Nfaces, refElTor%Nfl*phys%Neq), ind(refElPol%Ngauss1d)
+   REAL*8                       :: tel(refElTor%Nnodes1d)
+   REAL*8                       :: htor, Xf(Mesh%Nnodesperface, Mesh%Ndim)
+   REAL*8                       :: uf(refElTor%Nfl*phys%neq)
+   REAL*8                       :: thetafg(refElTor%Ngauss1d), dsurf(refElTor%Ngl), n_g(refElTor%Ngl, 3), t_g(refElPol%Ngauss1d, 2)
+   INTEGER*4                    :: ind_qf(refElTor%Nfl*3*phys%Neq)
+   REAL*8                       :: qqf(refElTor%Nfl, 3*phys%Neq), qfg(refElTor%Ngl, phys%neq*3)
+   REAL*8                       :: coefi, coefe
+   REAL*8                       :: tdiv(numer%ntor + 1)
+   REAL*8                       :: xyf(refElPol%Ngauss1d, 2), xyd_g(refElPol%Ngauss1d, 2), xydNorm_g(refElPol%Ngauss1d)
+   INTEGER                      :: ind_asf(refElTor%Nfl), ind_ash(refElTor%Nfl)
+   REAL*8                       :: Bfl(refElTor%Nfl, 3), psifl(refElPol%Nfacenodes)
+   INTEGER                      :: indbt(refElTor%Nfl)
+   REAL*8                       :: Bmod_nod(refElTor%Nfl), b_nod(refElTor%Nfl, 3), psig(refElTor%Nfl)
+   REAL*8                       :: uex(refElTor%Ngl, phys%neq), uexpg(refElTor%Ngl, phys%npv)
+   REAL*8                       :: upg(refElTor%Ngl, phys%npv)
+   REAL*8                       :: ueg(refElTor%Ngl, phys%neq)
+   REAL*8, POINTER              :: Nfi(:, :)
+   REAL*8                       :: ug(refElTor%Ngl), ufg(refElTor%Ngl, phys%neq)
+   REAL*8                       :: diff_iso_fac(phys%neq, phys%neq, refElTor%Ngl), diff_ani_fac(phys%neq, phys%neq, refElTor%Ngl)
+   REAL*8                       :: Bmod(refElTor%Ngl), b(refElTor%Ngl, 3)
+
+   REAL*8                       :: totalflux_pump, totalflux_puff, totalflux_parallel, totalflux_perpendicular, totalflux_neutral, totalflux_numerical
+   REAL*8                       :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
+   REAL*8                       :: v_nn_Bou_el(refElTor%Ngl, 3)
+   REAL*8                       :: tau_save_el(refElTor%Ngl, phys%neq), xy_g_save_el(refElTor%Ngl, 2)
+   LOGICAL                      :: save_tau
+   REAL*8                       :: edge_length
 
    IF (utils%timing) THEN
       CALL cpu_TIME(timing%tps1)
       CALL system_CLOCK(timing%cks1, timing%clock_rate1)
+   END IF
+
+   IF (utils%printflux) THEN
+      totalflux_pump = 0.
+      totalflux_puff = 0.
+      totalflux_parallel = 0.
+      totalflux_perpendicular = 0.
+      totalflux_neutral = 0.
+      totalflux_numerical = 0.
    END IF
 
    Ndim = 3                                               ! Number of dimensions
@@ -64,6 +81,7 @@ SUBROUTINE HDG_BC()
    NGaussPol = refElPol%Ngauss1D
    NGaussTor = refElTor%Ngauss1D
    Ngfl = refElTor%Ngl
+   save_tau = switch%saveTau
 
    ! Some indices
    ind_asf = (/(i, i=0, Neq*(Npfl - 1), Neq)/)
@@ -126,14 +144,17 @@ SUBROUTINE HDG_BC()
          !                      Magnetic field
          !****************************************************
          ! Magnetic field of the nodes of the face
-         indbt = colint(tensorSumInt(Mesh%T(iel, nod), (itor - 1)*(Np1Dtor - 1)*Mesh%Nnodes +&
-           &Mesh%Nnodes*((/(i, i=1, Np1Dtor)/) - 1)))
+         indbt = colint(tensorSumInt(Mesh%T(iel, nod), (itor - 1)*(Np1Dtor - 1)*Mesh%Nnodes + Mesh%Nnodes*((/(i, i=1, Np1Dtor)/) - 1)))
          Bfl = phys%B(indbt, :)
          ! Magnetic field norm and direction at element nodes
          Bmod_nod = SQRT(Bfl(:, 1)**2 + Bfl(:, 2)**2 + Bfl(:, 3)**2)
          b_nod(:, 1) = Bfl(:, 1)/Bmod_nod
          b_nod(:, 2) = Bfl(:, 2)/Bmod_nod
          b_nod(:, 3) = Bfl(:, 3)/Bmod_nod
+
+         ! Normalized magnetic flux of the nodes of the face: PSI
+         !psifl = phys%magnetic_psi(Mesh%T(iel, nod))
+         psifl = 0.
 
          ! Gauss points position
          xyf = MATMUL(refElPol%N1D, Xf)
@@ -175,6 +196,10 @@ SUBROUTINE HDG_BC()
          Bmod = MATMUL(refElTor%sFTF, Bmod_nod)
          b = MATMUL(refElTor%sFTF, b_nod)
 
+         ! Normalized magnetic flux at Gauss points: PSI
+         !psig = matmul(refElPol%N1d, psifl)
+         psig = 0.
+
          ! Face shape functions
          Nfi => refElTor%sFTF
 
@@ -199,17 +224,23 @@ SUBROUTINE HDG_BC()
 
          SELECT CASE (bc)
 
-         CASE (bc_dirichlet)
+          CASE (bc_dirichlet)
             CALL set_dirichletstr_bc()
-         CASE (bc_dirichlet_weak_form)
+          CASE (bc_dirichlet_weak_form)
             CALL set_dirichletwf_bc()
-         CASE (bc_dirichlet_and_Neumann)
+          CASE (bc_dirichlet_and_Neumann)
             CALL set_diric_neum_bc()
-         CASE (bc_Transmission)
+          CASE (bc_Transmission)
             CALL set_Transmission_bc()
-         CASE (bc_Bohm)
-            CALL set_Bohm_bc()
-         CASE DEFAULT
+          CASE (bc_Bohm)
+            CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length,faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+          CASE (bc_BohmPump)
+            CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length,faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+          CASE (bc_BohmPuff)
+            CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el,edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+          CASE (bc_iter_core)
+            !call set_itercore_bc()
+          CASE DEFAULT
             WRITE (6, *) "Error: wrong boundary type"
             STOP
          END SELECT
@@ -331,11 +362,11 @@ CONTAINS
             IF (numer%stab > 1) THEN
                ! Compute tau in the Gauss points
                IF (numer%stab < 6) THEN
-                  CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), iel, 1., xyf(g, :), tau_stab)
+                  CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), iel, 1., xyf(igpol, :), edge_length, tau_stab)
                ELSE
-                  CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(g, :), 1., iel, tau_stab)
+                  CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(igpol, :), 1., iel, tau_stab)
                END IF
-               !****************** End stabilization part******************************
+               !****************** end stabilization part******************************
             ELSE
                tau_stab = 0.
                DO i = 1, Neq
@@ -394,19 +425,44 @@ CONTAINS
    !****************************
    ! Bohm
    !****************************
-   SUBROUTINE set_Bohm_bc()
-      INTEGER                   :: i, j, k
-      INTEGER                   :: g, igpol, igtor
-      REAL*8                    :: dsurfg
-      REAL*8                    :: setval, delta
-      REAL*8                    :: inc, sn
-      REAL*8                    :: NiNi(Npfl, Npfl), Ni(Npfl)
-      REAL*8                    :: soundSpeed
-      REAL*8                    :: bn
-      REAL                      :: tau_stab(Neq, Neq)
+   SUBROUTINE set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, &
+      faceflux_pump, faceflux_puff, faceflux_parallel, &
+      faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+      REAL*8, INTENT(OUT)                :: edge_length
+      INTEGER                            :: i, j, k
+      INTEGER                            :: g, igpol, igtor, delta
+      REAL*8                             :: dsurfg
+      REAL*8                             :: setval
+      REAL*8                             :: inc, sn
+      REAL*8                             :: NiNi(Npfl, Npfl), Ni(Npfl)
+      REAL*8                             :: soundSpeed
+      REAL*8                             :: bn
+      REAL                               :: tau_stab(Neq, Neq)
+      REAL*8, INTENT(OUT)                :: v_nn_Bou_el(:, :), tau_save_el(:, :), xy_g_save_el(:, :)
+      REAL*8                             :: Vnng(Ndim) ! Assuming Ndim is 3 for 3D
+      REAL*8                             :: dcs_du(Neq)
+      REAL*8                             :: bohm_suppresion, energy_zero_threshold
+      REAL*8, INTENT(OUT)                :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
+      REAL*8                             :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
+
+      IF (utils%printflux) THEN
+         faceflux_pump = 0.d0
+         faceflux_puff = 0.d0
+         faceflux_parallel = 0.d0
+         faceflux_perpendicular = 0.d0
+         faceflux_neutral = 0.d0
+         faceflux_numerical = 0.d0
+         flgflux_pump = 0.d0
+         flgflux_puff = 0.d0
+         flgflux_parallel = 0.d0
+         flgflux_perpendicular = 0.d0
+         flgflux_neutral = 0.d0
+         flgflux_numerical = 0.d0
+      END IF
+      energy_zero_threshold = 1.e-20_8
 
       !*****************************
-      ! Loop in face Gauss points
+      ! Loop in face Gauss points (preserving 3D structure)
       !*****************************
       DO igtor = 1, NGaussTor
          DO igpol = 1, NGaussPol
@@ -415,46 +471,62 @@ CONTAINS
 
             ! Calculate the integration weight
             IF (switch%axisym) THEN
+               ! Retaining original 3D axisymmetry handling for dsurfg
                dsurfg = dsurf(g)*xyf(igpol, 1)
             ELSE
                dsurfg = dsurf(g)
             END IF
 
+            ! bn is dot product of magnetic field and normal vector (both 3D)
             bn = dot_PRODUCT(b(g, :), n_g(g, :))
 
-            ! Sound speed
+            ! Sound speed calculation, integrating 2D logic
 #ifndef TEMPERATURE
             SoundSpeed = SQRT(phys%a)
+            bohm_suppresion = 1./(1.+1.e-2/ufg(g, 1))
+            !bohm_suppresion = 1.
 #else
-            SoundSpeed = upg(g, 9)
+            ! use compute_cs and compute_dcs_du for temperature-dependent sound speed
+            CALL compute_cs(ufg(g, :), SoundSpeed)
+            CALL compute_dcs_du(ufg(g, :), dcs_du)
+
             IF (switch%decoup) THEN
                SoundSpeed = SQRT(phys%Mref)
             END IF
+            bohm_suppresion = MAX(ufg(g, 3), energy_zero_threshold)/(MAX(ufg(g, 3), energy_zero_threshold) + phys%bohm_energy_thresh)
 #endif
-            inc = bn/NORM2(b(g, 1:2))
+            ! Normalize 'inc' using the full 3D magnetic field vector
+            !inc = bn/NORM2(b(g, 1:2))
+            inc = bn/NORM2(b(g, :))
 
-            setval = ufg(g, 2)
+            ! Bohm condition logic, incorporating NGAMMA and energy suppression from 2D
+#ifdef NGAMMA
+            ! NEW BOHM BC logic from 2D
+            setval = ABS(upg(g, 2)) ! Assuming upg(g,2) is still the relevant velocity for Bohm
+            sn = SIGN(1.d0, bn)
+            delta = 1
 
             IF (ABS(inc) .LE. phys%bohmth) THEN
-               sn = 1.
+               setval = sn*SoundSpeed/phys%bohmth*ABS(inc)*bohm_suppresion
+               !sn = 1.
                delta = 0
+#ifdef TEMPERATURE
+               dcs_du = sn*dcs_du/phys%bohmth*ABS(inc)*bohm_suppresion
+#endif
             ELSE
-               sn = SIGN(1., inc)
-               delta = 1
-               IF ((ABS(upg(g, 2))) .LE. SoundSpeed) THEN
-                  setval = sn*SoundSpeed
-                  delta = 1
-               ELSE IF ((ABS(upg(g, 2))) .GT. SoundSpeed) THEN
+               IF (ABS(upg(g, 2)) .LE. SoundSpeed/bohm_suppresion) THEN
+                  setval = sn*SoundSpeed*bohm_suppresion
+#ifdef TEMPERATURE
+                  dcs_du = sn*dcs_du*bohm_suppresion
+#endif
+               ELSE IF (ABS(upg(g, 2)) .GT. SoundSpeed/bohm_suppresion) THEN
                   delta = 0
-                  setval = upg(g, 2)
-               END IF
-               IF (numer%bohmtypebc == 1) THEN
-                  delta = 1
+                  !setval = sn*setval ! Commented out as in 2D
                END IF
             END IF
+#endif
 
-            ! Impose the velocity at the sound speed in case of subsonic
-            ! velocity.
+            ! Shape functions (Nfi and Nfi are from 3D context)
             NiNi = tensorProduct(Nfi(g, :), Nfi(g, :))*dsurfg
             Ni = Nfi(g, :)*dsurfg
 
@@ -462,25 +534,49 @@ CONTAINS
             IF (numer%stab > 1) THEN
                ! Compute tau in the Gauss points
                IF (numer%stab < 6) THEN
-                  CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), iel, 1., xyf(g, :), tau_stab)
+                  ! Pass full 3D b vector and n_g vector
+                  CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), iel, 1.d0, xyf(igpol, :), edge_length, tau_stab)
                ELSE
-                  CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(g, :), 1., iel, tau_stab)
+                  CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, :), n_g(g, :), xyf(igpol, :), 1.d0, iel, tau_stab)
                END IF
-               !****************** End stabilization part******************************
+
+               IF (save_tau) THEN
+                  DO i = 1, Neq
+                     tau_save_el(g, i) = tau_stab(i, i)
+                  END DO
+                  ! Store 3D coordinates
+                  xy_g_save_el(g, 1:2) = xyf(g, 1:2)
+               END IF
             ELSE
-               tau_stab = 0.
+               tau_stab = 0.d0
                DO i = 1, Neq
                   tau_stab(i, i) = numer%tau(i)
                END DO
             END IF
+            !****************** end stabilization part******************************
 
             ! Assembly Bohm contribution
             IF (numer%bohmtypebc .EQ. 0) THEN
-               CALL assembly_bohm_bc(iel3, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :),&
-                 &ufg(g, :), b(g, :), n_g(g, :), tau_stab, setval, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g))
+               CALL assembly_bohm_bc(iel3, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :), ufg(g, :), upg(g, :), ueg(g, :), b(g, :), psig(igpol), n_g(g, :), tau_stab, setval, dcs_du, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), dsurfg, flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical)
+
+               IF (utils%printflux) THEN
+                  ! Summing conribution from each part of the face
+                  faceflux_pump = faceflux_pump + flgflux_pump
+                  faceflux_puff = faceflux_puff + flgflux_puff
+                  faceflux_parallel = faceflux_parallel + flgflux_parallel
+                  faceflux_perpendicular = faceflux_perpendicular + flgflux_perpendicular
+                  faceflux_neutral = faceflux_neutral + flgflux_neutral
+                  faceflux_numerical = faceflux_numerical + flgflux_numerical
+               END IF
             ELSE
-               CALL assembly_bohm_bc_new(iel3, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :),&
-            &ufg(g, :), upg(g, :), b(g, :), n_g(g, :), tau_stab, setval, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g))
+               !call assembly_bohm_bc_new(iel3, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :),&
+               !    &ufg(g, :), upg(g, :), b(g, :), n_g(g, :), tau_stab, setval, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), dsurfg, flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical)
+            END IF
+
+            IF (save_tau) THEN
+               ! Compute normal component of velocity at the boundary for 3D
+               !Vnng = dot_product(upg(g, 1:Ndim), n_g(g, :))
+               v_nn_Bou_el(g, :) = Vnng
             END IF
 
          END DO
@@ -494,40 +590,43 @@ CONTAINS
    !                            VERSION 2D
    !
    !***********************************************************************
-   INTEGER                   :: ifa, ifl, iel, fl, bc, Npfl, Neq, Npel, i, Ndim, Fi, Ng1d
-   INTEGER                   :: nod(refElPol%Nfacenodes)
-   INTEGER                   :: ind_uf(refElPol%Nfacenodes*phys%neq), ind_ff(refElPol%Nfacenodes*phys%neq)
-   INTEGER                   :: ind_fe(refElPol%Nfacenodes*phys%neq)
-   REAL*8                    :: Xf(Mesh%Nnodesperface, 2)
-   INTEGER                   :: ind_fG(refElPol%Nfacenodes*phys%neq*2)
-   INTEGER                   :: ind_qf(refElPol%Nfacenodes*phys%neq*2)
-   REAL*8                    :: uf(refElPol%Nfacenodes*phys%neq), qf(refElPol%Nfacenodes, phys%neq*2)
-   REAL*8                    :: ue(refElPol%Nfacenodes, phys%neq)
-   REAL*8                    :: coefi, coefe
-   REAL*8                    :: tau_save_el(refElPol%Ngauss1d, phys%neq), xy_g_save_el(refElPol%Ngauss1d, 2)
-   REAL*8                    :: v_nn_Bou_el(refElPol%Ngauss1D, Mesh%Ndim)
-   LOGICAL                   :: save_tau
-   REAL*8, ALLOCATABLE        :: tau_save(:, :)
-   REAL*8, ALLOCATABLE        :: xy_g_save(:, :)
-   REAL*8, ALLOCATABLE        :: ures(:, :)
-   INTEGER*4                 :: inde(Mesh%Nnodesperelem)
-   INTEGER                   :: sizeu
-   INTEGER                   :: indtausave(refElPol%Ngauss1d)
-   INTEGER                   :: ind_asf(refElPol%Nfacenodes), ind_ash(refElPol%Nfacenodes)
-   REAL*8                    :: Bfl(refElPol%Nfacenodes, 3), psifl(refElPol%Nfacenodes)
-   REAL*8                    :: Bmod_nod(refElPol%Nfacenodes), b_nod(refElPol%Nfacenodes, 3)
-   REAL*8                    :: xyg(refElPol%Ngauss1d, 2), xyder(refElPol%Ngauss1d, 2)
-   REAL*8                    :: Bmod(refElPol%Ngauss1d), b(refElPol%Ngauss1d, 3), psig(refElPol%Ngauss1d)
-   REAL*8                    :: ufg(refElPol%Ngauss1d, phys%neq), qfg(refElPol%Ngauss1d, phys%neq*2)
-   REAL*8                    :: ueg(refElPol%Ngauss1d, phys%neq)
-   REAL*8                    :: upg(refElPol%Ngauss1d, phys%npv), uexpg(refElPol%Ngauss1d, phys%npv)
-   REAL*8                    :: uex(refElPol%Ngauss1d, phys%neq)
-   REAL*8                    :: diff_iso_fac(phys%neq, phys%neq, refElPol%Ngauss1d)
-   REAL*8                    :: diff_ani_fac(phys%neq, phys%neq, refElPol%Ngauss1d)
-   REAL*8                    :: totalflux_pump, totalflux_puff, totalflux_parallel, totalflux_perpendicular, totalflux_neutral, totalflux_numerical
-   REAL*8                    :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
+   INTEGER                      :: ifa, ifl, iel, fl, bc, Npfl, Neq, Npel, i, Ndim, Fi, Ng1d
+   INTEGER                      :: nod(refElPol%Nfacenodes)
+   INTEGER                      :: ind_uf(refElPol%Nfacenodes*phys%neq), ind_ff(refElPol%Nfacenodes*phys%neq)
+   INTEGER                      :: ind_fe(refElPol%Nfacenodes*phys%neq)
+   REAL*8                       :: Xf(Mesh%Nnodesperface, 2)
+   INTEGER                      :: ind_fG(refElPol%Nfacenodes*phys%neq*2)
+   INTEGER                      :: ind_qf(refElPol%Nfacenodes*phys%neq*2)
+   REAL*8                       :: uf(refElPol%Nfacenodes*phys%neq), qf(refElPol%Nfacenodes, phys%neq*2)
+   REAL*8                       :: ue(refElPol%Nfacenodes, phys%neq)
+   REAL*8                       :: coefi, coefe
+   REAL*8                       :: tau_save_el(refElPol%Ngauss1d, phys%neq), xy_g_save_el(refElPol%Ngauss1d, 2)
+   REAL*8                       :: v_nn_Bou_el(refElPol%Ngauss1D, Mesh%Ndim)
+   LOGICAL                      :: save_tau
+   REAL*8, ALLOCATABLE          :: tau_save(:, :)
+   REAL*8, ALLOCATABLE          :: xy_g_save(:, :)
+   REAL*8, ALLOCATABLE          :: ures(:, :)
+   INTEGER*4                    :: inde(Mesh%Nnodesperelem)
+   INTEGER                      :: sizeu
+   INTEGER                      :: indtausave(refElPol%Ngauss1d)
+   INTEGER                      :: ind_asf(refElPol%Nfacenodes), ind_ash(refElPol%Nfacenodes)
+   REAL*8                       :: Bfl(refElPol%Nfacenodes, 3), psifl(refElPol%Nfacenodes)
+   REAL*8                       :: Bmod_nod(refElPol%Nfacenodes), b_nod(refElPol%Nfacenodes, 3)
+   REAL*8                       :: xyg(refElPol%Ngauss1d, 2), xyder(refElPol%Ngauss1d, 2)
+   REAL*8                       :: Bmod(refElPol%Ngauss1d), b(refElPol%Ngauss1d, 3), psig(refElPol%Ngauss1d)
+   REAL*8                       :: ufg(refElPol%Ngauss1d, phys%neq), qfg(refElPol%Ngauss1d, phys%neq*2)
+   REAL*8                       :: ueg(refElPol%Ngauss1d, phys%neq)
+   REAL*8                       :: upg(refElPol%Ngauss1d, phys%npv), uexpg(refElPol%Ngauss1d, phys%npv)
+   REAL*8                       :: uex(refElPol%Ngauss1d, phys%neq)
+   REAL*8                       :: diff_iso_fac(phys%neq, phys%neq, refElPol%Ngauss1d)
+   REAL*8                       :: diff_ani_fac(phys%neq, phys%neq, refElPol%Ngauss1d)
+   REAL*8                       :: totalflux_pump, totalflux_puff, totalflux_parallel, totalflux_perpendicular, totalflux_neutral, totalflux_numerical
+   REAL*8                       :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
+
+   REAL*8                       :: edge_length
+
 #ifdef PARALL
-   INTEGER                   :: ierr
+   INTEGER                      :: ierr
 #endif
 
    IF (utils%timing) THEN
@@ -595,6 +694,11 @@ CONTAINS
       ! Coordinates of the nodes of the face
       Xf = Mesh%X(Mesh%T(iel, nod), :)
 
+      edge_length = 0.
+      DO i = 1, Mesh%Nnodesperface - 1
+         edge_length = edge_length + NORM2(Xf(i + 1, :) - Xf(i, :))
+      END DO
+
       !****************************************************
       !                      Magnetic field
       !****************************************************
@@ -625,7 +729,7 @@ CONTAINS
 
       ! Solution at nodes
       uf = sol%u_tilde(ind_uf)
-      ! Elemental solution at nodes PROBABLY WRONG
+      ! elemental solution at nodes PROBABLY WRONG
       inde = (iel - 1)*Npel + (/(i, i=1, Npel)/)
       !ue = ures(Mesh%T(iel,nod),:)
       ue = ures(inde(nod), :)
@@ -639,7 +743,7 @@ CONTAINS
       ! Solution at face Gauss points
       ufg = MATMUL(refElPol%N1D, TRANSPOSE(RESHAPE(uf, [neq, Npfl])))
 
-      ! Elemental solution at face Gauss points
+      ! elemental solution at face Gauss points
       ueg = MATMUL(refElPol%N1D, ue)
 
       ! Gradient solution at face gauss points
@@ -655,7 +759,7 @@ CONTAINS
       ! Compute diffusion at faces Gauss points
       CALL setLocalDiff(xyg, ufg, diff_iso_fac, diff_ani_fac)
 
-      if (save_tau) then
+      IF (save_tau) THEN
          indtausave = (ifa - 1)*refElPol%Ngauss1d + (/(i, i=1, refElPol%Ngauss1d)/)
          phys%diff_nn_Bou(indtausave) = diff_iso_fac(neq, neq, :)
       END IF
@@ -663,7 +767,7 @@ CONTAINS
       ! Physical variables at Gauss points (division by 0 during convergence test!!!)
       IF (switch%testcase .NE. 2) THEN
          CALL cons2phys(ufg, upg)
-      end if
+      END IF
 
       ! Physical variables at Gauss points with analytical sol
       CALL cons2phys(uex, uexpg)
@@ -687,9 +791,9 @@ CONTAINS
 
       SELECT CASE (bc)
 
-      CASE (bc_dirichlet)
+       CASE (bc_dirichlet)
          CALL set_dirichletstr_bc()
-      CASE (bc_dirichlet_weak_form)
+       CASE (bc_dirichlet_weak_form)
          CALL set_dirichletwf_bc()
          IF (save_tau) THEN
             DO i = 1, Neq
@@ -697,24 +801,24 @@ CONTAINS
                xy_g_save_el = xyg
             END DO
          END IF
-      CASE (bc_dirichlet_and_Neumann)
+       CASE (bc_dirichlet_and_Neumann)
          CALL set_diric_neum_bc()
-      CASE (bc_NeumannH)
+       CASE (bc_NeumannH)
          CALL set_NeumannH_bc()
-      CASE (bc_Transmission)
+       CASE (bc_Transmission)
          CALL set_Transmission_bc()
-      CASE (bc_periodic)
+       CASE (bc_periodic)
          CYCLE ! done in assembly
-         !         CALL set_periodic_bc()
-      CASE (bc_Bohm)
-         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
-      CASE (bc_BohmPump)
-         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
-      CASE (bc_BohmPuff)
-         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
-      CASE (bc_iter_core)
+         !         call set_periodic_bc()
+       CASE (bc_Bohm)
+         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+       CASE (bc_BohmPump)
+         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+       CASE (bc_BohmPuff)
+         CALL set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+       CASE (bc_iter_core)
          CALL set_itercore_bc()
-      CASE DEFAULT
+       CASE DEFAULT
          WRITE (6, *) "Error: wrong boundary type"
          STOP
       END SELECT
@@ -811,12 +915,12 @@ CONTAINS
    !   !****************************
    !   ! Periodic bc
    !   !****************************
-   !   SUBROUTINE set_periodic_bc
-   !      INTEGER                   :: g,i,ifan,ifln,ieln,Fin,ind_ufn(refElPol%Nfacenodes*phys%neq)
-   !      REAL*8                    :: dline,xyDerNorm_g
-   !      REAL*8                    :: NiNi(Npfl,Npfl),Ni(Npfl)
-   !      REAL*8                    :: ufn(refElPol%Nfacenodes*phys%neq)
-   !      REAL*8                    :: ufgn(refElPol%Ngauss1d,phys%neq),uaux(refElPol%Ngauss1d,phys%neq)
+   !   subroutine set_periodic_bc
+   !      integer                   :: g,i,ifan,ifln,ieln,Fin,ind_ufn(refElPol%Nfacenodes*phys%neq)
+   !      real*8                    :: dline,xyDerNorm_g
+   !      real*8                    :: NiNi(Npfl,Npfl),Ni(Npfl)
+   !      real*8                    :: ufn(refElPol%Nfacenodes*phys%neq)
+   !      real*8                    :: ufgn(refElPol%Ngauss1d,phys%neq),uaux(refElPol%Ngauss1d,phys%neq)
 
    !      ! Solution in the corresponding face
    !      ifan = Mesh%periodic_faces(ifa)
@@ -833,20 +937,20 @@ CONTAINS
    !      end do
 
    !      ! Loop in 1D Gauss points
-   !      DO g = 1,Ng1d
+   !      do g = 1,Ng1d
 
    !         ! Calculate the integration weight
    !         xyDerNorm_g = norm2(xyDer(g,:))
    !         dline = refElPol%gauss_weights1D(g)*xyDerNorm_g
-   !         IF (switch%axisym) THEN
+   !         if (switch%axisym) then
    !            dline = dline*xyg(g,1)
-   !         END IF
+   !         end if
    !         NiNi = tensorProduct(refElPol%N1D(g,:),refElPol%N1D(g,:))*dline
    !         Ni = refElPol%N1D(g,:)*dline
-   !         CALL assembly_dirichletwf_bc(iel,ind_asf,ind_ff,ufgn(g,:),NiNi,Ni)
-   !      END DO
+   !         call assembly_dirichletwf_bc(iel,ind_asf,ind_ff,ufgn(g,:),NiNi,Ni)
+   !      end do
 
-   !   END SUBROUTINE set_periodic_bc
+   !   end subroutine set_periodic_bc
 
    !***************************************************************
    ! Neumann in all variables
@@ -875,7 +979,7 @@ CONTAINS
          IF (numer%stab > 1) THEN
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), tau_stab)
+               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), edge_length, tau_stab)
             ELSE
                CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, 1:2), n_g, xyg(g, :), 1., iel, tau_stab)
             END IF
@@ -885,7 +989,7 @@ CONTAINS
                tau_stab(i, i) = numer%tau(i)
             END DO
          END IF
-         !****************** End stabilization part******************************
+         !****************** end stabilization part******************************
 
          NiNi = tensorProduct(refElPol%N1D(g, :), refElPol%N1D(g, :))*dline
          Ni = refElPol%N1D(g, :)*dline
@@ -923,7 +1027,7 @@ CONTAINS
          IF (numer%stab > 1) THEN
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), tau_stab)
+               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), edge_length, tau_stab)
             ELSE
                CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, 1:2), n_g, xyg(g, :), 1., iel, tau_stab)
             END IF
@@ -933,7 +1037,7 @@ CONTAINS
                tau_stab(i, i) = numer%tau(i)
             END DO
          END IF
-         !****************** End stabilization part******************************
+         !****************** end stabilization part******************************
 
          NiNi = tensorProduct(refElPol%N1D(g, :), refElPol%N1D(g, :))*dline
          Ni = refElPol%N1D(g, :)*dline
@@ -1001,7 +1105,7 @@ CONTAINS
          IF (numer%stab > 1) THEN
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), tau_stab)
+               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), edge_length, tau_stab)
             ELSE
                CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, 1:2), n_g, xyg(g, :), 1., iel, tau_stab)
             END IF
@@ -1011,7 +1115,7 @@ CONTAINS
                tau_stab(i, i) = numer%tau(i)
             END DO
          END IF
-         !****************** End stabilization part******************************
+         !****************** end stabilization part******************************
 
          NiNi = tensorProduct(refElPol%N1D(g, :), refElPol%N1D(g, :))*dline
          Ni = refElPol%N1D(g, :)*dline
@@ -1052,8 +1156,9 @@ CONTAINS
    !****************************
    ! Bohm
    !****************************
-   SUBROUTINE set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
+   SUBROUTINE set_Bohm_bc(v_nn_Bou_el, tau_save_el, xy_g_save_el, edge_length, faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical)
       INTEGER                   :: g, i
+      REAL*8, INTENT(IN)        :: edge_length
       REAL*8                    :: dline, xyDerNorm_g
       REAL*8                    :: setval
       REAL*8                    :: t_g(Ndim), n_g(Ndim)
@@ -1063,12 +1168,12 @@ CONTAINS
       REAL*8                    :: soundSpeed
       REAL*8                    :: dcs_du(Neq)
       REAL*8                    :: bn
-      REAL*8, INTENT(out)        :: v_nn_Bou_el(:, :), tau_save_el(:, :), xy_g_save_el(:, :)
+      REAL*8, INTENT(OUT)        :: v_nn_Bou_el(:, :), tau_save_el(:, :), xy_g_save_el(:, :)
       REAL*8                    :: Vnng(Ndim)
       REAL                      :: tau_stab(Neq, Neq)
       REAL*8                    :: bohm_suppresion, energy_zero_threshold
-      REAL*8, intent(out)        :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
-      REAL*8                    :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
+      REAL*8, INTENT(OUT)        :: faceflux_pump, faceflux_puff, faceflux_parallel, faceflux_perpendicular, faceflux_neutral, faceflux_numerical
+      REAL*8                          :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
 
       IF (utils%printflux) THEN
          faceflux_pump = 0.
@@ -1106,13 +1211,13 @@ CONTAINS
 
          !SoundSpeed = upg(g,9)
          CALL compute_cs(ufg(g, :), SoundSpeed)
-         call compute_dcs_du(ufg(g, :), dcs_du)
+         CALL compute_dcs_du(ufg(g, :), dcs_du)
          IF (switch%decoup) THEN
             SoundSpeed = SQRT(phys%Mref)
          END IF
 #endif
-         inc = bn/norm2(b(g, 1:2))
-
+         !inc = bn/norm2(b(g, 1:2))
+         inc = bn/norm2(b(g, :))
 #ifdef NGAMMA
          ! NEW BOHM BC
          ! Above angle threshold: Impose outgoing supersonic velocity everywhere
@@ -1122,19 +1227,22 @@ CONTAINS
          sn = SIGN(1., bn)
          delta = 1
 #ifndef TEMPERATURE
-         bohm_suppresion = 1.
+         bohm_suppresion = 1./(1.+1.e-2/ufg(g, 1))
+         !bohm_suppresion = 1.
 #else
          bohm_suppresion = MAX(ufg(g, 3), energy_zero_threshold)/(MAX(ufg(g, 3), energy_zero_threshold) + phys%bohm_energy_thresh)
 #endif
 
          IF (ABS(inc) .LE. phys%bohmth) THEN
             setval = sn*SoundSpeed/phys%bohmth*ABS(inc)*bohm_suppresion
+            delta = 0
 #ifdef TEMPERATURE
             dcs_du = sn*dcs_du/phys%bohmth*ABS(inc)*bohm_suppresion
 #endif
          ELSE
             IF (ABS(upg(g, 2)) .LE. SoundSpeed/bohm_suppresion) THEN
                setval = sn*SoundSpeed*bohm_suppresion
+
 #ifdef TEMPERATURE
                dcs_du = sn*dcs_du*bohm_suppresion
 #endif
@@ -1146,7 +1254,6 @@ CONTAINS
             !  delta=1
             !endif
          END IF
-
 #endif
 
          ! Shape functions
@@ -1156,7 +1263,7 @@ CONTAINS
          IF (numer%stab > 1) THEN
             ! Compute tau in the Gauss points
             IF (numer%stab < 6) THEN
-               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), tau_stab)
+               CALL computeTauGaussPoints(upg(g, :), ufg(g, :), b(g, 1:2), n_g, iel, 1., xyg(g, :), edge_length, tau_stab)
             ELSE
                CALL computeTauGaussPoints_matrix(upg(g, :), ufg(g, :), b(g, 1:2), n_g, xyg(g, :), 1., iel, tau_stab)
             END IF
@@ -1173,12 +1280,12 @@ CONTAINS
                tau_stab(i, i) = numer%tau(i)
             END DO
          END IF
-         !****************** End stabilization part******************************
+         !****************** end stabilization part******************************
 
          ! Assembly Bohm contribution
          IF (numer%bohmtypebc .EQ. 0) THEN
             CALL assembly_bohm_bc(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :),&
-             &ufg(g, :), upg(g, :), ueg(g, :), b(g, 1:2), psig(g), n_g, tau_stab, setval, dcs_du, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), dline, flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical)
+            &ufg(g, :), upg(g, :), ueg(g, :), b(g, 1:2), psig(g), n_g, tau_stab, setval, dcs_du, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), dline, flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical)
 
             IF (utils%printflux) THEN
                !summing conribution from each part of the face
@@ -1191,14 +1298,14 @@ CONTAINS
             END IF
          ELSE
             CALL assembly_bohm_bc_new(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg(g, :),&
-             &ufg(g, :), upg(g, :), b(g, 1:2), n_g, tau_stab, setval, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g))
+            &ufg(g, :), upg(g, :), b(g, 1:2), n_g, tau_stab, setval, delta, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g))
          END IF
 
          IF (save_tau) THEN
             v_nn_Bou_el(g, :) = Vnng
          END IF
 
-      END DO ! END loop in Gauss points
+      END DO ! end loop in Gauss points
 
    END SUBROUTINE set_Bohm_bc
 
@@ -1213,15 +1320,15 @@ CONTAINS
    ! Assembly Dirichlet in weak form
    !*********************************
 !#ifdef NEUTRAL
-!  SUBROUTINE assembly_dirichletwf_bc(iel,ind_asf,ind_ff,ufg,NiNi,Ni,xyfg)
-!    REAL*8       :: xyfg(:)
-!    REAL*8       :: kmult_neutral(Npfl)
-!    REAL*8       :: p1,p2,p3,p4,p5,p6,p7,p8,p9,a1,a2,a3,b1,b2,b3,c1,c2,c3,fit
-!    INTEGER*4    :: iel,ind_asf(:),ind_ff(:)
-!    REAL*8       :: ufg(:)
-!    REAL*8       :: NiNi(:,:),Ni(:)
-!    REAL*8       :: kmult(Neq*Npfl)
-!    INTEGER*4    :: ind(Npfl),i
+!  subroutine assembly_dirichletwf_bc(iel,ind_asf,ind_ff,ufg,NiNi,Ni,xyfg)
+!    real*8                     :: xyfg(:)
+!    real*8                     :: kmult_neutral(Npfl)
+!    real*8                     :: p1,p2,p3,p4,p5,p6,p7,p8,p9,a1,a2,a3,b1,b2,b3,c1,c2,c3,fit
+!    integer*4                  :: iel,ind_asf(:),ind_ff(:)
+!    real*8                     :: ufg(:)
+!    real*8                     :: NiNi(:,:),Ni(:)
+!    real*8                     :: kmult(Neq*Npfl)
+!    integer*4                  :: ind(Npfl),i
 !
 !    !xyfg(:) = xyfg(:)*phys%lscale
 !    ! Dirichlet for neutrals
@@ -1254,7 +1361,7 @@ CONTAINS
 !    kmult_neutral = (fit*Ni)
 !    !elMat%fh(ind_ff(ind),iel) = elMat%fh(ind_ff(ind),iel) - numer%tau(i)*kmult_neutral
 !    kmult = col(tensorProduct(ufg(:),Ni))
-!    DO i = 1,Neq
+!    do i = 1,Neq
 !      ind = i + ind_asf
 !      elMat%All(ind_ff(ind),ind_ff(ind),iel) = elMat%All(ind_ff(ind),ind_ff(ind),iel) - numer%tau(i)*NiNi
 !      if (i.eq.Neq) then
@@ -1264,18 +1371,18 @@ CONTAINS
 !      endif
 !      !         elMat%All(ind_ff(ind),ind_ff(ind),iel) = elMat%All(ind_ff(ind),ind_ff(ind),iel) - NiNi
 !      !         elMat%fh(ind_ff(ind),iel) = elMat%fh(ind_ff(ind),iel) - kmult(ind)
-!    END DO
+!    end do
 !
-!  END SUBROUTINE assembly_dirichletwf_bc
+!  end subroutine assembly_dirichletwf_bc
 !
 !#else
 
    SUBROUTINE assembly_dirichletwf_bc(iel, ind_asf, ind_ff, ufg, NiNi, Ni)
-      INTEGER*4    :: iel, ind_asf(:), ind_ff(:)
-      REAL*8       :: ufg(:)
-      REAL*8       :: NiNi(:, :), Ni(:)
-      REAL*8       :: kmult(Neq*Npfl)
-      INTEGER*4    :: ind(Npfl), i
+      INTEGER*4                 :: iel, ind_asf(:), ind_ff(:)
+      REAL*8                    :: ufg(:)
+      REAL*8                    :: NiNi(:, :), Ni(:)
+      REAL*8                    :: kmult(Neq*Npfl)
+      INTEGER*4                 :: ind(Npfl), i
 
       kmult = col(tensorProduct(ufg(:), Ni))
       DO i = 1, Neq
@@ -1294,30 +1401,30 @@ CONTAINS
    !   !*********************************
    !   ! Assembly periodic bc
    !   !*********************************
-   !   SUBROUTINE assembly_periodic_bc(iel,ind_ff,ind_ff,NiNi)
-   !      INTEGER*4    :: iel,ind_ff(:)
-   !      REAL*8       :: NiNi(:,:)
-   !      REAL*8       :: kmult(Neq*Npfl)
-   !      INTEGER*4    :: ind(Npfl),i
+   !   subroutine assembly_periodic_bc(iel,ind_ff,ind_ff,NiNi)
+   !      integer*4             :: iel,ind_ff(:)
+   !      real*8                :: NiNi(:,:)
+   !      real*8                :: kmult(Neq*Npfl)
+   !      integer*4             :: ind(Npfl),i
 
    !      kmult = col(tensorProduct(ufg(:),Ni))
-   !      DO i = 1,Neq
+   !      do i = 1,Neq
    !         ind = i + ind_asf
    !         elMat%All(ind_ff(ind),ind_ff(ind),iel) = elMat%All(ind_ff(ind),ind_ff(ind),iel) - numer%tau(i)*NiNi
    !         elMat%fh(ind_ff(ind),iel) = elMat%fh(ind_ff(ind),iel) - numer%tau(i)*kmult(ind)
-   !      END DO
+   !      end do
 
-   !   END SUBROUTINE assembly_periodic_bc
+   !   end subroutine assembly_periodic_bc
 
    !*********************************
    ! Trasmissive conditions
    !*********************************
    SUBROUTINE assembly_trasm_bc(iel, ind_asf, ind_ff, NiNi, Ni, ug)
-      INTEGER*4    :: iel, ind_asf(:), ind_ff(:)
-      REAL*8       :: NiNi(:, :), Ni(:), ug(:)
-      REAL*8       :: kmult(Neq*Npfl)
-      INTEGER*4    :: i
-      INTEGER*4    :: ind(Npfl)
+      INTEGER*4                 :: iel, ind_asf(:), ind_ff(:)
+      REAL*8                    :: NiNi(:, :), Ni(:), ug(:)
+      REAL*8                    :: kmult(Neq*Npfl)
+      INTEGER*4                 :: i
+      INTEGER*4                 :: ind(Npfl)
 
       kmult = col(tensorProduct(ug(:), Ni))
       DO i = 1, Neq
@@ -1332,11 +1439,11 @@ CONTAINS
    ! Assembly  Neumann for all
    !**************************
    SUBROUTINE assembly_neum_bc(iel, ind_asf, ind_ash, ind_ff, ind_fg, NiNi, ng, tau)
-      INTEGER*4    :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fg(:)
-      REAL*8       :: NiNi(:, :), ng(:)
-      REAL*8       :: tau(:, :)
-      INTEGER*4    :: i, idm
-      INTEGER*4    :: ind(Npfl), indi(Npfl), indj(Npfl)
+      INTEGER*4                 :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fg(:)
+      REAL*8                    :: NiNi(:, :), ng(:)
+      REAL*8                    :: tau(:, :)
+      INTEGER*4                 :: i, idm
+      INTEGER*4                 :: ind(Npfl), indi(Npfl), indj(Npfl)
 
       DO i = 1, Neq
          ind = i + ind_asf
@@ -1355,18 +1462,18 @@ CONTAINS
    ! Assembly Dirichlet and Neumann
    !*********************************
    SUBROUTINE assembly_diric_neum_bc(iel, ind_asf, ind_ash, ind_ff, ind_fg, ufg, NiNi, Ni, bg, ng, tau, diffiso, diffani)
-      INTEGER*4    :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fg(:)
-      REAL*8       :: NiNi(:, :), Ni(:), ufg(:), bg(:), ng(:)
-      REAL*8       :: tau(:, :)
-      REAL*8       :: diffiso(:, :), diffani(:, :)
-      REAL*8       :: kmult(Neq*Npfl), bn
-      INTEGER*4    :: i, j, idm
-      INTEGER*4    :: ind(Npfl), indi(Npfl), indj(Npfl)
+      INTEGER*4                 :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fg(:)
+      REAL*8                    :: NiNi(:, :), Ni(:), ufg(:), bg(:), ng(:)
+      REAL*8                    :: tau(:, :)
+      REAL*8                    :: diffiso(:, :), diffani(:, :)
+      REAL*8                    :: kmult(Neq*Npfl), bn
+      INTEGER*4                 :: i, j, idm
+      INTEGER*4                 :: ind(Npfl), indi(Npfl), indj(Npfl)
 
       !      ndir = 2
       !      ! Dirichlet part
       !      kmult= col(tensorProduct(uexg(:),Ni))
-      !      DO i=1,Neq
+      !      do i=1,Neq
       !         ind = i+ind_asf
       !         elMat%All(ind_ff(ind),ind_ff(ind),iel) = elMat%All(ind_ff(ind),ind_ff(ind),iel) - numer%tau(i)*NiNi
       !         if (i.le.ndir) then
@@ -1374,16 +1481,16 @@ CONTAINS
       !         else
       !            elMat%Alu(ind_ff(ind),ind_fe(ind),iel) = elMat%Alu(ind_ff(ind),ind_fe(ind),iel) + numer%tau(i)*NiNi
       !         endif
-      !      END DO
+      !      end do
       !
       !      ! Neumann part
-      !                           DO k = ndir+1,Neq
-      !                              DO idm = 1,Ndim
+      !                           do k = ndir+1,Neq
+      !                              do idm = 1,Ndim
       !                                 indi = ind_asf+k
       !            indj = ind_ash+idm+(k-1)*Ndim
       !            elMat%Alq(ind_ff(indi),ind_fG(indj),iel)=elMat%Alq(ind_ff(indi),ind_fG(indj),iel)+NiNi*n(idm)
-      !                              END DO
-      !                                                END DO
+      !                              end do
+      !                                                end do
 
 #ifndef VORTICITY
       WRITE (6, *) "Wrong bc! Should be used only for vorticity"
@@ -1422,7 +1529,7 @@ CONTAINS
             indi = ind_asf + i
             indj = ind_ash + idm + (i - 1)*Ndim
             elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) + &
-              &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
+            &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
 
             !elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) + NiNi*ng(idm)
          END DO
@@ -1444,7 +1551,7 @@ CONTAINS
          !  &NiNi*(ng(idm)*diffiso(i,i)-bn*bg(idm)*diffani(i,i) )
 
          elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) + &
-           &NiNi*ng(idm)
+         &NiNi*ng(idm)
 
       END DO
       j = 1
@@ -1465,14 +1572,14 @@ CONTAINS
    ! ITER core boundary condition
    !*********************************
    SUBROUTINE assembly_itercore_bc(iel, ind_asf, ind_ash, ind_ff, ind_fg, NiNi, Ni, bg, ng, tau, diffiso, diffani)
-      INTEGER*4    :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fg(:)
-      REAL*8       :: NiNi(:, :), Ni(:), bg(:), ng(:)
-      REAL*8       :: tau(:, :)
-      REAL*8       :: diffiso(:, :), diffani(:, :)
-      REAL*8       :: bn
-      INTEGER*4    :: i, j, idm
-      INTEGER*4    :: indi(Npfl), indj(Npfl)
-      REAL*8       :: source_dens_coeff, source_ener_coeff
+      INTEGER*4                 :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fg(:)
+      REAL*8                    :: NiNi(:, :), Ni(:), bg(:), ng(:)
+      REAL*8                    :: tau(:, :)
+      REAL*8                    :: diffiso(:, :), diffani(:, :)
+      REAL*8                    :: bn
+      INTEGER*4                 :: i, j, idm
+      INTEGER*4                 :: indi(Npfl), indj(Npfl)
+      REAL*8                    :: source_dens_coeff, source_ener_coeff
 
 #ifndef NEUTRAL
       WRITE (6, *) "Wrong bc! Should be used only with neutrals"
@@ -1497,14 +1604,14 @@ CONTAINS
          !elMat%Alq(ind_ff(indi),ind_fG(indj),iel) = elMat%Alq(ind_ff(indi),ind_fG(indj),iel) - &
          !  &NiNi*ng(idm)*phys%diff_n
          elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - &
-                                                      NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
+            NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
       END DO
       ! flux non-diagonal part
       j = phys%Neq
       DO idm = 1, Ndim
          indj = ind_ash + idm + (j - 1)*Ndim
          elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - &
-           &NiNi*ng(idm)*phys%diff_nn
+         &NiNi*ng(idm)*phys%diff_nn
       END DO
       ! flux rhs-part
       elMat%fh(ind_ff(indi), iel) = elMat%fh(ind_ff(indi), iel) - source_dens_coeff*Ni
@@ -1569,15 +1676,15 @@ CONTAINS
       DO idm = 1, Ndim
          indj = ind_ash + idm + (j - 1)*Ndim
          elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - &
-           &NiNi*ng(idm)*phys%diff_nn
+         &NiNi*ng(idm)*phys%diff_nn
       END DO
 !   ! flux non-diagonal part
 !    j = 1
-!    DO idm = 1,Ndim
+!    do idm = 1,Ndim
 !      indj = ind_ash + idm + (j - 1)*Ndim
 !      elMat%Alq(ind_ff(indi),ind_fG(indj),iel) = elMat%Alq(ind_ff(indi),ind_fG(indj),iel) - &
 !        &NiNi*ng(idm)*phys%diff_n
-!    END DO
+!    end do
 !    ! flux rhs-part
 !    elMat%fh(ind_ff(indi),iel) = elMat%fh(ind_ff(indi),iel) - source_dens_coeff*Ni
 
@@ -1587,20 +1694,20 @@ CONTAINS
    ! Assembly Dirichlet in strong form
    !**********************************
    SUBROUTINE assembly_dirichletstr_bc(iel, ind_asf, ind_ash, ind_fe, ind_fg, Ni, qg, ufg, bg, ng)
-      INTEGER*4        :: iel, ind_asf(:), ind_ash(:), ind_fe(:), ind_fg(:)
-      REAL*8           :: Ni(:), ufg(:), bg(:), ng(:)
-      REAL*8           :: qg(:)
-      REAL*8           :: bn, An(Neq, Neq)
-      INTEGER          :: i, j, idm
-      REAL*8           :: kmultstab(Neq*Npfl), kmultconv(Neq*Npfl), kmultfseq(Ndim*Neq*Npfl)
-      REAL*8           :: uexn(Ndim*neq)
-      INTEGER*4        :: ind(Npfl), ind_1f(Npfl)
-      REAL*8           :: Qpr(Ndim, Neq)
+      INTEGER*4                 :: iel, ind_asf(:), ind_ash(:), ind_fe(:), ind_fg(:)
+      REAL*8                    :: Ni(:), ufg(:), bg(:), ng(:)
+      REAL*8                    :: qg(:)
+      REAL*8                    :: bn, An(Neq, Neq)
+      INTEGER                   :: i, j, idm
+      REAL*8                    :: kmultstab(Neq*Npfl), kmultconv(Neq*Npfl), kmultfseq(Ndim*Neq*Npfl)
+      REAL*8                    :: uexn(Ndim*neq)
+      INTEGER*4                 :: ind(Npfl), ind_1f(Npfl)
+      REAL*8                    :: Qpr(Ndim, Neq)
 #ifndef TEMPERATURE
-      REAL*8           :: auxvec(Neq)
+      REAL*8                    :: auxvec(Neq)
 #else
-      REAL*8           :: Vveci(Neq), Alphai, taui(Ndim, Neq), dV_dUi(Neq, Neq), gmi, dAlpha_dUi(Neq)
-      REAL*8           :: Vvece(Neq), Alphae, taue(Ndim, Neq), dV_dUe(Neq, Neq), gme, dAlpha_dUe(Neq)
+      REAL*8                    :: Vveci(Neq), Alphai, taui(Ndim, Neq), dV_dUi(Neq, Neq), gmi, dAlpha_dUi(Neq)
+      REAL*8                    :: Vvece(Neq), Alphae, taue(Ndim, Neq), dV_dUe(Neq, Neq), gme, dAlpha_dUe(Neq)
 #endif
 
       bn = dot_PRODUCT(bg, ng)
@@ -1610,8 +1717,8 @@ CONTAINS
       kmultstab = col(tensorProduct(ufg, Ni))
       kmultconv = col(tensorProduct(MATMUL(An, ufg), Ni))
 ! #ifndef TEMPERATURE
-!       IF (switch%logrho) THEN
-!          CALL logrhojacobianVector(ufg,upg,auxvec)
+!       if (switch%logrho) then
+!          call logrhojacobianVector(ufg,upg,auxvec)
 !       kmultconv = kmultconv +col(tensorProduct(auxvec,bn*Ni))
 !       ENDIF
 ! #endif
@@ -1656,10 +1763,10 @@ CONTAINS
          DO j = 1, 4
             IF (i == 3) THEN
                elMat%Aul_dir(ind_fe(i + ind_asf), iel) = elMat%Aul_dir(ind_fe(i + ind_asf), iel) - &
-                         &coefi*Ni*bn*((gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), bg)))*ufg(j))
+               &coefi*Ni*bn*((gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), bg)))*ufg(j))
             ELSE
                elMat%Aul_dir(ind_fe(i + ind_asf), iel) = elMat%Aul_dir(ind_fe(i + ind_asf), iel) - &
-                         &coefe*Ni*bn*((gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), bg)))*ufg(j))
+               &coefe*Ni*bn*((gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), bg)))*ufg(j))
             END IF
          END DO
       END DO
@@ -1671,32 +1778,32 @@ CONTAINS
    ! Assembly Bohm
    !*********************************
    SUBROUTINE assembly_bohm_bc(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg, ufg, upfg, uefg, bg, psig, ng, tau, setval, dcs_du, delta, diffiso, diffani, dline, flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical)
-      INTEGER*4          :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fe(:), ind_fg(:), bc, delta
-      REAL*8             :: NiNi(:, :), Ni(:), ufg(:), upfg(:), uefg(:), bg(:), psig, ng(:), tau(:, :), setval, dcs_du(:)
-      REAL*8             :: diffiso(:, :), diffani(:, :)
-      REAL*8             :: qfg(:)
-      REAL*8             :: bn, Abohm(Neq, Neq), APinch(Neq, Ndim)
-      INTEGER            :: i, j, k, idm, Neqstab, Neqgrad
-      REAL*8, INTENT(IN) :: dline
-      REAL*8, intent(OUT) :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
+      INTEGER*4                 :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fe(:), ind_fg(:), bc, delta
+      REAL*8                    :: NiNi(:, :), Ni(:), ufg(:), upfg(:), uefg(:), bg(:), psig, ng(:), tau(:, :), setval, dcs_du(:)
+      REAL*8                    :: diffiso(:, :), diffani(:, :)
+      REAL*8                    :: qfg(:)
+      REAL*8                    :: bn, Abohm(Neq, Neq), APinch(Neq, Ndim)
+      INTEGER                   :: i, j, k, idm, Neqstab, Neqgrad
+      REAL*8, INTENT(IN)        :: dline
+      REAL*8, INTENT(OUT)             :: flgflux_pump, flgflux_puff, flgflux_parallel, flgflux_perpendicular, flgflux_neutral, flgflux_numerical
 #ifdef VORTICITY
-      INTEGER*4          :: indk(Npfl)
-      REAL*8             :: kcoeff
+      INTEGER*4                 :: indk(Npfl)
+      REAL*8                    :: kcoeff
 #endif
-      INTEGER*4          :: ind(Npfl), indi(Npfl), indj(Npfl), ind_jf(Npfl), ind_kf(Npfl)
-      REAL*8             :: Qpr(Ndim, Neq), recycling_coeff, cryopump_coeff, puff_coeff
-      REAL*8             :: W2(Neq), dW2_dU(Neq, Neq), QdW2(Ndim, Neq)
-      REAL*8             :: kmult(Npfl, Npfl), kmultf(Npfl)
+      INTEGER*4                 :: ind(Npfl), indi(Npfl), indj(Npfl), ind_jf(Npfl), ind_kf(Npfl)
+      REAL*8                    :: Qpr(Ndim, Neq), recycling_coeff, cryopump_coeff, puff_coeff
+      REAL*8                    :: W2(Neq), dW2_dU(Neq, Neq), QdW2(Ndim, Neq)
+      REAL*8                    :: kmult(Npfl, Npfl), kmultf(Npfl)
 
 #ifdef TEMPERATURE
-      REAL*8             :: Vveci(Neq), Alphai, taui(Ndim, Neq), dV_dUi(Neq, Neq), gmi, dAlpha_dUi(Neq)
-      REAL*8             :: Vvece(Neq), Alphae, taue(Ndim, Neq), dV_dUe(Neq, Neq), gme, dAlpha_dUe(Neq)
-      REAL*8             :: W3(Neq), dW3_dU(Neq, Neq), QdW3(Ndim, Neq)
-      REAL*8             :: W4(Neq), dW4_dU(Neq, Neq), QdW4(Ndim, Neq)
+      REAL*8                    :: Vveci(Neq), Alphai, taui(Ndim, Neq), dV_dUi(Neq, Neq), gmi, dAlpha_dUi(Neq)
+      REAL*8                    :: Vvece(Neq), Alphae, taue(Ndim, Neq), dV_dUe(Neq, Neq), gme, dAlpha_dUe(Neq)
+      REAL*8                    :: W3(Neq), dW3_dU(Neq, Neq), QdW3(Ndim, Neq)
+      REAL*8                    :: W4(Neq), dW4_dU(Neq, Neq), QdW4(Ndim, Neq)
 #endif
 #ifdef NEUTRAL
-      REAL*8             :: E, theta, RN
-      REAL*8             :: Dnn_dU(Neq), Dnn_dU_U
+      REAL*8                    :: E, theta, RN
+      REAL*8                    :: Dnn_dU(Neq), Dnn_dU_U
 #endif
 
       Neqstab = Neq
@@ -1724,7 +1831,7 @@ CONTAINS
       CALL compute_dW2_dU(uf, dW2_dU, diffiso(1, 1), diffiso(2, 2))
       QdW2 = MATMUL(Qpr, dW2_dU)
 
-      ! Case diagonal matrix stabilization
+      ! case diagonal matrix stabilization
       IF (numer%stab < 6) THEN
          DO i = 1, Neqstab
             ind = i + ind_asf
@@ -1733,10 +1840,7 @@ CONTAINS
                !NEW BOHM BC: Impose everywhere a value for velocity
                elMat%Alu(ind_ff(ind), ind_fe(ind - 1), iel) = elMat%Alu(ind_ff(ind), ind_fe(ind - 1), iel) + tau(i, i)*delta*setval*NiNi
                elMat%Alu(ind_ff(ind), ind_fe(ind), iel) = elMat%Alu(ind_ff(ind), ind_fe(ind), iel) + tau(i, i)*(1.-delta)*NiNi
-               !elMat%Alu(ind_ff(ind),ind_fe(ind),iel) = elMat%Alu(ind_ff(ind),ind_fe(ind),iel) + tau(i,i)*NiNi
-               !weird investigations
-               elMat%ALL(ind_ff(ind), ind_ff(ind), iel) = elMat%ALL(ind_ff(ind), ind_ff(ind), iel) - tau(i, i)*NiNi
-               elMat%Alu(ind_ff(ind), ind_fe(ind), iel) = elMat%Alu(ind_ff(ind), ind_fe(ind), iel) + tau(i, i)*NiNi
+
 #ifdef TEMPERATURE
                !linearization of sound speed
                DO j = 1, Neqstab
@@ -1749,7 +1853,7 @@ CONTAINS
             END IF
          END DO
       ELSE
-         ! Case full matrix stabilization
+         ! case full matrix stabilization
          DO i = 1, Neqstab
             indi = i + ind_asf
             DO j = 1, Neqstab
@@ -1757,7 +1861,7 @@ CONTAINS
                elMat%ALL(ind_ff(indi), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi), ind_ff(indj), iel) - tau(i, j)*NiNi
                IF (j == 1) THEN
                   elMat%Alu(ind_ff(indi), ind_fe(indj), iel) = elMat%Alu(ind_ff(indi), ind_fe(indj), iel) +&
-                    &tau(i, j)*NiNi + tau(i, j + 1)*(delta*setval)*NiNi
+                  &tau(i, j)*NiNi + tau(i, j + 1)*(delta*setval)*NiNi
                ELSE IF (j == 2) THEN
                   elMat%Alu(ind_ff(indi), ind_fe(indj), iel) = elMat%Alu(ind_ff(indi), ind_fe(indj), iel) + tau(i, j)*(1 - delta)*NiNi
                ELSE
@@ -1768,7 +1872,8 @@ CONTAINS
       END IF
 
       ! Jacobian matrix for pinch part
-      CALL computePinch(bg, psig, APinch)
+      CALL computePinch(bg(1:2), psig, APinch)
+      APinch = 0.
 
 #ifdef TEMPERATURE
 
@@ -1805,7 +1910,7 @@ CONTAINS
       Taui = MATMUL(Qpr, dV_dUi)                      ! 2x3
       Taue = MATMUL(Qpr, dV_dUe)      ! 2x3
 #ifdef NEUTRAL
-      call compute_Dnn_dU(ufg, Dnn_dU)
+      CALL compute_Dnn_dU(ufg, Dnn_dU)
       Dnn_dU_u = dot_product(Dnn_dU, ufg)
 #endif
       ! Parallel diffusion for temperature
@@ -1816,10 +1921,10 @@ CONTAINS
                indj = ind_asf + j
                elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) + Abohm(i, j)*NiNi*bn
                elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) -&
-                    &coefi*(gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), bg)))*NiNi*bn
+               &coefi*(gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), bg)))*NiNi*bn
                DO k = 1, Ndim
                   elMat%Alq(ind_ff(indi + 2), ind_fG(k + (j - 1)*Ndim + ind_ash), iel) = elMat%Alq(ind_ff(indi + 2), ind_fG(k + (j - 1)*Ndim + ind_ash), iel) -&
-                                                                       &coefi*Alphai*Vveci(j)*bg(k)*NiNi*bn
+                  &coefi*Alphai*Vveci(j)*bg(k)*NiNi*bn
                END DO
             END DO
             elMat%fh(ind_ff(indi + 2), iel) = elMat%fh(ind_ff(indi + 2), iel) - coefi*Alphai*(dot_PRODUCT(MATMUL(TRANSPOSE(Taui), bg), ufg))*Ni*bn
@@ -1828,10 +1933,10 @@ CONTAINS
                indj = ind_asf + j
                elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) + Abohm(i, j)*NiNi*bn
                elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) -&
-                    &coefe*(gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), bg)))*NiNi*bn
+               &coefe*(gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), bg)))*NiNi*bn
                DO k = 1, Ndim
                   elMat%Alq(ind_ff(indi + 2), ind_fG(k + (j - 1)*Ndim + ind_ash), iel) = elMat%Alq(ind_ff(indi + 2), ind_fG(k + (j - 1)*Ndim + ind_ash), iel) -&
-                                                                       &coefe*Alphae*Vvece(j)*bg(k)*NiNi*bn
+                  &coefe*Alphae*Vvece(j)*bg(k)*NiNi*bn
                END DO
             END DO
             elMat%fh(ind_ff(indi + 2), iel) = elMat%fh(ind_ff(indi + 2), iel) - coefe*Alphae*(dot_PRODUCT(MATMUL(TRANSPOSE(Taue), bg), ufg))*Ni*bn
@@ -1849,8 +1954,8 @@ CONTAINS
             indi = ind_asf + k
             indj = ind_ash + idm + (k - 1)*Ndim
             ! Non-tangent case
-            elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) -&
-              &NiNi*(ng(idm)*diffiso(k, k) - bn*bg(idm)*diffani(k, k))
+            elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - NiNi*(ng(idm)*diffiso(k, k) - bn*bg(idm)*diffani(k, k))
+            !elMat%fh(ind_ff(indi), iel) = elMat%fh(ind_ff(indi), iel) + Ni * (ng(idm)*diffiso(k, k) - bn*bg(idm)*diffani(k, k)) * Qpr(idm, k)
             IF (k == 2) THEN
                ! Assembly LQ
                j = 1 ! all other terms are 0 anyway in vector W2
@@ -1895,20 +2000,20 @@ CONTAINS
          END DO
       END DO
 
-!                ELSE
+!                else
 !
-!                   DO k = 1, Neq
+!                   do k = 1, Neq
 ! #ifdef NEUTRAL
-!                      IF (k .EQ. 5) CYCLE
+!                      if (k .eq. 5) cycle
 ! #endif
-!                      DO idm = 1, Ndim
+!                      do idm = 1, Ndim
 !                         indi = ind_asf + k
 !                         indj = ind_ash + idm + (k - 1)*Ndim
 !                         ! Tangent case
 !                         elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - NiNi*ng(idm)
-!                      END DO
-!                   END DO
-!                END IF ! end of old tangency
+!                      end do
+!                   end do
+!                end if ! end of old tangency
 
 #ifdef VORTICITY
       k = 3
@@ -1961,7 +2066,7 @@ CONTAINS
             elMat%Alq(ind_ff(indi), ind_fG(indk), iel) = elMat%Alq(ind_ff(indi), ind_fG(indk), iel) - kcoeff*NiNi/ufg(1)
             ! Non linear correction
             elMat%ALL(ind_ff(indi), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi), ind_ff(indj), iel) + &
-       &kcoeff*Qpr(idm, 1)*NiNi/ufg(1)**2
+            &kcoeff*Qpr(idm, 1)*NiNi/ufg(1)**2
             elMat%fh(ind_ff(indi), iel) = elMat%fh(ind_ff(indi), iel) + kcoeff*Qpr(idm, 1)*Ni/ufg(1)
          END DO
 
@@ -1971,7 +2076,7 @@ CONTAINS
          indi = ind_asf + i
          indj = ind_asf + j
          elMat%ALL(ind_ff(indi), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi), ind_ff(indj), iel) + &
-     &phys%etapar/phys%c2*NiNi*phys%Mref*phys%Potfloat
+         &phys%etapar/phys%c2*NiNi*phys%Mref*phys%Potfloat
 
          ! Diagonal part --> non linear part (\Gammma * \phi)
          ! \phi^(k+1)*\Gamma^k
@@ -1980,14 +2085,14 @@ CONTAINS
          indi = ind_asf + i
          indj = ind_asf + j
          elMat%ALL(ind_ff(indi), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi), ind_ff(indj), iel) - &
-     &phys%etapar/phys%c2*NiNi*ufg(2)
+         &phys%etapar/phys%c2*NiNi*ufg(2)
          ! \phi^k*\Gamma^(k+1)
          i = 4
          j = 2
          indi = ind_asf + i
          indj = ind_asf + j
          elMat%ALL(ind_ff(indi), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi), ind_ff(indj), iel) - &
-     &phys%etapar/phys%c2*NiNi*ufg(4)
+         &phys%etapar/phys%c2*NiNi*ufg(4)
          ! \phi^k*\Gamma^k
          elMat%fh(ind_ff(indi), iel) = elMat%fh(ind_ff(indi), iel) - phys%etapar/phys%c2*Ni*ufg(4)*ufg(2)
 
@@ -2000,7 +2105,7 @@ CONTAINS
       IF (phys%apply_trim) THEN
          E = 1./2.*1./simpar%refval_charge*simpar%refval_mass*(simpar%refval_speed*upfg(2))**2
          theta = 180./acos(-1.D0)*acos(abs(bn))
-         call compute_RN(E, theta, RN)
+         CALL compute_RN(E, theta, RN)
       ELSE
          RN = 1.
       END IF
@@ -2008,19 +2113,19 @@ CONTAINS
 
       SELECT CASE (bc)
 
-      CASE (bc_Bohm)
+       CASE (bc_Bohm)
          recycling_coeff = phys%Re*RN
          cryopump_coeff = 0.
          puff_coeff = 0.
-      CASE (bc_BohmPump)
+       CASE (bc_BohmPump)
          recycling_coeff = phys%Re_pump*RN
          cryopump_coeff = phys%cryopump_power/(Mesh%pump_area*phys%lscale**2)/(simpar%refval_diffusion)*phys%lscale
          puff_coeff = 0.
-      CASE (bc_BohmPuff)
+       CASE (bc_BohmPuff)
          recycling_coeff = phys%Re*RN
          cryopump_coeff = 0.
          puff_coeff = phys%puff/simpar%refval_density/(Mesh%puff_area*phys%lscale**2)/(simpar%refval_diffusion)*phys%lscale
-      CASE DEFAULT
+       CASE DEFAULT
          WRITE (6, *) "Error: wrong boundary type"
          STOP
       END SELECT
@@ -2104,7 +2209,7 @@ CONTAINS
          j = 1
          indi = ind_asf + k
          indj = ind_ash + idm + (j - 1)*Ndim
-         elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - NiNi*(ng(idm)*diffiso(j, j) - bn*bg(idm)*diffani(j, j))*recycling_coeff
+         elMat%Alq(ind_ff(indi),ind_fG(indj),iel)=elMat%Alq(ind_ff(indi),ind_fG(indj),iel)-NiNi*(ng(idm)*diffiso(j,j)-bn*bg(idm)*diffani(j,j))*recycling_coeff
       END DO
 #else
       ! diffusive diagonal part
@@ -2129,7 +2234,7 @@ CONTAINS
    ! Assembly Bohm
    !*********************************
    SUBROUTINE assembly_bohm_bc_new(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, NiNi, Ni, qfg,&
-       &ufg, upg, bg, ng, tau, setval, delta, diffiso, diffani)
+   &ufg, upg, bg, ng, tau, setval, delta, diffiso, diffani)
       INTEGER*4, INTENT(IN)        :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fe(:), ind_fg(:), delta
       REAL*8, INTENT(IN)           :: NiNi(:, :), Ni(:), ufg(:), upg(:), bg(:), ng(:), tau(:, :), setval
       REAL*8, INTENT(IN)           :: diffiso(:, :), diffani(:, :), qfg(:)
@@ -2166,7 +2271,7 @@ CONTAINS
       DO idm = 1, Ndim
          indj = ind_ash + idm + (i - 1)*Ndim
          elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) -&
-           &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
+         &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
       END DO
 
       !*****************************************************
@@ -2184,18 +2289,18 @@ CONTAINS
          ELSE
             elMat%Alu(ind_ff(indi), ind_fe(indi - 1), iel) = elMat%Alu(ind_ff(indi), ind_fe(indi - 1), iel) + numer%tau(i)*setval*NiNi
          END IF
-         ! ELSE
+         ! else
          !    ! >>>>>>>> Tangent case (delta=0) <<<<<<<<<<
          !    ! Stabilization part
          !    elMat%ALL(ind_ff(indi), ind_ff(indi), iel) = elMat%ALL(ind_ff(indi), ind_ff(indi), iel) - tau(i, i)*NiNi
          !    elMat%Alu(ind_ff(indi), ind_fe(indi), iel) = elMat%Alu(ind_ff(indi), ind_fe(indi), iel) + tau(i, i)*NiNi
          !    ! Gradient part
-         !    DO idm = 1, Ndim
+         !    do idm = 1, Ndim
          !       indj = ind_ash + idm + (i - 1)*Ndim
          !       elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) -&
          !         &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
-         !    END DO
-         ! END IF ! end of old tangency
+         !    end do
+         ! end if ! end of old tangency
       ELSEIF (numer%bohmtypebc .EQ. 2) THEN
          ! Dirichlet if u<=soundspeed, Neumann if u>soundspeed if non-tangent
          ! >>>>>>>> Non tangent case  <<<<<<<<<<
@@ -2217,21 +2322,21 @@ CONTAINS
             DO idm = 1, Ndim
                indj = ind_ash + idm + (i - 1)*Ndim
                elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) -&
-                 &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
+               &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
             END DO
          END IF
-         ! ELSE
+         ! else
          !    ! >>>>>>>> Tangent case (delta=0) <<<<<<<<<<
          !    ! Stabilization part
          !    elMat%ALL(ind_ff(indi), ind_ff(indi), iel) = elMat%ALL(ind_ff(indi), ind_ff(indi), iel) - tau(i, i)*NiNi
          !    elMat%Alu(ind_ff(indi), ind_fe(indi), iel) = elMat%Alu(ind_ff(indi), ind_fe(indi), iel) + tau(i, i)*NiNi
          !    ! Gradient part
-         !    DO idm = 1, Ndim
+         !    do idm = 1, Ndim
          !       indj = ind_ash + idm + (i - 1)*Ndim
          !       elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) -&
          !         &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
-         !    END DO
-         ! END IF ! end of old tangency
+         !    end do
+         ! end if ! end of old tangency
       ELSE
          WRITE (6, *) "Wrong type in Bohm bc"
          STOP
@@ -2274,10 +2379,10 @@ CONTAINS
                indj = ind_asf + j
                elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) + Abohm(i, j)*NiNi*bn
                elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) -&
-                    &coefi*(gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), bg)))*NiNi*bn
+               &coefi*(gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), bg)))*NiNi*bn
                DO k = 1, Ndim
                   elMat%Alq(ind_ff(indi + 2), ind_fG(k + (j - 1)*Ndim + ind_ash), iel) = elMat%Alq(ind_ff(indi + 2), ind_fG(k + (j - 1)*Ndim + ind_ash), iel) -&
-                                                                                         &coefi*Alphai*Vveci(j)*bg(k)*NiNi*bn
+                  &coefi*Alphai*Vveci(j)*bg(k)*NiNi*bn
                END DO
             END DO
             elMat%fh(ind_ff(indi + 2), iel) = elMat%fh(ind_ff(indi + 2), iel) - coefi*Alphai*(dot_PRODUCT(MATMUL(TRANSPOSE(Taui), bg), ufg))*Ni*bn
@@ -2286,10 +2391,10 @@ CONTAINS
                indj = ind_asf + j
                elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) + Abohm(i, j)*NiNi*bn
                elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi + 2), ind_ff(indj), iel) -&
-                    &coefe*(gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), bg)))*NiNi*bn
+               &coefe*(gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), bg)))*NiNi*bn
                DO k = 1, Ndim
                   elMat%Alq(ind_ff(indi + 2), ind_fG(k + (j - 1)*Ndim + ind_ash), iel) = elMat%Alq(ind_ff(indi + 2), ind_fG(k + (j - 1)*Ndim + ind_ash), iel) -&
-                                                                                         &coefe*Alphae*Vvece(j)*bg(k)*NiNi*bn
+                  &coefe*Alphae*Vvece(j)*bg(k)*NiNi*bn
                END DO
             END DO
             elMat%fh(ind_ff(indi + 2), iel) = elMat%fh(ind_ff(indi + 2), iel) - coefe*Alphae*(dot_PRODUCT(MATMUL(TRANSPOSE(Taue), bg), ufg))*Ni*bn
@@ -2302,15 +2407,15 @@ CONTAINS
          elMat%ALL(ind_ff(indi), ind_ff(indi), iel) = elMat%ALL(ind_ff(indi), ind_ff(indi), iel) - tau(i, i)*NiNi
          elMat%Alu(ind_ff(indi), ind_fe(indi), iel) = elMat%Alu(ind_ff(indi), ind_fe(indi), iel) + tau(i, i)*NiNi
       END DO
-      ! ELSE
-      !    DO i = 3, 4
+      ! else
+      !    do i = 3, 4
       !       ! Stabilization part--> use tau for perpendicular diffusion
       !       indi = i + ind_asf
       !       elMat%ALL(ind_ff(indi), ind_ff(indi), iel) = elMat%ALL(ind_ff(indi), ind_ff(indi), iel) - tau(1, 1)*NiNi ! TODO: I assume the diffusion is the same in all eqs.
       !       elMat%Alu(ind_ff(indi), ind_fe(indi), iel) = elMat%Alu(ind_ff(indi), ind_fe(indi), iel) + tau(1, 1)*NiNi ! TODO: I assume the diffusion is the same in all eqs.
-      !    END DO
+      !    end do
       !
-      ! END IF ! end old tangency
+      ! end if ! end old tangency
 
       ! Perpendicular diffusion for energies
       DO k = 3, 4
@@ -2319,31 +2424,31 @@ CONTAINS
             indj = ind_ash + idm + (k - 1)*Ndim
             ! Non-tangent case
             elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) -&
-              &NiNi*(ng(idm)*diffiso(k, k) - bn*bg(idm)*diffani(k, k))
+            &NiNi*(ng(idm)*diffiso(k, k) - bn*bg(idm)*diffani(k, k))
          END DO
       END DO
 #endif
 
-    !! Perpendicular diffusion
-      !IF (ntang) THEN
-      !   DO k = 1,Neqgrad
-      !      DO idm = 1,Ndim
+      !! Perpendicular diffusion
+      !if (ntang) then
+      !   do k = 1,Neqgrad
+      !      do idm = 1,Ndim
       !         indi = ind_asf + k
       !         indj = ind_ash + idm + (k - 1)*Ndim
       !         ! Non-tangent case
       !         elMat%Alq(ind_ff(indi),ind_fG(indj),iel)=elMat%Alq(ind_ff(indi),ind_fG(indj),iel)-&
       !                                                &NiNi*(ng(idm)*diffiso(k,k)-bn*bg(idm)*diffani(k,k) )
-      !      END DO
-      !   END DO
-      !ELSE
-      !   DO k = 1,Neq
-      !      DO idm = 1,Ndim
+      !      end do
+      !   end do
+      !else
+      !   do k = 1,Neq
+      !      do idm = 1,Ndim
       !         indi = ind_asf + k
       !         indj = ind_ash + idm + (k - 1)*Ndim
       !         ! Tangent case
       !         elMat%Alq(ind_ff(indi),ind_fG(indj),iel) = elMat%Alq(ind_ff(indi),ind_fG(indj),iel) - NiNi*ng(idm)
-      !      END DO
-      !   END DO
+      !      end do
+      !   end do
       !ENDIF
 
 #ifdef VORTICITY
@@ -2352,7 +2457,7 @@ CONTAINS
       ! Third equation - VORTICITY MODEL
       !*****************************************************
       ! Vorticity equation
-      !! NON-TANGENT CASE FOR VORTICITY
+      !! NON-TANGENT case FOR VORTICITY
       i = 3
       indi = i + ind_asf
       ! Vorticity equation
@@ -2369,11 +2474,11 @@ CONTAINS
          DO idm = 1, Ndim
             indj = ind_ash + idm + (i - 1)*Ndim
             elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - &
-              &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
+            &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
          END DO
       END IF
-      !             ELSE
-      ! !! TANGENT CASE FOR VORTICITY
+      !             else
+      ! !! TANGENT case FOR VORTICITY
       !                ! Neumann for the vorticity equation
       !                ! Stabilization part
       !                i = 3
@@ -2381,18 +2486,18 @@ CONTAINS
       !                elMat%ALL(ind_ff(indi), ind_ff(indi), iel) = elMat%ALL(ind_ff(indi), ind_ff(indi), iel) - tau(i, i)*NiNi
       !                elMat%Alu(ind_ff(indi), ind_fe(indi), iel) = elMat%Alu(ind_ff(indi), ind_fe(indi), iel) + tau(i, i)*NiNi
       !                ! Gradient part
-      !                DO idm = 1, Ndim
+      !                do idm = 1, Ndim
       !                   indj = ind_ash + idm + (i - 1)*Ndim
       !                   elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - &
       !                     &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
-      !                END DO
+      !                end do
       !
-      !             END IF ! end old tangent case
+      !             end if ! end old tangent case
       !*****************************************************
       ! Fourth equation - VORTICITY MODEL
       !*****************************************************
       ! Potential equation
-                  !! NON-TANGENT CASE FOR POTENTIAL
+      !! NON-TANGENT case FOR POTENTIAL
       IF (switch%fixdPotLim) THEN
          !*****************************************
          ! Fixed potential on the limiter
@@ -2425,7 +2530,7 @@ CONTAINS
             elMat%Alq(ind_ff(indi), ind_fG(indk), iel) = elMat%Alq(ind_ff(indi), ind_fG(indk), iel) - kcoeff*NiNi/ufg(1)
             ! Non linear correction
             elMat%ALL(ind_ff(indi), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi), ind_ff(indj), iel) + &
-       &kcoeff*Qpr(idm, 1)*NiNi/ufg(1)**2
+            &kcoeff*Qpr(idm, 1)*NiNi/ufg(1)**2
             elMat%fh(ind_ff(indi), iel) = elMat%fh(ind_ff(indi), iel) + kcoeff*Qpr(idm, 1)*Ni/ufg(1)
          END DO
 
@@ -2435,7 +2540,7 @@ CONTAINS
          indi = ind_asf + i
          indj = ind_asf + j
          elMat%ALL(ind_ff(indi), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi), ind_ff(indj), iel) + &
-     &phys%etapar/phys%c2*NiNi*phys%Mref*phys%Potfloat
+         &phys%etapar/phys%c2*NiNi*phys%Mref*phys%Potfloat
 
          ! Diagonal part --> non linear part (\Gammma * \phi)
          ! \phi^(k+1)*\Gamma^k
@@ -2444,7 +2549,7 @@ CONTAINS
          indi = ind_asf + i
          indj = ind_asf + j
          elMat%ALL(ind_ff(indi), ind_ff(indj), iel) = elMat%ALL(ind_ff(indi), ind_ff(indj), iel) - &
-     &phys%etapar/phys%c2*NiNi*ufg(2)
+         &phys%etapar/phys%c2*NiNi*ufg(2)
          ! \phi^k*\Gamma^(k+1)
          i = 4
          j = 2
@@ -2457,8 +2562,8 @@ CONTAINS
 
          ! TODO: check if I need stabilization part
       END IF
-      !             ELSE
-      ! !! TANGENT CASE FOR POTENTIAL
+      !             else
+      ! !! TANGENT case FOR POTENTIAL
       !                ! Neumann for the potential equation
       !                ! Stabilization part
       !                i = 4
@@ -2466,12 +2571,12 @@ CONTAINS
       !                elMat%ALL(ind_ff(indi), ind_ff(indi), iel) = elMat%ALL(ind_ff(indi), ind_ff(indi), iel) - tau(i, i)*NiNi
       !                elMat%Alu(ind_ff(indi), ind_fe(indi), iel) = elMat%Alu(ind_ff(indi), ind_fe(indi), iel) + tau(i, i)*NiNi
       !                ! Gradient part
-      !                DO idm = 1, Ndim
+      !                do idm = 1, Ndim
       !                   indj = ind_ash + idm + (i - 1)*Ndim
       !                   elMat%Alq(ind_ff(indi), ind_fG(indj), iel) = elMat%Alq(ind_ff(indi), ind_fG(indj), iel) - &
       !                     &NiNi*(ng(idm)*diffiso(i, i) - bn*bg(idm)*diffani(i, i))
-      !                END DO
-      !             END IF ! end old tangent case
+      !                end do
+      !             end if ! end old tangent case
 
 #endif
 
@@ -2481,16 +2586,16 @@ CONTAINS
 
       SELECT CASE (bc)
 
-      CASE (bc_Bohm)
+       CASE (bc_Bohm)
          recycling_coeff = phys%Re
          puff_coeff = 0.
-      CASE (bc_BohmPump)
+       CASE (bc_BohmPump)
          recycling_coeff = phys%Re_pump
          puff_coeff = 0.
-      CASE (bc_BohmPuff)
+       CASE (bc_BohmPuff)
          recycling_coeff = 0.
          puff_coeff = phys%puff/simpar%refval_density/(Mesh%puff_area*phys%lscale**2)/(simpar%refval_diffusion)*phys%lscale
-      CASE DEFAULT
+       CASE DEFAULT
          WRITE (6, *) "Error: wrong boundary type"
          STOP
       END SELECT

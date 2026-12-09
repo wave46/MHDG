@@ -1389,6 +1389,8 @@ CONTAINS
 
    END SUBROUTINE gather_additional
 
+#endif
+
    SUBROUTINE reshape_transpose_permute(u_in, u_3d, neq, Nelems, Nnodesperelem)
       IMPLICIT NONE
       REAL*8, INTENT(IN)        :: u_in(:)
@@ -1487,6 +1489,7 @@ CONTAINS
       END DO
    END SUBROUTINE flatten_row_major_4D
 
+#ifdef PARALL
    SUBROUTINE reshape_permute_flatten(u_in, u_glob, dim1, dim2)
       IMPLICIT NONE
       REAL*8, INTENT(IN)        :: u_in(:)

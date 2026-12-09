@@ -14,14 +14,15 @@ SUBROUTINE READ_input()
    USE MPI_OMP, ONLY: MPIvar
    IMPLICIT NONE
 
-   LOGICAL                       :: driftdia,driftexb, axisym, steady,dotiming,psdtime,decoup,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt
+   LOGICAL                       :: driftdia,driftexb, axisym, steady,dotiming,psdtime,decoup,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt, reorder_matrix
+   LOGICAL                      :: rescale_matrix, rescale_mg_levels, coo_assembly
    LOGICAL                      :: ckeramp,saveNR,filter,saveTau,lstiming,fixdPotLim,dirivortcore,dirivortlim,convvort,logrho, printflux
    INTEGER                      :: thresh, difcor, tis, stab, pertini, init, order_2d
    INTEGER                       :: itmax, itrace, rest, istop, sollib, kspitrace,rprecond, Nrprecond, kspitmax, kspnorm, gmresres, mglevels, mgorder, mgcycletype, mgtypeform
    INTEGER                      :: uinput, printint, testcase, nrp
    INTEGER                      :: nts, tsw, freqdisp, freqsave, shockcp, limrho
    INTEGER                         :: shockcp_adapt, evaluator, param_est, difference, freq_t_adapt, freq_NR_adapt, quant_ind, n_quant_ind
-   REAL*8                       :: thr_ind, tol_est, osc_tol, osc_check
+   REAL*8                       :: thr_ind, tol_est, osc_tol, osc_check, theta
    INTEGER                      :: bcflags(1:10), ntor, ptor, npartor, bohmtypebc
    REAL*8                       :: dt0, R0, diff_n, diff_u, v_p, tau(1:5), tNr, tTM, div, Tbg
    REAL*8                       :: tfi, a, bohmth, bohm_energy_thresh, q, diffred, diffmin
@@ -39,10 +40,12 @@ SUBROUTINE READ_input()
    REAL*8                       :: heating_power, heating_dr, heating_dz, heating_sigmar, heating_sigmaz
    INTEGER                      :: heating_equation
    REAL*8                          :: exbdump, part_source, ener_source, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc
+   LOGICAL                         :: init_psi_profile
+   REAL*8                          :: init_psi_core, init_dpsi_n, init_dpsi_T, init_n_floor, init_E_floor
 
    ! Info for input and output
    CHARACTER(len=1000)          :: field_path, jtor_path, save_folder, geometry_path, puff_path
-   INTEGER                      :: field_dimensions(1:2), jtor_dimensions(1:2), puff_dimension
+   INTEGER                      :: field_dimensions(1:3), jtor_dimensions(1:2), puff_dimension
    LOGICAL                      :: field_from_grid, compute_from_flux, divide_by_2pi
 
    ! RMP and Ripple
@@ -67,9 +70,10 @@ SUBROUTINE READ_input()
    NAMELIST /MAGN_LST/ amp_rmp, nbCoils_rmp, torElongCoils_rmp, parite, nbRow, amp_ripple, nbCoils_ripple, triang, ellip ! RMP and Ripple
    NAMELIST /TIME_LST/ dt0, nts, tfi, tsw, tis
    NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, v_p, diff_nn,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, apply_trim, puff,cryopump_power,puff_slope, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,Zeff, Pohmic, Tbg, bcflags, bohmth,&
-   &bohm_energy_thresh, Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat, diagsource
+   &bohm_energy_thresh, Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat, diagsource,&
+   &init_psi_profile, init_psi_core, init_dpsi_n, init_dpsi_T, init_n_floor, init_E_floor
    NAMELIST /UTILS_LST/ PRINTint, printflux, dotiming, freqdisp, freqsave
-   NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,reorder_matrix, theta, mglevels, mgorder, mgcycletype, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
+   NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,reorder_matrix, rescale_matrix, rescale_mg_levels, coo_assembly, theta, mglevels, mgorder, mgcycletype, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
    &smther, jsweeps,&
    &novr, restr, prol, solve, fill, thrsol, smther2, jsweeps2, novr2, restr2, prol2, solve2, fill2, thrsol2, mlcycle,&
    &outer_sweeps, maxlevs, csize, aggr_prol, par_aggr_alg, aggr_ord, aggr_filter, mncrratio, athres,&
@@ -78,6 +82,17 @@ SUBROUTINE READ_input()
    ! Reading the file
    uinput = 100
    diagsource = 0.
+   rescale_matrix = .FALSE.
+   coo_assembly = .TRUE.
+   rescale_mg_levels = .FALSE.
+   field_dimensions = 0   ! (3) > 0 only for 3D field files (toroidal, R, Z)
+   ! case 85 psi-profile initialisation (off by default: uniform n = 3, E = 18)
+   init_psi_profile = .FALSE.
+   init_psi_core = 0.9
+   init_dpsi_n = 0.3
+   init_dpsi_T = 0.6
+   init_n_floor = 0.1
+   init_E_floor = 2.
    OPEN (uinput, file='param.txt', status='unknown')
    READ (uinput, SWITCH_LST)
    READ (uinput, INPUT_LST)
@@ -216,6 +231,12 @@ SUBROUTINE READ_input()
    phys%puff = puff
    phys%puff_slope = puff_slope
    phys%density_source = density_source
+   phys%init_psi_profile = init_psi_profile
+   phys%init_psi_core = init_psi_core
+   phys%init_dpsi_n = MAX(init_dpsi_n, 1.d-12)
+   phys%init_dpsi_T = MAX(init_dpsi_T, 1.d-12)
+   phys%init_n_floor = init_n_floor
+   phys%init_E_floor = init_E_floor
    phys%ener_source_e = ener_source_e
    phys%ener_source_ee = ener_source_ee
    phys%sigma_source = sigma_source
@@ -259,6 +280,9 @@ SUBROUTINE READ_input()
    lssolver%pctype = pctype
    lssolver%gmresres = gmresres
    lssolver%reorder_matrix = reorder_matrix
+   lssolver%rescale_matrix = rescale_matrix
+   lssolver%coo_assembly = coo_assembly
+   lssolver%rescale_mg_levels = rescale_mg_levels
    lssolver%theta = theta
    lssolver%mgorder = mgorder
    lssolver%mglevels = mglevels

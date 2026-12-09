@@ -64,6 +64,12 @@ CONTAINS
       INTEGER                   :: Ntorloc, N2d, Np1d, Np2d, Nfl
 #endif
 
+      IF (MPIvar%glob_id .EQ. 0) THEN
+         WRITE (*, *) "*************************************************"
+         WRITE (*, *) "*         ALLOCATING elemental MATRICES         *"
+         WRITE (*, *) "*************************************************"
+      END IF
+
       Neq = phys%Neq                      ! N. of equations
 #ifdef TOR3D
       Ndim = 3                             ! N. of dimensions

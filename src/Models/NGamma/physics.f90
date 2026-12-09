@@ -111,6 +111,7 @@ CONTAINS
       REAL*8, DIMENSION(:, :), INTENT(IN)  :: ua
       REAL*8, DIMENSION(:, :), INTENT(OUT) :: up
       REAL*8, DIMENSION(SIZE(up, 1))       :: dens
+      INTEGER                   :: i
 
 
       IF (switch%logrho) THEN
@@ -138,17 +139,17 @@ CONTAINS
    ! Split diffusion terms
    ! ******************************
    PURE SUBROUTINE compute_W2(U, W2, diff_n, diff_u)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8, INTENT(IN)        :: diff_n, diff_u
-      REAL*8, INTENT(OUT)       :: W2(:)
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8, INTENT(IN)           :: diff_n, diff_u
+      REAL*8, INTENT(OUT)          :: W2(:)
       W2 = 0.
       W2(1) = (diff_n - diff_u)*U(2)/U(1)
    END SUBROUTINE compute_W2
 
    PURE SUBROUTINE compute_dW2_dU(U, dW2_dU, diff_n, diff_u)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8, INTENT(IN)        :: diff_n, diff_u
-      REAL*8, INTENT(OUT)       :: dW2_dU(:, :)
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8, INTENT(IN)           :: diff_n, diff_u
+      REAL*8, INTENT(OUT)          :: dW2_dU(:, :)
       dW2_dU = 0.
       dW2_dU(1, 1) = -U(2)/(U(1)**2)
       dW2_dU(1, 2) = 1./U(1)
@@ -157,9 +158,9 @@ CONTAINS
    END SUBROUTINE compute_dW2_dU
 
    PURE SUBROUTINE jacobianMatrices(U, A)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8, INTENT(OUT)       :: A(:, :)
-      REAL*8                    :: dens
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8, INTENT(OUT)          :: A(:, :)
+      REAL*8                       :: dens
 
       A = 0.d0
       IF (switch%logrho) THEN
@@ -181,8 +182,8 @@ CONTAINS
    ! Jacobian matrix for face computations
    !****************************************
    SUBROUTINE jacobianMatricesFace(U, bn, An)
-      REAL*8, INTENT(IN)        :: U(:), bn
-      REAL*8, INTENT(OUT)       :: An(:, :)
+      REAL*8, INTENT(IN)           :: U(:), bn
+      REAL*8, INTENT(OUT)          :: An(:, :)
 
       An = 0.
       CALL jacobianMatrices(U, An)
@@ -190,8 +191,8 @@ CONTAINS
    END SUBROUTINE jacobianMatricesFace
 
    PURE SUBROUTINE logrhojacobianVector(U,Up,V)
-      REAL*8, INTENT(IN)        :: U(:),Up(:)
-      REAL*8, INTENT(OUT)       :: V(:)
+      REAL*8, INTENT(IN)           :: U(:),Up(:)
+      REAL*8, INTENT(OUT)          :: V(:)
 
       V = 0.d0
       V(1) = U(2)*U(1)/Up(1)
@@ -204,10 +205,10 @@ CONTAINS
    ! Set the perpendicular diffusion
    !****************************************
    SUBROUTINE setLocalDiff(xy, u, d_iso, d_ani)
-      REAL*8, INTENT(IN)        :: xy(:, :)
-      REAL*8, INTENT(IN)        :: u(:, :)
-      REAL*8, INTENT(OUT)       :: d_iso(:, :, :), d_ani(:, :, :)
-      REAL*8                    :: iperdiff(SIZE(d_iso, 3))
+      REAL*8, INTENT(IN)           :: xy(:, :)
+      REAL*8, INTENT(IN)           :: u(:, :)
+      REAL*8, INTENT(OUT)          :: d_iso(:, :, :), d_ani(:, :, :)
+      REAL*8                       :: iperdiff(SIZE(d_iso, 3))
 
       ! d_iso(Neq,Neq,Ngauss),d_ani(Neq,Neq,Ngauss)
       ! first index corresponds to the equation
@@ -268,12 +269,12 @@ CONTAINS
    ! Compute local diffusion in points
    !*******************************************
    SUBROUTINE computeIperDiffusion(X, u, ipdiff)
-      REAL*8, INTENT(IN)        :: X(:, :), u(:, :)
-      REAL*8, INTENT(OUT)       :: ipdiff(:)
-      REAL*8                    :: xcorn, ycorn, d, dref, maxamp
-      REAL*8                    :: rad(SIZE(X, 1))
-      REAL*8                    :: h, rhog
-      INTEGER                   :: g, opt
+      REAL*8, INTENT(IN)           :: X(:, :), u(:, :)
+      REAL*8, INTENT(OUT)          :: ipdiff(:)
+      REAL*8                       :: xcorn, ycorn, d, dref, maxamp
+      REAL*8                       :: rad(SIZE(X, 1))
+      REAL*8                       :: h, rhog
+      INTEGER                      :: g, opt
 
       ipdiff = 0.
 
@@ -328,9 +329,9 @@ CONTAINS
    ! Pinch term
    !***************************************
    PURE SUBROUTINE computePinch(b, psi, APinch)
-      REAL*8, INTENT(IN)        :: b(:), psi
-      REAL*8, INTENT(OUT)       :: APinch(:, :)
-      REAL*8                    :: v_p, bnorm(2)
+      REAL*8, INTENT(IN)           :: b(:), psi
+      REAL*8, INTENT(OUT)          :: APinch(:, :)
+      REAL*8                       :: v_p, bnorm(2)
 
       APinch = 0.
 
@@ -341,6 +342,8 @@ CONTAINS
       APinch(1, 1) = v_p*bnorm(2)
       APinch(1, 2) = v_p*(-bnorm(1))
 
+      APinch = 0.
+
    END SUBROUTINE computePinch
 
    ! ******************************
@@ -350,10 +353,10 @@ CONTAINS
    SUBROUTINE compute_RN(E, theta, RN)
       ! Compute the recycling coefficeint RN(E,theta) interpolating the TRIM data
       USE interpolation
-      REAL*8, INTENT(IN)        :: E, theta
-      REAL*8, INTENT(OUT)       :: RN
-      REAL*8                    :: E_clipped, theta_clipped
-      INTEGER                   :: ip, jp
+      REAL*8, INTENT(IN)           :: E, theta
+      REAL*8, INTENT(OUT)          :: RN
+      REAL*8                       :: E_clipped, theta_clipped
+      INTEGER                      :: ip, jp
 
       RN = 1.
 
@@ -368,9 +371,9 @@ CONTAINS
    END SUBROUTINE compute_RN
 
    SUBROUTINE compute_niz(U, niz)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8                    :: niz, U1, U3
-      REAL, PARAMETER           :: tol = 1e-10
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8                       :: niz, U1, U3
+      REAL, PARAMETER              :: tol = 1e-10
       U1 = U(1)
       U3 = U(3)
       IF (U1 < tol) U1 = tol
@@ -379,9 +382,9 @@ CONTAINS
    END SUBROUTINE compute_niz
 
    SUBROUTINE compute_dniz_dU(U, res)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8                    :: res(:), U1, U3
-      REAL, PARAMETER           :: tol = 1e-10
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8                       :: res(:), U1, U3
+      REAL, PARAMETER              :: tol = 1e-10
       U1 = U(1)
       U3 = U(3)
       IF (U1 < tol) U1 = tol
@@ -392,18 +395,18 @@ CONTAINS
    END SUBROUTINE compute_dniz_dU
 
    SUBROUTINE compute_nrec(U, nrec)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8                    :: nrec, U1
-      REAL, PARAMETER           :: tol = 1e-10
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8                       :: nrec, U1
+      REAL, PARAMETER              :: tol = 1e-10
       U1 = U(1)
       IF (U1 < tol) U1 = tol
       nrec = U1**2
    END SUBROUTINE compute_nrec
 
    SUBROUTINE compute_dnrec_dU(U, res)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8                    :: res(:), U1
-      REAL, PARAMETER           :: tol = 1e-10
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8                       :: res(:), U1
+      REAL, PARAMETER              :: tol = 1e-10
       U1 = U(1)
       IF (U1 < tol) U1 = tol
       res = 0.
@@ -411,9 +414,9 @@ CONTAINS
    END SUBROUTINE compute_dnrec_dU
 
    SUBROUTINE compute_fGammacx(U, fGammacx)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8                    :: fGammacx, U2, U3
-      REAL, PARAMETER           :: tol = 1e-10
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8                       :: fGammacx, U2, U3
+      REAL, PARAMETER              :: tol = 1e-10
       U2 = U(2)
       U3 = U(3)
       IF (U3 < tol) U3 = tol
@@ -421,9 +424,9 @@ CONTAINS
    END SUBROUTINE compute_fGammacx
 
    SUBROUTINE compute_dfGammacx_dU(U, res)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8                    :: res(:), U2, U3
-      REAL, PARAMETER           :: tol = 1e-10
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8                       :: res(:), U2, U3
+      REAL, PARAMETER              :: tol = 1e-10
       U2 = U(2)
       U3 = U(3)
       IF (U3 < tol) U3 = tol
@@ -433,9 +436,9 @@ CONTAINS
    END SUBROUTINE compute_dfGammacx_dU
 
    SUBROUTINE compute_fGammarec(U, fGammarec)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8                    :: fGammarec, U1, U2
-      REAL, PARAMETER           :: tol = 1e-10
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8                       :: fGammarec, U1, U2
+      REAL, PARAMETER              :: tol = 1e-10
       U1 = U(1)
       U2 = U(2)
       IF (U1 < tol) U1 = tol
@@ -443,9 +446,9 @@ CONTAINS
    END SUBROUTINE compute_fGammarec
 
    SUBROUTINE compute_dfGammarec_dU(U, res)
-      REAL*8, INTENT(IN)        :: U(:)
-      REAL*8                    :: res(:), U1, U2
-      REAL, PARAMETER           :: tol = 1e-10
+      REAL*8, INTENT(IN)           :: U(:)
+      REAL*8                       :: res(:), U1, U2
+      REAL, PARAMETER              :: tol = 1e-10
       U1 = U(1)
       U2 = U(2)
       IF (U1 < tol) U1 = tol
@@ -461,18 +464,18 @@ CONTAINS
    ! Compute the stabilization tensor tau
    !*******************************************
    SUBROUTINE computeTauGaussPoints(up, uc, b, n, iel, isext, xy, edge_length, tau)
-      REAL*8, INTENT(IN)        :: up(:), uc(:), b(:), n(:), xy(:)
-      REAL, INTENT(IN)          :: isext
-      REAL, INTENT(IN)          :: edge_length
-      INTEGER, INTENT(IN)       :: iel
-      REAL*8, INTENT(OUT)       :: tau(:, :)
-      INTEGER                   :: ndim
+      REAL*8, INTENT(IN)           :: up(:), uc(:), b(:), n(:), xy(:)
+      REAL, INTENT(IN)             :: isext
+      REAL, INTENT(IN)             :: edge_length
+      INTEGER, INTENT(IN)          :: iel
+      REAL*8, INTENT(OUT)          :: tau(:, :)
+      INTEGER                      :: ndim
 #ifdef NEUTRAL
-      REAL*8                    :: tau_aux(3), diff_iso(3, 3, 1), diff_ani(3, 3, 1)
+      REAL*8                       :: tau_aux(3), diff_iso(3, 3, 1), diff_ani(3, 3, 1)
 #else
-      REAL*8                    :: tau_aux(2), diff_iso(2, 2, 1), diff_ani(2, 2, 1)
+      REAL*8                       :: tau_aux(2), diff_iso(2, 2, 1), diff_ani(2, 2, 1)
 #endif
-      REAL*8                    :: bn, bn_perp, xyd(1, SIZE(xy)), uu(1, SIZE(uc))
+      REAL*8                       :: bn, bn_perp, xyd(1, SIZE(xy)), uu(1, SIZE(uc))
 
       tau = 0.
       ndim = SIZE(n)
@@ -516,8 +519,8 @@ CONTAINS
          IF (ABS(n(3)) > 0.1) THEN
             tau_aux = MAX(ABS((uc(2)/uc(1) + SQRT(phys%a))*bn), ABS((uc(2)/uc(1) - SQRT(phys%a))*bn))
             ! Poloidal face
-            tau_aux(1) = tau_aux(1) + phys%diff_n/refElPol%nDeg*mesh%elemSize(iel)
-            tau_aux(2) = tau_aux(2) + phys%diff_u/refElPol%nDeg*mesh%elemSize(iel)
+            tau_aux(1) = tau_aux(1) + phys%diff_n!/refElPol%nDeg*mesh%elemSize(iel)
+            tau_aux(2) = tau_aux(2) + phys%diff_u!/refElPol%nDeg*mesh%elemSize(iel)
 #ifdef NEUTRAL
             tau_aux(3) = phys%diff_nn/refElPol%nDeg*mesh%elemSize(iel)
 #endif
@@ -526,8 +529,8 @@ CONTAINS
             bn = dot_PRODUCT(b(1:2), n(1:2))
             tau_aux = MAX(ABS((uc(2)/uc(1) + SQRT(phys%a))*bn), ABS((uc(2)/uc(1) - SQRT(phys%a))*bn))
 
-            tau_aux(1) = tau_aux(1) + phys%diff_n!/edge_length*abs(bn_perp)!/refElPol%nDeg*mesh%elemSize(iel)
-            tau_aux(2) = tau_aux(2) + phys%diff_u!/edge_length*abs(bn_perp)!/refElPol%nDeg*mesh%elemSize(iel)
+            tau_aux(1) = tau_aux(1) + phys%diff_n!/edge_length*abs(bn_perp)/refElPol%nDeg!*mesh%elemSize(iel)
+            tau_aux(2) = tau_aux(2) + phys%diff_u!/edge_length*abs(bn_perp)/refElPol%nDeg!*mesh%elemSize(iel)
 #ifdef NEUTRAL
             tau_aux(3) = phys%diff_nn/refElPol%nDeg*mesh%elemSize(iel)
 #endif
@@ -548,12 +551,12 @@ CONTAINS
    END SUBROUTINE computeTauGaussPoints
 
    SUBROUTINE computeTauGaussPoints_matrix(up, uc, b, n, xy, isext, iel, tau)
-      REAL*8, INTENT(IN)        :: up(:), uc(:), b(:), n(:), xy(:), isext
-      REAL*8, INTENT(OUT)       :: tau(:, :)
-      INTEGER, INTENT(IN)       :: iel
-      REAL*8                    :: bn, bnorm
-      REAL*8                    :: U1, U2, U3, U4
-      REAL*8                    :: x, y
+      REAL*8, INTENT(IN)           :: up(:), uc(:), b(:), n(:), xy(:), isext
+      REAL*8, INTENT(OUT)          :: tau(:, :)
+      INTEGER, INTENT(IN)          :: iel
+      REAL*8                       :: bn, bnorm
+      REAL*8                       :: U1, U2, U3, U4
+      REAL*8                       :: x, y
 
       x = xy(1)
       y = xy(2)

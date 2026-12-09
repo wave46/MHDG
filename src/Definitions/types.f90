@@ -268,6 +268,13 @@ MODULE types
       REAL*8                    :: part_source ! Particle source for ITER
       REAL*8                    :: ener_source ! Particle source for ITER
       REAL*8                    :: density_source ! Density source for WEST (2D, case 52)
+      ! Case 85 initialisation as a function of the flux label psi (0 axis, 1 LCFS)
+      LOGICAL                   :: init_psi_profile ! use the psi profile (else uniform n = 3, E = 18)
+      REAL*8                    :: init_psi_core    ! core values (n = 3, E = 18) for psi <= init_psi_core
+      REAL*8                    :: init_dpsi_n      ! e-folding width in psi of the density outside psi_core
+      REAL*8                    :: init_dpsi_T      ! e-folding width in psi of the energies outside psi_core
+      REAL*8                    :: init_n_floor     ! density floor (normalised, 1 = 1e19 m^-3)
+      REAL*8                    :: init_E_floor     ! energy floor (normalised, T[eV] = 2/(3 Mref) E T0)
       REAL*8                    :: ener_source_e ! Ion energy source for WEST and ITER (2D, case 52 and 81)
       REAL*8                    :: ener_source_ee ! Electron source for WEST and ITER (2D, case 52 and 81)
       REAL*8                    :: sigma_source ! Sigma for the gaussian sources for WEST and ITER (2D, case 52 and 81)
@@ -386,7 +393,7 @@ MODULE types
       LOGICAL                   :: field_from_grid !if true, then reads equilibrium file n rectangular grid; if false - on nodes of the mesh
       LOGICAL                   :: compute_from_flux ! if components B_R, B_Z are computed from flux or not
       LOGICAL                   :: divide_by_2pi     ! correspondng to flux definition if it is needed to divide by 2pi or not
-      INTEGER                   :: field_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
+      INTEGER                   :: field_dimensions(1:3) ! dimensions of magnetic field files (2D WEST cases so far)
       INTEGER                   :: jtor_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
       INTEGER                   :: puff_dimension ! number of timeslices in the puff file
    END TYPE Inputs_type
@@ -505,6 +512,9 @@ MODULE types
       CHARACTER(len=20)         :: pctype     ! Preconditioner type
       INTEGER                   :: gmresres   ! Restart value for GMRES
       LOGICAL                   :: reorder_matrix
+      LOGICAL                   :: rescale_matrix ! Apply iterative PETSc matrix scaling
+      LOGICAL                   :: coo_assembly = .TRUE. ! PETSc matrices filled in COO format (pattern set once) instead of MatSetValues per row
+      LOGICAL                   :: rescale_mg_levels ! Equilibrate PETSc multigrid coarse levels
       REAL*8                    :: theta
       INTEGER                   :: mgorder   ! Polynomial order to use in the MultiGrid preconditioner
       INTEGER                   :: mglevels   ! Number of levels for the MultiGrid preconditioner
