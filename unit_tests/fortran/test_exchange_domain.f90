@@ -157,8 +157,7 @@ CONTAINS
     max_osc=-100.d0
     ir=5
     IF (.NOT.newton_mesh_refinement_requested()) ERROR STOP 'scheduled NR refinement skipped'
-    IF (next_newton_iteration(.TRUE.)/=1) ERROR STOP 'restart refinement did not reset NR'
-    ir=next_newton_iteration(.FALSE.)
+    ir=next_newton_iteration()
     CALL update_dumpnr()
     IF (ir/=6 .OR. ABS(numer%dumpnr-(.75d0+.25d0*TANH(4.d0)))>1.d-14) &
          ERROR STOP 'scheduled refinement must continue NR numbering and damping'
@@ -167,9 +166,9 @@ CONTAINS
     DO step=4,5
        ir=step
        IF (.NOT.newton_mesh_refinement_requested()) ERROR STOP 'oscillation refinement skipped'
-       IF (next_newton_iteration(.FALSE.)/=1) ERROR STOP 'oscillation recovery must restart NR, even on a scheduled iteration'
+       IF (next_newton_iteration()/=1) ERROR STOP 'oscillation recovery must restart NR, even on a scheduled iteration'
     ENDDO
-    ir=next_newton_iteration(.FALSE.)
+    ir=next_newton_iteration()
     CALL update_dumpnr()
     IF (ABS(numer%dumpnr-(.75d0+.25d0*TANH(-1.d0)))>1.d-14) ERROR STOP 'oscillation recovery lost step-1 damping'
     numer%dumpnr_min=1.d0

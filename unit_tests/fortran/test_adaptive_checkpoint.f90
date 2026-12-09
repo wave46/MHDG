@@ -98,24 +98,24 @@ CONTAINS
     errNR = 3.d-4
     physical_iterate_valid = .TRUE.
     IF (newton_refinement_required(errNR,.TRUE.,ir)) ERROR STOP 'iteration cap triggered divergence refinement'
-    IF (.NOT.accept_newton_update(result,.FALSE.)) ERROR STOP 'admissible capped pseudo-step rejected'
+    IF (.NOT.accept_newton_update(result)) ERROR STOP 'admissible capped pseudo-step rejected'
     IF (.NOT.result%iteration_limit_reached .OR. result%status%outcome/=solve_success) ERROR STOP 'capped step outcome'
     result = newton_result_t()
     ir = ir-1
-    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'accepted before the iteration cap'
+    IF (accept_newton_update(result)) ERROR STOP 'accepted before the iteration cap'
     ir = numer%nrp
     physical_iterate_valid = .FALSE.
-    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'accepted inadmissible capped iterate'
+    IF (accept_newton_update(result)) ERROR STOP 'accepted inadmissible capped iterate'
     IF (.NOT.newton_refinement_required(errNR,.FALSE.,ir)) ERROR STOP 'inadmissible iterate bypassed refinement'
     physical_iterate_valid = .TRUE.
     errNR = 2.d0*numer%div
-    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'accepted divergent capped iterate'
+    IF (accept_newton_update(result)) ERROR STOP 'accepted divergent capped iterate'
     IF (.NOT.newton_refinement_required(errNR,.TRUE.,ir)) ERROR STOP 'divergent iterate bypassed refinement'
     errNR = 3.d-4
     adapt%osc_adapt = .TRUE.
     adapt%osc_tol = -2.d0
     max_osc = -1.d0
-    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'cap bypassed oscillation recovery'
+    IF (accept_newton_update(result)) ERROR STOP 'cap bypassed oscillation recovery'
     adapt%osc_adapt = .FALSE.
     adapt%adaptivity = .FALSE.
     CALL schedule_half_step(11.d0,status,message)
@@ -123,7 +123,7 @@ CONTAINS
     ! The same adaptive schedule in physical time retains its existing floor rule.
     switch%psdtime = .FALSE.
     time%legacy_input = .FALSE.
-    IF (accept_newton_update(result,.FALSE.)) ERROR STOP 'physical step accepted an unconverged iterate'
+    IF (accept_newton_update(result)) ERROR STOP 'physical step accepted an unconverged iterate'
     CALL schedule_half_step(10.5d0,status,message)
     IF (status == 0 .OR. time%dt_next /= 0.5d0) ERROR STOP 'physical step entered diffusion recovery'
     time%dt_next = 1.5d0

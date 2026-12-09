@@ -730,7 +730,7 @@ CONTAINS
           RETURN
        ENDIF
 
-       IF (accept_newton_update(result,restart_refinement)) THEN
+       IF (accept_newton_update(result)) THEN
           CALL save_accepted_newton_solution()
           RETURN
        ENDIF
@@ -749,7 +749,7 @@ CONTAINS
           result%status = solver_status_t(solve_retry,0,'Predicted Newton solve requires mesh refinement')
           RETURN
        ENDIF
-       next_ir = next_newton_iteration(restart_refinement)
+       next_ir = next_newton_iteration()
        CALL update_newton_checkpoint_and_refine(result%status,accepted)
        IF (result%status%outcome /= solve_success) RETURN
 
@@ -1019,9 +1019,8 @@ CONTAINS
     CALL agree_solver_status(status)
   END SUBROUTINE check_newton_convergence
 
-  LOGICAL FUNCTION accept_newton_update(result,restart_refinement) RESULT(accepted)
+  LOGICAL FUNCTION accept_newton_update(result) RESULT(accepted)
     TYPE(newton_result_t), INTENT(INOUT) :: result
-    LOGICAL, INTENT(IN) :: restart_refinement
 
     accepted = .FALSE.
     IF (TRIM(numer%newton_convergence)=='update' .AND. errNR < numer%tNR) &
@@ -1030,8 +1029,7 @@ CONTAINS
 
     ! The caller has checked the update for finiteness and source-domain failures.
     ! An inexact pseudo-step may advance at the cap; independent recovery triggers take priority.
-    accepted = physical_iterate_valid .AND. errNR <= numer%div .AND. &
-         .NOT.restart_refinement .AND. .NOT.oscillation_refinement_requested()
+    accepted = physical_iterate_valid .AND. errNR <= numer%div .AND. .NOT.oscillation_refinement_requested()
     IF (accepted) THEN
        result%iteration_limit_reached = .TRUE.
        IF (MPIvar%glob_id == 0) WRITE(6,'(A,I0,A,ES12.5)') &
@@ -1183,11 +1181,10 @@ CONTAINS
     requested = adapt%adaptivity .AND. adapt%osc_adapt .AND. max_osc > adapt%osc_tol
   END FUNCTION oscillation_refinement_requested
 
-  INTEGER FUNCTION next_newton_iteration(restart_refinement) RESULT(next_ir)
-    LOGICAL, INTENT(IN) :: restart_refinement
+  INTEGER FUNCTION next_newton_iteration() RESULT(next_ir)
     ! Only a purely scheduled NR refinement continues the current Newton sequence.
     next_ir = ir + 1
-    IF (restart_refinement .OR. oscillation_refinement_requested()) next_ir = 1
+    IF (oscillation_refinement_requested()) next_ir = 1
   END FUNCTION next_newton_iteration
 
   LOGICAL FUNCTION newton_mesh_refinement_requested() RESULT(requested)
