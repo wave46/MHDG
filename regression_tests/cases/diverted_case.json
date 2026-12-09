@@ -9,6 +9,7 @@
     "optional": {
       "bootstrap_reference": "reference_bootstrap.h5",
       "baseline_reference": "reference_baseline.h5",
+      "newton_absolute_reference": "reference_newton_absolute.h5",
       "newton_incremental_reference": "reference_newton_incremental.h5",
       "transport_reference": "reference_transport.h5",
       "transport_short_reference": "reference_transport_short.h5",
@@ -66,6 +67,7 @@
     "impurity_n_short": {},
     "impurity_nw_short": {},
     "adaptive_source_short": {},
+    "newton_absolute": {},
     "newton_incremental": {}
   }
 }

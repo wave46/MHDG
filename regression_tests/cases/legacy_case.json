@@ -26,9 +26,7 @@
       ]
     },
     "bootstrap_fixed": {},
-    "baseline_warm": {
-      "parameter_overrides": {"bohm_momentum_always_include_diffusion": true}
-    },
+    "baseline_warm": {},
     "transport": {},
     "transport_short": {},
     "cold_step_impurity_off": {

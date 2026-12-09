@@ -168,7 +168,7 @@
         "profile": "cold_fixed_reference"
       }
     },
-    "baseline_warm": {
+    "warm_restart": {
       "extends": "plasma_baseline",
       "type": "warm_same_state",
       "description": "Reconverge the transport-off bootstrap with W radiation at 16 m2/s",
@@ -190,8 +190,12 @@
         "adaptivity": false
       }
     },
+    "baseline_warm": {
+      "extends": "warm_restart",
+      "parameter_overrides": {"bohm_momentum_always_include_diffusion": true}
+    },
     "transport_active": {
-      "extends": "baseline_warm",
+      "extends": "warm_restart",
       "transport": "transport_configuration",
       "parameter_overrides": {
         "transport_1d": true,
@@ -247,7 +251,7 @@
       }
     },
     "diffusion_recovery": {
-      "extends": "baseline_warm",
+      "extends": "warm_restart",
       "description": "Recover from a sharp diffusion cut and converge the backed-off target",
       "outputs": [],
       "require_diffusion_recovery": true,
@@ -261,7 +265,7 @@
       }
     },
     "adaptive_aligned": {
-      "extends": "baseline_warm",
+      "extends": "warm_restart",
       "description": "Converge on one coarse aligned mesh sized from the restart gradients",
       "require_refinement": true,
       "reference": "adaptive_aligned_reference",
@@ -279,7 +283,7 @@
       "comparison": {"method": "mesh_independent", "profile": "adaptive_aligned_reference", "direct_profile": "feature_converged"}
     },
     "stored_field": {
-      "extends": "baseline_warm",
+      "extends": "warm_restart",
       "description": "Converge using the stored magnetic/current fields with an independent reference",
       "reference": "stored_field_reference",
       "outputs": ["stored_field_reference"],
@@ -291,7 +295,7 @@
       "parameter_overrides": {"compute_from_flux": false, "field_direction_from_element_flux": false}
     },
     "source_relocation": {
-      "extends": "baseline_warm",
+      "extends": "warm_restart",
       "description": "Converge from the transport-off bootstrap with puff and pump in elements",
       "reference": "source_reference",
       "outputs": ["source_reference"],
@@ -396,7 +400,7 @@
       "comparison": {"method": "fixed_hdf5", "profile": "neutral_feature_race_step"}
     },
     "impurity_off": {
-      "extends": "baseline_warm",
+      "extends": "warm_restart",
       "description": "Converge from the W bootstrap with impurity radiation disabled",
       "impurity_configuration": null,
       "reference": "impurity_off_reference",
@@ -409,7 +413,7 @@
       "parameter_overrides": {"impurity_radiation": false}
     },
     "impurity_n": {
-      "extends": "baseline_warm",
+      "extends": "warm_restart",
       "description": "Converge from the W bootstrap with nitrogen radiation",
       "impurity_configuration": "impurity_n_configuration",
       "reference": "impurity_n_reference",
@@ -506,9 +510,15 @@
       },
       "adaptive_stages": ["single_step"]
     },
+    "newton_absolute": {
+      "extends": "warm_restart",
+      "description": "Reconverge the bootstrap with free-branch Bohm diffusion using absolute Newton",
+      "reference": "newton_absolute_reference",
+      "outputs": ["newton_absolute_reference"]
+    },
     "newton_incremental": {
-      "extends": "baseline_warm",
-      "description": "Repeat the warm restart using incremental Newton",
+      "extends": "newton_absolute",
+      "description": "Reconverge the bootstrap with free-branch Bohm diffusion using incremental Newton",
       "reference": "newton_incremental_reference",
       "outputs": ["newton_incremental_reference"],
       "comparison": {

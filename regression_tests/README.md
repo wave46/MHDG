@@ -145,16 +145,17 @@ them. The harness checks the saved activation, fractions, caps and core mode on
 the existing outputs. The Fortran `check-heat-flux-limiter` and
 `check-heat-flux-assembly` targets exercise the numerical heat laws directly.
 
-`newton_formulations` compares absolute and incremental Newton on the same
-fixed-mesh restart as `baseline_warm`, using its physics, damping and
-stopping controls. Both runs enable residual reporting and first-update snapshots;
-only the Newton formulation differs between them. One-iteration reconvergence
-is accepted. Run it with `check newton_formulations --build`.
-Diverted golden refresh produces `newton_incremental_reference` alongside the
-ordinary absolute baseline. Each repeat is compared with its own golden; the
-cross-formulation comparison uses the separate `newton_formulations` tolerances.
-The diverted full and refresh selections use this pair in place of the standalone
-warm check, so the absolute warm solve runs once per validation.
+`baseline_warm` restarts each bootstrap on its saved mesh with the same
+Bohm momentum diffusion, so the Newton update checks restart consistency.
+`newton_formulations` starts both formulations from the diverted bootstrap
+and weights momentum diffusion by the free Bohm branch. This change produces
+a measurable correction for the first-update and linear mismatch comparisons.
+The two formulations otherwise share the same inputs and solver controls.
+Run the pair with `check newton_formulations --build`.
+Diverted golden refresh produces `newton_absolute_reference` and
+`newton_incremental_reference` alongside the warm restart reference.
+Each repeat is compared with its own golden. The cross-formulation comparison
+uses the `newton_formulations` tolerances.
 The regression build observes the assembled mixed equations before damping
 through a private instrumented copy of the driver. Its own manifest records the
 observation source and executable hashes. The observer reuses the normal Makefile,
