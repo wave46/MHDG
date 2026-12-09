@@ -1,12 +1,42 @@
 MODULE solve_petsc
 #include "petsc/finclude/petsc.h"
+! PETSc >= 3.22 (Fortran): optional array arguments take PETSC_NULL_INTEGER_ARRAY /
+! PETSC_NULL_SCALAR_ARRAY; older versions use the scalar PETSC_NULL_INTEGER / PETSC_NULL_SCALAR
+#if PETSC_VERSION_LT(3,22,0)
+#define PETSC_NULL_INTEGER_ARRAY PETSC_NULL_INTEGER
+#define PETSC_NULL_SCALAR_ARRAY PETSC_NULL_SCALAR
+#endif
+! Direct solvers: MKL (C)PARDISO when PETSc has it (local Intel build), MUMPS otherwise (e.g. Pitagora)
+#if defined(PETSC_HAVE_MKL_CPARDISO)
+#define MHDG_LU_PAR MATSOLVERMKL_CPARDISO
+#else
+#define MHDG_LU_PAR MATSOLVERMUMPS
+#endif
+#if defined(PETSC_HAVE_MKL_PARDISO)
+#define MHDG_LU_SEQ MATSOLVERMKL_PARDISO
+#else
+#define MHDG_LU_SEQ MATSOLVERMUMPS
+#endif
    USE matrices_types
    USE types
    USE globals
    USE Petsc
    USE MPI_OMP, ONLY: MPIvar, OMPvar
+   USE, INTRINSIC               :: ISO_C_BINDING, ONLY: C_INTPTR_T, C_INT
 
    IMPLICIT NONE
+
+   ! MatSetPreallocationCOO has no Fortran stub in PETSc 3.18: call the C function directly
+   ! (A = the C Mat handle, i.e. the %v component of the Fortran Mat; 32-bit PetscInt build)
+   INTERFACE
+      FUNCTION c_MatSetPreallocationCOO(A, n, coo_i, coo_j) BIND(C, name='MatSetPreallocationCOO') RESULT(cerr)
+         IMPORT                 :: C_INTPTR_T, C_INT
+         INTEGER(C_INTPTR_T), VALUE :: A
+         INTEGER(C_INTPTR_T), VALUE :: n
+         INTEGER(C_INT)             :: coo_i(*), coo_j(*)
+         INTEGER(C_INT)             :: cerr
+      END FUNCTION c_MatSetPreallocationCOO
+   END INTERFACE
 
    TYPE PETSC_STRUC ! A type to store structures for the PETSC library
       Mat                                :: matK          ! sparse matrix for PETSC
@@ -35,8 +65,13 @@ MODULE solve_petsc
       Mat, ALLOCATABLE          :: matKt(:)                  ! permuted operators per level, 0:nl-1
       Mat, ALLOCATABLE          :: matPt(:), matRt(:)        ! permuted transfer operators, 1:nl-1
       LOGICAL                   :: mg_perm_built = .FALSE.
-      LOGICAL                   :: mg_toroidal_lines = .FALSE.
+      LOGICAL                   :: mg_identity_fine = .FALSE.
       INTEGER                   :: permutation_time_it
+      ! COO assembly (lssolver%coo_assembly): pattern set once per mesh / per permutation
+      LOGICAL                   :: coo_ready = .FALSE.       ! matK COO pattern set
+      LOGICAL                   :: coo_perm_ready = .FALSE.  ! matKperm COO pattern (permuted indices) set
+      Vec                       :: scal_r, scal_c            ! scaling of the current solve (original ordering)
+      LOGICAL                   :: scal_valid = .FALSE., scal_alloc = .FALSE.
 
    END TYPE PETSC_STRUC
 
@@ -60,14 +95,15 @@ CONTAINS
       !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-log_view', '', ierr); CHKERRA(ierr)
       !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-ksp_monitor_true_residual', 'ascii:ksp_residual.log', ierr); CHKERRA(ierr)
       ! Per-level residual logs: use to see whether the coarse solve or a specific level's smoother is stalling.
-      !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_levels_1_ksp_view', 'ascii:mg_coarse_residual.log', ierr); CHKERRA(ierr)
-      !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_levels_1_ksp_monitor_true_residual', 'ascii:mg_level1_residual.log', ierr); CHKERRA(ierr)
-      !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_levels_2_ksp_monitor_true_residual', 'ascii:mg_level2_residual.log', ierr); CHKERRA(ierr)
-      !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_levels_3_ksp_monitor_true_residual', 'ascii:mg_level3_residual.log', ierr); CHKERRA(ierr)
+      CALL PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-hdg_strength_histogram', '', ierr); CHKERRA(ierr)
+      CALL PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_levels_1_ksp_view', 'ascii:mg_level1_view.log', ierr); CHKERRA(ierr)
+      CALL PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_coarse_ksp_monitor_true_residual', 'ascii:mg_coarse_residual.log', ierr); CHKERRA(ierr)
+      CALL PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_levels_1_ksp_monitor_true_residual', 'ascii:mg_level1_residual.log', ierr); CHKERRA(ierr)
+      CALL PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_levels_2_ksp_monitor_true_residual', 'ascii:mg_level2_residual.log', ierr); CHKERRA(ierr)
+      CALL PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_levels_3_ksp_monitor_true_residual', 'ascii:mg_level3_residual.log', ierr); CHKERRA(ierr)
       !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-on_error_attach_debugger', 'true', ierr); CHKERRA(ierr)
       !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-start_in_debugger', 'true', ierr); CHKERRA(ierr)
       !call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mat_no_inode', '', ierr); CHKERRA(ierr)
-      CALL PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mg_toroidal_line_smoother', 'true', ierr); CHKERRA(ierr)
       IF (.NOT. initialized) THEN
          CALL PetscInitialize(ierr); CHKERRA(ierr)
          !call petscinitializenoarguments(ierr) ! Default communicator = MPI_COMM_WORLD
@@ -142,6 +178,10 @@ CONTAINS
       matPETSC%loc2glob = matK%loc2glob
 
       IF (matK%start) THEN
+         matPETSC%coo_ready = .FALSE.
+         matPETSC%coo_perm_ready = .FALSE.
+         ! new system: no scaling computed for it yet (a previous one may be of another mesh)
+         matPETSC%scal_valid = .FALSE.
          matPETSC%residue = 0
          matPETSC%its = 1
          matPETSC%its_recompute_prec = 1
@@ -258,7 +298,7 @@ CONTAINS
    ! instance of the matrix
    !***********************************************
    SUBROUTINE build_mat_PETSC(matPETSC)
-      TYPE(PETSC_STRUC), INTENT(IN)         :: matPETSC
+      TYPE(PETSC_STRUC), INTENT(INOUT)      :: matPETSC
       PetscErrorCode            :: ierr
       PetscInt                  :: one = 1, r, rr, row_nnz
       PetscInt, ALLOCATABLE     :: loc2glob_petsc(:)
@@ -272,6 +312,19 @@ CONTAINS
       IF (lssolver%timing) THEN
          CALL cpu_TIME(tps)
          CALL system_CLOCK(cks, clock_rate)
+      END IF
+
+      IF (lssolver%coo_assembly) THEN
+         ! COO: the sparsity pattern is handed to PETSc once, then each call only copies the values
+         IF (.NOT. matPETSC%coo_ready) CALL set_coo_pattern_matK(matPETSC)
+         CALL MatSetValuesCOO(matPETSC%matK, matPETSC%vals_matK, INSERT_VALUES, ierr); CHKERRA(ierr)
+         IF (lssolver%timing) THEN
+            CALL cpu_TIME(tpe)
+            CALL system_CLOCK(cke, clock_rate)
+            timing%rlstime2 = timing%rlstime2 + (cke - cks)/REAL(clock_rate)
+            timing%clstime2 = timing%clstime2 + tpe - tps
+         END IF
+         RETURN
       END IF
 
       ALLOCATE (loc2glob_petsc(matPETSC%n))
@@ -310,6 +363,134 @@ CONTAINS
 
    END SUBROUTINE build_mat_PETSC
 
+   !***********************************************
+   ! COO assembly helpers (lssolver%coo_assembly)
+   ! The sparsity pattern of the HDG trace matrix does not change between Newton iterations:
+   ! it is handed to PETSc once (MatSetPreallocationCOO), then every assembly is a single
+   ! MatSetValuesCOO call that scatters the CSR values into place.
+   !***********************************************
+   ! global (original numbering, 0-based) row/column of every entry of the MHDG CSR -> matK pattern
+   SUBROUTINE set_coo_pattern_matK(matPETSC)
+      TYPE(PETSC_STRUC), INTENT(INOUT) :: matPETSC
+      INTEGER(C_INT), ALLOCATABLE      :: ci(:), cj(:)
+      INTEGER                          :: r, k
+      INTEGER(C_INT)                   :: cerr
+      PetscErrorCode                   :: ierr
+      ALLOCATE (ci(matPETSC%nnz), cj(matPETSC%nnz))
+      DO r = 1, matPETSC%n
+         DO k = matPETSC%rowptr(r), matPETSC%rowptr(r + 1) - 1
+            ci(k) = matPETSC%loc2glob(r) - 1
+            cj(k) = matPETSC%cols(k) - 1
+         END DO
+      END DO
+      cerr = c_MatSetPreallocationCOO(matPETSC%matK%v, INT(matPETSC%nnz, C_INTPTR_T), ci, cj)
+      IF (cerr .NE. 0) THEN
+         WRITE (6, *) 'MatSetPreallocationCOO (matK) failed, error ', cerr
+         CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+      END IF
+      DEALLOCATE (ci, cj)
+      matPETSC%coo_ready = .TRUE.
+   END SUBROUTINE set_coo_pattern_matK
+
+   ! the same entries with the permuted (new) global numbering is_num -> matKperm pattern
+   SUBROUTINE set_coo_pattern_matKperm(matPETSC)
+      TYPE(PETSC_STRUC), INTENT(INOUT) :: matPETSC
+      INTEGER(C_INT), ALLOCATABLE      :: ci(:), cj(:)
+      PetscInt, ALLOCATABLE            :: uniq(:)
+      INTEGER, ALLOCATABLE             :: slot(:), newnum(:)
+      PetscInt                         :: rstart, rend, Mg, Ng, nu, k, r
+      PetscInt, POINTER                :: inum(:)
+      PetscScalar, POINTER             :: va(:)
+      Vec                              :: numv, loc
+      IS                               :: is_from
+      VecScatter                       :: sct
+      PetscErrorCode                   :: ierr
+      INTEGER(C_INT)                   :: cerr
+
+      ! new number of every original row, stored in a parallel vector (original layout)
+      CALL VecDuplicate(matPETSC%rhs_vec, numv, ierr); CHKERRA(ierr)
+      CALL VecGetOwnershipRange(numv, rstart, rend, ierr); CHKERRA(ierr)
+      CALL ISGetIndicesF90(matPETSC%is_num, inum, ierr); CHKERRA(ierr)
+      CALL VecGetArrayF90(numv, va, ierr); CHKERRA(ierr)
+      DO k = 1, rend - rstart
+         va(k) = REAL(inum(k), 8)
+      END DO
+      CALL VecRestoreArrayF90(numv, va, ierr); CHKERRA(ierr)
+      CALL ISRestoreIndicesF90(matPETSC%is_num, inum, ierr); CHKERRA(ierr)
+
+      ! distinct original indices used by the local CSR (rows and columns)
+      CALL MatGetSize(matPETSC%matK, Mg, Ng, ierr); CHKERRA(ierr)
+      ALLOCATE (slot(0:Mg - 1)); slot = 0
+      DO r = 1, matPETSC%n
+         slot(matPETSC%loc2glob(r) - 1) = 1
+      END DO
+      DO k = 1, matPETSC%nnz
+         slot(matPETSC%cols(k) - 1) = 1
+      END DO
+      nu = COUNT(slot .EQ. 1)
+      ALLOCATE (uniq(MAX(nu, 1))); nu = 0
+      DO k = 0, Mg - 1
+         IF (slot(k) .EQ. 1) THEN
+            nu = nu + 1; uniq(nu) = k; slot(k) = nu
+         END IF
+      END DO
+
+      ! gather their new numbers
+      CALL ISCreateGeneral(PETSC_COMM_SELF, nu, uniq, PETSC_COPY_VALUES, is_from, ierr); CHKERRA(ierr)
+      CALL VecCreateSeq(PETSC_COMM_SELF, nu, loc, ierr); CHKERRA(ierr)
+      CALL VecScatterCreate(numv, is_from, loc, PETSC_NULL_IS, sct, ierr); CHKERRA(ierr)
+      CALL VecScatterBegin(sct, numv, loc, INSERT_VALUES, SCATTER_FORWARD, ierr); CHKERRA(ierr)
+      CALL VecScatterEnd(sct, numv, loc, INSERT_VALUES, SCATTER_FORWARD, ierr); CHKERRA(ierr)
+      ALLOCATE (newnum(MAX(nu, 1)))
+      CALL VecGetArrayF90(loc, va, ierr); CHKERRA(ierr)
+      DO k = 1, nu
+         newnum(k) = NINT(va(k))
+      END DO
+      CALL VecRestoreArrayF90(loc, va, ierr); CHKERRA(ierr)
+      CALL VecScatterDestroy(sct, ierr); CHKERRA(ierr)
+      CALL VecDestroy(loc, ierr); CHKERRA(ierr)
+      CALL ISDestroy(is_from, ierr); CHKERRA(ierr)
+      CALL VecDestroy(numv, ierr); CHKERRA(ierr)
+
+      ALLOCATE (ci(matPETSC%nnz), cj(matPETSC%nnz))
+      DO r = 1, matPETSC%n
+         DO k = matPETSC%rowptr(r), matPETSC%rowptr(r + 1) - 1
+            ci(k) = newnum(slot(matPETSC%loc2glob(r) - 1))
+            cj(k) = newnum(slot(matPETSC%cols(k) - 1))
+         END DO
+      END DO
+      cerr = c_MatSetPreallocationCOO(matPETSC%matKperm%v, INT(matPETSC%nnz, C_INTPTR_T), ci, cj)
+      IF (cerr .NE. 0) THEN
+         WRITE (6, *) 'MatSetPreallocationCOO (matKperm) failed, error ', cerr
+         CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+      END IF
+      DEALLOCATE (ci, cj, slot, uniq, newnum)
+      matPETSC%coo_perm_ready = .TRUE.
+   END SUBROUTINE set_coo_pattern_matKperm
+
+   ! matKperm = P (D_r A D_c) P^T directly from the CSR values (replaces MatCreateSubMatrix)
+   SUBROUTINE fill_matKperm_coo(matPETSC)
+      TYPE(PETSC_STRUC), INTENT(INOUT) :: matPETSC
+      Vec                              :: rp, cp
+      VecScatter                       :: sc
+      PetscErrorCode                   :: ierr
+      IF (.NOT. matPETSC%coo_perm_ready) CALL set_coo_pattern_matKperm(matPETSC)
+      CALL MatSetValuesCOO(matPETSC%matKperm, matPETSC%vals_matK, INSERT_VALUES, ierr); CHKERRA(ierr)
+      IF (matPETSC%scal_valid) THEN
+         CALL hdg_create_vec_scatter(matPETSC%is_num, matPETSC%rhs_vec, matPETSC%rhs_vec_perm, sc, ierr); CHKERRA(ierr)
+         CALL VecDuplicate(matPETSC%rhs_vec_perm, rp, ierr); CHKERRA(ierr)
+         CALL VecDuplicate(matPETSC%rhs_vec_perm, cp, ierr); CHKERRA(ierr)
+         CALL VecScatterBegin(sc, matPETSC%scal_r, rp, INSERT_VALUES, SCATTER_FORWARD, ierr); CHKERRA(ierr)
+         CALL VecScatterEnd(sc, matPETSC%scal_r, rp, INSERT_VALUES, SCATTER_FORWARD, ierr); CHKERRA(ierr)
+         CALL VecScatterBegin(sc, matPETSC%scal_c, cp, INSERT_VALUES, SCATTER_FORWARD, ierr); CHKERRA(ierr)
+         CALL VecScatterEnd(sc, matPETSC%scal_c, cp, INSERT_VALUES, SCATTER_FORWARD, ierr); CHKERRA(ierr)
+         CALL MatDiagonalScale(matPETSC%matKperm, rp, cp, ierr); CHKERRA(ierr)
+         CALL VecDestroy(rp, ierr); CHKERRA(ierr)
+         CALL VecDestroy(cp, ierr); CHKERRA(ierr)
+         CALL VecScatterDestroy(sc, ierr); CHKERRA(ierr)
+      END IF
+   END SUBROUTINE fill_matKperm_coo
+
    SUBROUTINE setup_permuted_system(matPETSC)
       TYPE(PETSC_STRUC), INTENT(INOUT) :: matPETSC
       PetscErrorCode                   :: ierr
@@ -327,6 +508,11 @@ CONTAINS
       CALL MatCreateSubMatrix(matPETSC%matK, matPETSC%is_perm, matPETSC%is_perm, MAT_INITIAL_MATRIX, matPETSC%matKperm, ierr); CHKERRA(ierr)
       CALL MatSetBlockSize(matPETSC%matKperm, phys%neq, ierr); CHKERRA(ierr)
       CALL MatCreateVecs(matPETSC%matKperm, matPETSC%solPETSC_vec_perm, matPETSC%rhs_vec_perm, ierr); CHKERRA(ierr)
+      IF (lssolver%coo_assembly) THEN
+         ! permuted COO pattern, then refill: same values as the submatrix just extracted
+         matPETSC%coo_perm_ready = .FALSE.
+         CALL fill_matKperm_coo(matPETSC)
+      END IF
       CALL KSPSetOperators(matPETSC%ksp, matPETSC%matKperm, matPETSC%matKperm, ierr); CHKERRA(ierr)
       matPETSC%permutation_time_it = time%it
 
@@ -348,28 +534,7 @@ CONTAINS
       PCType                           :: pc_type
       PetscViewerAndFormat             :: vf
       PetscErrorCode                   :: ierr
-      PetscBool                        :: line_option, option_set
       CHARACTER(LEN=128)        :: prefix
-
-      IF (lssolver%rescale_mg_levels) THEN
-         IF (MPIvar%glob_id .EQ. 0) WRITE (*, *) 'rescale_mg_levels is not supported by this PETSc solver.'
-         CALL MPI_Abort(PETSC_COMM_WORLD, 1, ierr)
-      END IF
-
-      line_option = PETSC_FALSE
-      CALL PetscOptionsGetBool(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-mg_toroidal_line_smoother', &
-         line_option, option_set, ierr); CHKERRA(ierr)
-      matPETSC%mg_toroidal_lines = line_option
-      IF (matPETSC%mg_toroidal_lines) THEN
-         IF (lssolver%pctype .NE. 'PCMG' .OR. .NOT. lssolver%reorder_matrix) THEN
-            WRITE (*, *) 'Toroidal line smoothing requires PCMG and level reordering.'
-            CALL MPI_Abort(PETSC_COMM_WORLD, 1, ierr)
-         END IF
-#ifndef TOR3D
-         WRITE (*, *) 'Toroidal line smoothing requires a TOR3D build.'
-         CALL MPI_Abort(PETSC_COMM_WORLD, 1, ierr)
-#endif
-      END IF
 
       ! Set solver and preconditioner type from param.txt
       CALL set_ksp_pc_type(ksp_type, pc_type)
@@ -390,9 +555,13 @@ CONTAINS
       CALL PCSetType(matPETSC%pc, pc_type, ierr); CHKERRA(ierr)
 
       IF (lssolver%pctype .EQ. 'PCLU') THEN
-         CALL PCFactorSetMatSolverType(matPETSC%pc, MATSOLVERMUMPS, ierr)
-         !call PCFactorSetMatSolverType(matPETSC%pc,  MATSOLVERMKL_CPARDISO, ierr)
+#ifndef PARALL
+         CALL PCFactorSetMatSolverType(matPETSC%pc, MHDG_LU_SEQ, ierr); CHKERRA(ierr)
+#else
+         CALL PCFactorSetMatSolverType(matPETSC%pc, MHDG_LU_PAR, ierr); CHKERRA(ierr)
+#endif
       END IF
+
 
 #ifdef TEMPERATURE
       IF (lssolver%pctype .EQ. 'PCFIELDSPLIT') THEN
@@ -520,53 +689,15 @@ CONTAINS
       END IF
 
       reorder = .FALSE.
-      scaling = .FALSE.
-
-      IF (reorder) THEN
-         ! Build globally RCM-permuted matrix
-         IF (mpivar%glob_id .EQ. 0) WRITE (*,*) '----- PETSC IS COMPUTING RCM MATRIX PERMUTATION -----'
-         CALL GlobalRCM_MPIAIJ(matPetsc%matK, matPetsc%matKrcm, isrow, iscol, ierr)
-         CHKERRQ(ierr)
-
-         /* Get RCM ordering */
-         CALL MatGetOrdering(matPetsc%matK, MATORDERINGRCM, isrow, iscol, ierr); CHKERRQ(ierr)
-
-         /* Apply the global permutation */
-         CALL MatPermute(matPetsc%matK, isrow, iscol, matPetsc%matKrcm, ierr); CHKERRQ(ierr)
-
-         CALL MatDestroy(matPetsc%matK, ierr); CHKERRQ(ierr)
-         matPetsc%matK = matPetsc%matKrcm
-
-         /* Permute RHS */
-
-         ! Create reordered RHS
-         CALL VecDuplicate(matPetsc%rhs_vec, brcm, ierr)
-         CHKERRQ(ierr)
-
-         CALL VecScatterCreate(matPetsc%rhs_vec, isrow, brcm, PETSC_NULL_IS, scat, ierr)
-         CHKERRQ(ierr)
-
-         CALL VecScatterBegin(scat, matPetsc%rhs_vec, brcm, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-         CHKERRQ(ierr)
-
-         CALL VecScatterEnd(scat, matPetsc%rhs_vec, brcm, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-         CHKERRQ(ierr)
-
-         IF (mpivar%glob_id .EQ. 0) WRITE (*,*) '----- PETSC HAS FINISHED COMPUTING RCM MATRIX PERMUTATION -----'
-
-
-      END IF
+      scaling = lssolver%rescale_matrix
+      matPETSC%scal_valid = .FALSE.
 
       IF (scaling) THEN
          CALL iterative_scaling(c)
       END IF
 
       permutation_rebuilt = .FALSE.
-      IF (lssolver%reorder_matrix .AND. &
-         (lssolver%pctype .EQ. 'PCASM' .OR. lssolver%pctype .EQ. 'PCMG' .OR. &
-         lssolver%pctype .EQ. 'PCFIELDSPLIT')) THEN
+      IF (lssolver%reorder_matrix .AND. (lssolver%pctype .EQ. 'PCASM' .OR. lssolver%pctype .EQ. 'PCMG' .OR. lssolver%pctype .EQ. 'PCFIELDSPLIT')) THEN
          IF (time%it .NE. matPETSC%permutation_time_it) THEN
             CALL KSPDestroy(matPETSC%ksp, ierr); CHKERRA(ierr)
             CALL destroy_MG_level_operators(matPETSC)
@@ -585,21 +716,24 @@ CONTAINS
       ! Set or not the initial guess to zero
       IF ((.NOT. lssolver%igz) .AND. (lssolver%kspmethd .NE. 'KSPPREONLY')) THEN
          CALL KSPSetInitialGuessNonzero(matPETSC%ksp, PETSC_TRUE, ierr); CHKERRA(ierr)
+         IF (scaling) THEN
+            CALL VecPointwiseDivide(matPETSC%solPETSC_vec, matPETSC%solPETSC_vec, c, ierr); CHKERRA(ierr)
+         END IF
       END IF
 
       ! Reuse or not preconditioner
-      IF (permutation_rebuilt) THEN
+      IF (permutation_rebuilt .OR. (matK%start .AND. scaling)) THEN
          CALL KSPSetReusePreconditioner(matPETSC%ksp, PETSC_FALSE, ierr); CHKERRA(ierr)
       ELSE
          CALL set_preconditioner_reuse(matPETSC%ksp, ir, verbose=.TRUE.)
       END IF
 
       IF (lssolver%pctype .EQ. 'PCASM') THEN
-         CALL set_ASM_preconditioner_reuse(matPETSC, ir, permutation_rebuilt)
+         CALL set_ASM_preconditioner_reuse(matPETSC, ir, permutation_rebuilt .OR. (matK%start .AND. scaling))
       END IF
 
       IF (lssolver%pctype .EQ. 'PCMG') THEN
-         CALL set_MG_preconditioner_reuse(matPETSC, ir, permutation_rebuilt)
+         CALL set_MG_preconditioner_reuse(matPETSC, ir, permutation_rebuilt .OR. (matK%start .AND. scaling))
       END IF
 
       IF(lssolver%pctype .EQ. 'PCASM' .OR. lssolver%pctype .EQ. 'PCMG' .OR. lssolver%pctype .EQ. 'PCFIELDSPLIT') THEN
@@ -612,13 +746,17 @@ CONTAINS
             END IF
 
             ! A newly built permutation already has current matrix and level operators.
-            IF (.NOT. matK%start .AND. .NOT. permutation_rebuilt) THEN
-               CALL MatCreateSubMatrix(matPetsc%matk, matPetsc%is_perm, matPetsc%is_perm, MAT_REUSE_MATRIX, matPETSC%matKperm, ierr); CHKERRA(ierr)
+            IF ((.NOT. matK%start .OR. scaling) .AND. .NOT. permutation_rebuilt) THEN
+               IF (lssolver%coo_assembly) THEN
+                  CALL fill_matKperm_coo(matPETSC)
+               ELSE
+                  CALL MatCreateSubMatrix(matPetsc%matk, matPetsc%is_perm, matPetsc%is_perm, MAT_REUSE_MATRIX, matPETSC%matKperm, ierr); CHKERRA(ierr)
+               END IF
 
                ! Level operators follow the outer preconditioner reuse policy (lssolver%rprecond)
                IF (lssolver%pctype .EQ. 'PCMG') THEN
                   CALL PCGetReusePreconditioner(matPETSC%pc, reuse_pc, ierr); CHKERRA(ierr)
-                  IF (.NOT. reuse_pc) CALL refresh_MG_level_operators(matPETSC)
+                  IF (.NOT. reuse_pc .OR. (matK%start .AND. scaling)) CALL refresh_MG_level_operators(matPETSC)
                END IF
             END IF
 
@@ -657,6 +795,12 @@ CONTAINS
 
             CALL VecScatterDestroy(sc, ierr); CHKERRA(ierr)
          ELSE
+            IF (lssolver%pctype .EQ. 'PCMG' .AND. lssolver%rescale_mg_levels) THEN
+               CALL PCGetReusePreconditioner(matPETSC%pc, reuse_pc, ierr); CHKERRA(ierr)
+               IF ((.NOT. matK%start .AND. .NOT. reuse_pc) .OR. (matK%start .AND. scaling)) THEN
+                  CALL refresh_MG_level_operators(matPETSC)
+               END IF
+            END IF
             CALL KSPSolve(matPETSC%ksp, matPetsc%rhs_vec, matPetsc%solPETSC_vec, ierr)
          END IF
       ELSE
@@ -686,14 +830,9 @@ CONTAINS
          CHKERRQ(ierr)
       END IF
 
-      IF (scaling) THEN
-         ! Rescale the solution back to the original system
-         CALL VecPointwiseMult(matPETSC%solPETSC_vec, matPETSC%solPETSC_vec, c, ierr); CHKERRA(ierr)
-      END IF
-
       ! Get the number of iterations and the reason for convergence
       CALL reused_preconditioner(ir, reused)
-      IF (permutation_rebuilt) reused = .FALSE.
+      IF (permutation_rebuilt .OR. (matK%start .AND. scaling)) reused = .FALSE.
 
       CALL KSPGetIterationNumber(matPETSC%ksp, matPETSC%its, ierr); CHKERRA(ierr)
       CALL KSPGetConvergedReason(matPETSC%ksp, matPETSC%convergedReason, ierr); CHKERRA(ierr)
@@ -704,6 +843,12 @@ CONTAINS
 
       ! Compute the unpreconditioned relative residue
       CALL compute_residue
+
+      IF (scaling) THEN
+         ! Rescale the solution back to the original system
+         CALL VecPointwiseMult(matPETSC%solPETSC_vec, matPETSC%solPETSC_vec, c, ierr); CHKERRA(ierr)
+         CALL VecDestroy(c, ierr); CHKERRA(ierr)
+      END IF
 
       IF (lssolver%timing) THEN
          CALL cpu_TIME(tpe_total)
@@ -1303,14 +1448,14 @@ CONTAINS
       CALL KSPSetType(subksps(1), KSPPREONLY, ierr); CHKERRA(ierr)
       CALL KSPGetPC(subksps(1), subpc, ierr); CHKERRA(ierr)
       CALL PCSetType(subpc, PCLU, ierr); CHKERRA(ierr)
-      CALL PCFactorSetMatSolverType(subpc,  MATSOLVERMUMPS, ierr); CHKERRA(ierr)
+      CALL PCFactorSetMatSolverType(subpc,  MHDG_LU_PAR, ierr); CHKERRA(ierr)
       !call PCFactorSetMatSolverType(subpc,  MATSOLVERMKL_CPARDISO, ierr); CHKERRA(ierr)
 
       ! Energy split
       CALL KSPSetType(subksps(2), KSPPREONLY, ierr); CHKERRA(ierr)
       CALL KSPGetPC(subksps(2), subpc, ierr); CHKERRA(ierr)
       CALL PCSetType(subpc, PCLU, ierr); CHKERRA(ierr)
-      CALL PCFactorSetMatSolverType(subpc,  MATSOLVERMUMPS, ierr); CHKERRA(ierr)
+      CALL PCFactorSetMatSolverType(subpc,  MHDG_LU_PAR, ierr); CHKERRA(ierr)
       !call PCFactorSetMatSolverType(subpc,  MATSOLVERMKL_CPARDISO, ierr); CHKERRA(ierr)
 
       ! call PCASMGetSubKSP(subpc, n_local, first_local, PETSC_NULL_KSP, ierr); CHKERRA(ierr)
@@ -1449,6 +1594,7 @@ CONTAINS
       PetscErrorCode                   :: ierr
       KSP                              :: ksp_smooth, ksp_coarse
       PC                               :: innerpc, pc_coarse
+      PetscInt                         :: first, last
       INTEGER                          :: i
       ! Set the number of levels
       CALL PCMGSetLevels(matPETSC%pc, lssolver%mglevels, PETSC_NULL_MPI_COMM, ierr); CHKERRA(ierr)
@@ -1474,7 +1620,14 @@ CONTAINS
       END SELECT
 
       ! Set the type of Galerkin coarse grid operator construction (A_coarse = R*A_fine*P)
-      CALL PCMGSetGalerkin(matPETSC%pc, PC_MG_GALERKIN_BOTH, ierr); CHKERRA(ierr)
+      IF (lssolver%rescale_mg_levels) THEN
+         CALL MatGetOwnershipRange(matPETSC%matK, first, last, ierr); CHKERRA(ierr)
+         CALL ISCreateStride(PETSC_COMM_WORLD, last - first, first, 1, matPETSC%is_row_f, ierr); CHKERRA(ierr)
+         matPETSC%is_col_f = matPETSC%is_row_f
+         CALL build_explicit_MG(matPETSC, matPETSC%is_row_f, matPETSC%is_col_f)
+      ELSE
+         CALL PCMGSetGalerkin(matPETSC%pc, PC_MG_GALERKIN_BOTH, ierr); CHKERRA(ierr)
+      END IF
 
       ! Coarse solve: redundant + ILU(1) offers better global coupling than ASM+ILU(0).
       !call PCMGGetCoarseSolve(matPETSC%pc, ksp_coarse, ierr); CHKERRA(ierr)
@@ -1489,7 +1642,7 @@ CONTAINS
       CALL PCSetType(pc_coarse, PCLU, ierr); CHKERRA(ierr)
 
       !call PCFactorSetMatSolverType(pc_coarse,  MATSOLVERMKL_CPARDISO, ierr); CHKERRA(ierr)
-      CALL PCFactorSetMatSolverType(pc_coarse, MATSOLVERMUMPS, ierr); CHKERRA(ierr)
+      CALL PCFactorSetMatSolverType(pc_coarse, MHDG_LU_PAR, ierr); CHKERRA(ierr)
 
       CALL set_preconditioner_reuse(ksp_coarse, ir, verbose=.FALSE.)
 
@@ -1497,12 +1650,14 @@ CONTAINS
       DO i = 1, lssolver%mglevels - 1
 
          ! Set coarse operator and transfer operators for this level
-         CALL PCMGSetInterpolation(matPETSC%pc, i, matPETSC%matP(i), ierr); CHKERRA(ierr) ! prolongation PL -> PH
-         CALL PCMGSetRestriction(matPETSC%pc, i, matPETSC%matR(i), ierr); CHKERRA(ierr)   ! restriction PH -> PL
+         IF (.NOT. lssolver%rescale_mg_levels) THEN
+            CALL PCMGSetInterpolation(matPETSC%pc, i, matPETSC%matP(i), ierr); CHKERRA(ierr) ! prolongation PL -> PH
+            CALL PCMGSetRestriction(matPETSC%pc, i, matPETSC%matR(i), ierr); CHKERRA(ierr)   ! restriction PH -> PL
+         END IF
 
          ! Set smoother on all levels
          CALL PCMGGetSmoother(matPETSC%pc, i, ksp_smooth, ierr); CHKERRA(ierr)
-         IF (i .EQ. lssolver%mglevels - 1) THEN
+         IF (i .EQ. lssolver%mglevels - 1 .AND. .NOT. lssolver%rescale_mg_levels) THEN
             ! Explicitly attach finest-level operators to avoid PCMG fallback behavior.
             CALL KSPSetOperators(ksp_smooth, matPETSC%matK, matPETSC%matK, ierr); CHKERRA(ierr)
          END IF
@@ -1583,7 +1738,7 @@ CONTAINS
       CALL KSPSetType(ksp_coarse, KSPPREONLY, ierr); CHKERRA(ierr)
       CALL KSPGetPC(ksp_coarse, pc_coarse, ierr); CHKERRA(ierr)
       CALL PCSetType(pc_coarse, PCLU, ierr); CHKERRA(ierr)
-      CALL PCFactorSetMatSolverType(pc_coarse, MATSOLVERMUMPS, ierr); CHKERRA(ierr)
+      CALL PCFactorSetMatSolverType(pc_coarse, MHDG_LU_PAR, ierr); CHKERRA(ierr)
       CALL set_preconditioner_reuse(ksp_coarse, ir, verbose=.FALSE.)
 
       DO i = 1, lssolver%mglevels - 1
@@ -1604,20 +1759,15 @@ CONTAINS
          CALL KSPSetInitialGuessNonzero(ksp_smooth, PETSC_TRUE, ierr); CHKERRA(ierr)
 
          CALL KSPGetPC(ksp_smooth, innerpc, ierr); CHKERRA(ierr)
-         IF (matPETSC%mg_toroidal_lines) THEN
-#ifdef TOR3D
-            CALL setup_toroidal_line_smoother(matPETSC%matKt(i), matPETSC%rowperm(i), innerpc, i)
-#endif
+         CALL PCSetType(innerpc, PCASM, ierr); CHKERRA(ierr)
+         CALL PCASMSetType(innerpc, PC_ASM_RESTRICT, ierr); CHKERRA(ierr)
+
+         IF (i .EQ. lssolver%mglevels - 1) THEN
+            CALL PCASMSetOverlap(innerpc, 3, ierr); CHKERRA(ierr)
          ELSE
-            CALL PCSetType(innerpc, PCASM, ierr); CHKERRA(ierr)
-            CALL PCASMSetType(innerpc, PC_ASM_RESTRICT, ierr); CHKERRA(ierr)
-            IF (i .EQ. lssolver%mglevels - 1) THEN
-               CALL PCASMSetOverlap(innerpc, 3, ierr); CHKERRA(ierr)
-            ELSE
-               CALL PCASMSetOverlap(innerpc, 3, ierr); CHKERRA(ierr)
-            END IF
-            CALL PCASMSetLocalSubdomains(innerpc, 1, [PETSC_NULL_IS], [PETSC_NULL_IS], ierr); CHKERRA(ierr)
+            CALL PCASMSetOverlap(innerpc, 0, ierr); CHKERRA(ierr)
          END IF
+         CALL PCASMSetLocalSubdomains(innerpc, 1, [PETSC_NULL_IS], [PETSC_NULL_IS], ierr); CHKERRA(ierr)
 
          IF (lssolver%kspnorm .EQ. 1) THEN
             CALL KSPSetNormType(ksp_smooth, KSP_NORM_PRECONDITIONED, ierr); CHKERRA(ierr)
@@ -1633,165 +1783,11 @@ CONTAINS
       END DO
    END SUBROUTINE set_MG_ksp_pc_settings_reordering
 
-#ifdef TOR3D
-   ! Experimental opt-in PCGASM smoother: -mg_toroidal_line_smoother.
-   ! Each block bundles 16 poloidal-element chains by default; change this with
-   ! -mg_toroidal_lines_per_block. Blocks include both kinds of trace faces.
-   SUBROUTINE setup_toroidal_line_smoother(A, permutation, pc, level)
-      Mat, INTENT(IN)              :: A
-      IS, INTENT(IN)               :: permutation
-      PC, INTENT(INOUT)            :: pc
-      INTEGER, INTENT(IN)          :: level
-      PetscErrorCode               :: ierr
-      PetscInt                     :: nrows, ncols, rstart, rend, nperm, oldrow, in_slice
-      PetscInt                     :: pol_order, tor_order, pol_dofs, tor_dofs, slice_dofs
-      PetscInt                     :: nelem, nface, nblocks, nsub, block, face, k, j, p, nlocal
-      PetscInt                     :: lines_per_block
-      PetscInt, POINTER            :: original_rows(:)
-      PetscInt, ALLOCATABLE        :: face_owner(:), counts(:), offsets(:), cursor(:), rows(:), row_block(:)
-      IS, ALLOCATABLE              :: subdomains(:)
-      PetscBool                    :: option_set
-      INTEGER                      :: iel, ifl, mpierr
-
-#ifdef PARALL
-      nelem = Mesh%Nel_glob
-      nface = Mesh%Nfa_glob
-      IF (Mesh%Ndir_glob .NE. 0) THEN
-         WRITE (*, *) 'Toroidal line smoothing currently requires no eliminated Dirichlet faces.'
-         CALL MPI_Abort(PETSC_COMM_WORLD, 1, mpierr)
-      END IF
-#else
-      nelem = Mesh%Nelems
-      nface = Mesh%Nfaces
-      IF (Mesh%Ndir .NE. 0) THEN
-         WRITE (*, *) 'Toroidal line smoothing currently requires no eliminated Dirichlet faces.'
-         CALL MPI_Abort(PETSC_COMM_WORLD, 1, mpierr)
-      END IF
-#endif
-      lines_per_block = 16
-      CALL PetscOptionsGetInt(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-mg_toroidal_lines_per_block', &
-         lines_per_block, option_set, ierr); CHKERRA(ierr)
-      IF (lines_per_block .LT. 1 .OR. nelem .LT. 1 .OR. nface .LT. 1 .OR. numer%ntor .LT. 1) THEN
-         WRITE (*, *) 'Invalid toroidal line block size or mesh dimensions.'
-         CALL MPI_Abort(PETSC_COMM_WORLD, 1, mpierr)
-      END IF
-      nblocks = 1 + (nelem - 1)/lines_per_block
-      IF (MPIvar%glob_id .EQ. 0) THEN
-         WRITE (*, *) 'Toroidal smoother: level, blocks, poloidal elements per block:', level, nblocks, lines_per_block
-      END IF
-
-      ! Match the level orders selected by setup_MG.
-      pol_order = refElPol%Ndeg
-      tor_order = refElTor%Ndeg
-      IF (level .LT. lssolver%mglevels - 1) THEN
-         k = lssolver%mglevels - 1 - level
-         pol_order = MAX(1, pol_order/(2*k))
-         tor_order = MAX(1, tor_order/(2*k))
-      END IF
-      pol_dofs = (pol_order + 1)*(pol_order + 2)/2*phys%Neq
-      tor_dofs = (pol_order + 1)*(tor_order + 1)*phys%Neq
-      slice_dofs = nelem*pol_dofs + nface*tor_dofs
-      CALL MatGetSize(A, nrows, ncols, ierr); CHKERRA(ierr)
-      IF (nrows .NE. ncols .OR. nrows .NE. numer%ntor*slice_dofs) THEN
-         WRITE (*, *) 'Toroidal line smoother: level matrix does not match the trace layout.', level
-         CALL MPI_Abort(PETSC_COMM_WORLD, 1, mpierr)
-      END IF
-
-      ! Assign each shared lateral face to one neighboring element so inner blocks
-      ! form a disjoint cover of all trace unknowns.
-      ALLOCATE (face_owner(nface))
-      face_owner = HUGE(1)
-      DO iel = 1, Mesh%Nelems
-#ifdef PARALL
-         IF (Mesh%ghostElems(iel) .NE. 0) CYCLE
-         p = Mesh%loc2glob_el(iel)
-#else
-         p = iel
-#endif
-         DO ifl = 1, SIZE(Mesh%F, 2)
-#ifdef PARALL
-            face = Mesh%loc2glob_fa(Mesh%F(iel, ifl))
-#else
-            face = Mesh%F(iel, ifl)
-#endif
-            IF (face .LT. 1 .OR. face .GT. nface .OR. p .LT. 1 .OR. p .GT. nelem) THEN
-               WRITE (*, *) 'Toroidal line smoother: invalid mesh connectivity.'
-               CALL MPI_Abort(PETSC_COMM_WORLD, 1, mpierr)
-            END IF
-            face_owner(face) = MIN(face_owner(face), p)
-         END DO
-      END DO
-#ifdef PARALL
-      CALL MPI_Allreduce(MPI_IN_PLACE, face_owner, nface, MPIU_INTEGER, MPI_MIN, PETSC_COMM_WORLD, mpierr)
-      IF (mpierr .NE. MPI_SUCCESS) CALL MPI_Abort(PETSC_COMM_WORLD, mpierr, ierr)
-#endif
-      IF (ANY(face_owner .EQ. HUGE(1))) THEN
-         WRITE (*, *) 'Toroidal line smoother: a face has no owning poloidal element.'
-         CALL MPI_Abort(PETSC_COMM_WORLD, 1, mpierr)
-      END IF
-
-      CALL MatGetOwnershipRange(A, rstart, rend, ierr); CHKERRA(ierr)
-      CALL ISGetLocalSize(permutation, nperm, ierr); CHKERRA(ierr)
-      IF (nperm .NE. rend - rstart .OR. nperm .EQ. 0) THEN
-         WRITE (*, *) 'Toroidal line smoother: incompatible permutation or empty matrix ownership.'
-         CALL MPI_Abort(PETSC_COMM_WORLD, 1, mpierr)
-      END IF
-      ALLOCATE (counts(nblocks), offsets(nblocks + 1), cursor(nblocks), row_block(nperm), rows(nperm))
-      counts = 0
-      CALL ISGetIndicesF90(permutation, original_rows, ierr); CHKERRA(ierr)
-      DO k = 1, nperm
-         oldrow = original_rows(k)
-         IF (oldrow .LT. 0 .OR. oldrow .GE. nrows) THEN
-            WRITE (*, *) 'Toroidal line smoother: permutation index out of range.'
-            CALL MPI_Abort(PETSC_COMM_WORLD, 1, mpierr)
-         END IF
-         in_slice = MOD(oldrow, slice_dofs)
-         IF (in_slice .LT. nelem*pol_dofs) THEN
-            p = in_slice/pol_dofs + 1
-         ELSE
-            face = (in_slice - nelem*pol_dofs)/tor_dofs + 1
-            p = face_owner(face)
-         END IF
-         block = (p - 1)/lines_per_block + 1
-         row_block(k) = block
-         counts(block) = counts(block) + 1
-      END DO
-      CALL ISRestoreIndicesF90(permutation, original_rows, ierr); CHKERRA(ierr)
-      offsets(1) = 1
-      DO block = 1, nblocks
-         offsets(block + 1) = offsets(block) + counts(block)
-      END DO
-      cursor = offsets(1:nblocks)
-      DO k = 1, nperm
-         block = row_block(k)
-         rows(cursor(block)) = rstart + k - 1
-         cursor(block) = cursor(block) + 1
-      END DO
-      nsub = nblocks
-      ALLOCATE (subdomains(nsub))
-      ! Every rank participates in every block, including ranks with no local rows.
-      DO block = 1, nblocks
-         nlocal = counts(block)
-         CALL ISCreateGeneral(PETSC_COMM_WORLD, nlocal, rows(offsets(block):offsets(block + 1) - 1), &
-            PETSC_COPY_VALUES, subdomains(block), ierr); CHKERRA(ierr)
-      END DO
-      CALL PCSetType(pc, PCGASM, ierr); CHKERRA(ierr)
-      CALL PCSetOperators(pc, A, A, ierr); CHKERRA(ierr)
-      ! use full scatters for these disjoint, noncontiguous index sets. PETSc 3.22
-      ! exposes PC_ASM_BASIC to Fortran; its value matches PC_GASM_BASIC.
-      CALL PCGASMSetType(pc, PC_ASM_BASIC, ierr); CHKERRA(ierr)
-      CALL PCGASMSetSubdomains(pc, nsub, subdomains, subdomains, ierr); CHKERRA(ierr)
-      DO j = 1, nsub
-         CALL ISDestroy(subdomains(j), ierr); CHKERRA(ierr)
-      END DO
-      DEALLOCATE (subdomains, face_owner, counts, offsets, cursor, rows, row_block)
-   END SUBROUTINE setup_toroidal_line_smoother
-#endif
-
    SUBROUTINE build_explicit_MG(matPETSC, is_row_f, is_col_f)
       TYPE(PETSC_STRUC), INTENT(INOUT) :: matPETSC
       IS, INTENT(IN)                   :: is_row_f, is_col_f
       PetscErrorCode               :: ierr
+      PetscInt                     :: first, last
       INTEGER                      :: l, nl
       IS                           :: is_num
 
@@ -1800,6 +1796,7 @@ CONTAINS
       ALLOCATE (matPETSC%rowperm(0:nl - 1), matPETSC%matKlevel(0:nl - 2))
       ALLOCATE (matPETSC%matKt(0:nl - 1), matPETSC%matPt(1:nl - 1), matPETSC%matRt(1:nl - 1))
       matPETSC%mg_perm_built = .FALSE.
+      matPETSC%mg_identity_fine = .NOT. lssolver%reorder_matrix
 
       CALL PCMGSetGalerkin(matPETSC%pc, PC_MG_GALERKIN_NONE, ierr); CHKERRA(ierr)
 
@@ -1816,9 +1813,14 @@ CONTAINS
                PETSC_DEFAULT_REAL, matPETSC%matKlevel(l - 1), ierr); CHKERRA(ierr)
          END IF
 
-         CALL hdg_compute_permutation_mpiadj(matPETSC%matKlevel(l - 1), lssolver%theta, &
-            is_num, matPETSC%rowperm(l - 1), ierr); CHKERRA(ierr)
-         CALL ISDestroy(is_num, ierr); CHKERRA(ierr)
+         IF (lssolver%reorder_matrix) THEN
+            CALL hdg_compute_permutation_mpiadj(matPETSC%matKlevel(l - 1), lssolver%theta, &
+               is_num, matPETSC%rowperm(l - 1), ierr); CHKERRA(ierr)
+            CALL ISDestroy(is_num, ierr); CHKERRA(ierr)
+         ELSE
+            CALL MatGetOwnershipRange(matPETSC%matKlevel(l - 1), first, last, ierr); CHKERRA(ierr)
+            CALL ISCreateStride(PETSC_COMM_WORLD, last - first, first, 1, matPETSC%rowperm(l - 1), ierr); CHKERRA(ierr)
+         END IF
          CALL MatCreateSubMatrix(matPETSC%matKlevel(l - 1), matPETSC%rowperm(l - 1), matPETSC%rowperm(l - 1), &
             MAT_INITIAL_MATRIX, matPETSC%matKt(l - 1), ierr); CHKERRA(ierr)
          CALL MatSetBlockSize(matPETSC%matKt(l - 1), phys%neq, ierr); CHKERRA(ierr)
@@ -1834,6 +1836,7 @@ CONTAINS
          CALL PCMGSetRestriction(matPETSC%pc, l, matPETSC%matRt(l), ierr); CHKERRA(ierr)
       END DO
 
+      IF (lssolver%rescale_mg_levels) CALL equilibrate_MG_levels(matPETSC)
       CALL attach_level_operators(matPETSC, matPETSC%matKt)
       matPETSC%mg_perm_built = .TRUE.
 
@@ -1858,8 +1861,52 @@ CONTAINS
          END IF
          CALL MatCreateSubMatrix(matPETSC%matKlevel(l - 1), matPETSC%rowperm(l - 1), matPETSC%rowperm(l - 1), &
             MAT_REUSE_MATRIX, matPETSC%matKt(l - 1), ierr); CHKERRA(ierr)
+         IF (lssolver%rescale_mg_levels) THEN
+            CALL MatCreateSubMatrix(matPETSC%matP(l), matPETSC%rowperm(l), matPETSC%rowperm(l - 1), &
+               MAT_REUSE_MATRIX, matPETSC%matPt(l), ierr); CHKERRA(ierr)
+            CALL MatCreateSubMatrix(matPETSC%matR(l), matPETSC%rowperm(l - 1), matPETSC%rowperm(l), &
+               MAT_REUSE_MATRIX, matPETSC%matRt(l), ierr); CHKERRA(ierr)
+         END IF
       END DO
+      IF (lssolver%rescale_mg_levels) CALL equilibrate_MG_levels(matPETSC)
    END SUBROUTINE refresh_MG_level_operators
+
+   SUBROUTINE equilibrate_MG_levels(matPETSC)
+      TYPE(PETSC_STRUC), INTENT(INOUT) :: matPETSC
+      Vec, ALLOCATABLE                 :: left(:), right(:)
+      Vec                              :: left_inverse, right_inverse
+      PetscErrorCode                   :: ierr
+      INTEGER                          :: l, nl
+
+      nl = lssolver%mglevels
+      ALLOCATE (left(0:nl - 1), right(0:nl - 1))
+      CALL MatCreateVecs(matPETSC%matKt(nl - 1), right(nl - 1), left(nl - 1), ierr); CHKERRA(ierr)
+      CALL VecSet(left(nl - 1), 1.0d0, ierr); CHKERRA(ierr)
+      CALL VecSet(right(nl - 1), 1.0d0, ierr); CHKERRA(ierr)
+
+      DO l = 0, nl - 2
+         CALL compute_iterative_scaling(matPETSC%matKt(l), left(l), right(l))
+         CALL MatDiagonalScale(matPETSC%matKt(l), left(l), right(l), ierr); CHKERRA(ierr)
+      END DO
+
+      ! Transform transfers between the equilibrated coordinates of adjacent levels.
+      DO l = 1, nl - 1
+         CALL VecDuplicate(left(l), left_inverse, ierr); CHKERRA(ierr)
+         CALL VecCopy(left(l), left_inverse, ierr); CHKERRA(ierr)
+         CALL VecReciprocal(left_inverse, ierr); CHKERRA(ierr)
+         CALL VecDuplicate(right(l), right_inverse, ierr); CHKERRA(ierr)
+         CALL VecCopy(right(l), right_inverse, ierr); CHKERRA(ierr)
+         CALL VecReciprocal(right_inverse, ierr); CHKERRA(ierr)
+         CALL MatDiagonalScale(matPETSC%matPt(l), right_inverse, right(l - 1), ierr); CHKERRA(ierr)
+         CALL MatDiagonalScale(matPETSC%matRt(l), left(l - 1), left_inverse, ierr); CHKERRA(ierr)
+         CALL VecDestroy(left_inverse, ierr); CHKERRA(ierr)
+         CALL VecDestroy(right_inverse, ierr); CHKERRA(ierr)
+      END DO
+      DO l = 0, nl - 1
+         CALL VecDestroy(left(l), ierr); CHKERRA(ierr)
+         CALL VecDestroy(right(l), ierr); CHKERRA(ierr)
+      END DO
+   END SUBROUTINE equilibrate_MG_levels
 
    SUBROUTINE destroy_MG_level_operators(matPETSC)
       TYPE(PETSC_STRUC), INTENT(INOUT) :: matPETSC
@@ -1878,8 +1925,12 @@ CONTAINS
          CALL MatDestroy(matPETSC%matKlevel(l), ierr); CHKERRA(ierr)
          CALL ISDestroy(matPETSC%rowperm(l), ierr); CHKERRA(ierr)
       END DO
+      IF (matPETSC%mg_identity_fine) THEN
+         CALL ISDestroy(matPETSC%rowperm(UBOUND(matPETSC%rowperm, 1)), ierr); CHKERRA(ierr)
+      END IF
       DEALLOCATE (matPETSC%matKt, matPETSC%matKlevel, matPETSC%matPt, matPETSC%matRt, matPETSC%rowperm)
       matPETSC%mg_perm_built = .FALSE.
+      matPETSC%mg_identity_fine = .FALSE.
    END SUBROUTINE destroy_MG_level_operators
 
 
@@ -1977,9 +2028,10 @@ CONTAINS
       DEALLOCATE (keycopy, sortidx)
    END SUBROUTINE induced_perm
 
-   SUBROUTINE mat_abs_copy(T, Tabs)
+   SUBROUTINE mat_abs_copy(T, Tabs, squared)
       Mat, INTENT(IN)              :: T
       Mat, INTENT(OUT)             :: Tabs
+      LOGICAL, OPTIONAL, INTENT(IN) :: squared
       PetscErrorCode               :: ierr
       PetscInt                     :: rs, re, i, nc, maxnc
       PetscInt, ALLOCATABLE        :: cols(:)
@@ -1991,9 +2043,9 @@ CONTAINS
 
       maxnc = 0
       DO i = rs, re - 1
-         CALL MatGetRow(T, i, nc, PETSC_NULL_INTEGER, PETSC_NULL_SCALAR, ierr); CHKERRA(ierr)
+         CALL MatGetRow(T, i, nc, PETSC_NULL_INTEGER_ARRAY, PETSC_NULL_SCALAR_ARRAY, ierr); CHKERRA(ierr)
          maxnc = MAX(maxnc, nc)
-         CALL MatRestoreRow(T, i, nc, PETSC_NULL_INTEGER, PETSC_NULL_SCALAR, ierr); CHKERRA(ierr)
+         CALL MatRestoreRow(T, i, nc, PETSC_NULL_INTEGER_ARRAY, PETSC_NULL_SCALAR_ARRAY, ierr); CHKERRA(ierr)
       END DO
       ALLOCATE (cols(MAX(maxnc, 1)), vals(MAX(maxnc, 1)))
 
@@ -2001,7 +2053,16 @@ CONTAINS
          CALL MatGetRow(T, i, nc, cols, vals, ierr); CHKERRA(ierr)
          idxm(1) = i
          IF (nc .GT. 0) THEN
-            CALL MatSetValues(Tabs, 1, idxm, nc, cols(1:nc), ABS(vals(1:nc)), INSERT_VALUES, ierr); CHKERRA(ierr)
+            IF (PRESENT(squared)) THEN
+               IF (squared) THEN
+                  vals(1:nc) = ABS(vals(1:nc))**2
+               ELSE
+                  vals(1:nc) = ABS(vals(1:nc))
+               END IF
+            ELSE
+               vals(1:nc) = ABS(vals(1:nc))
+            END IF
+            CALL MatSetValues(Tabs, 1, idxm, nc, cols(1:nc), vals(1:nc), INSERT_VALUES, ierr); CHKERRA(ierr)
          END IF
          CALL MatRestoreRow(T, i, nc, cols, vals, ierr); CHKERRA(ierr)
       END DO
@@ -2037,38 +2098,30 @@ CONTAINS
 
          CALL PCMGGetSmoother(matPETSC%pc, i, ksp_smooth, ierr); CHKERRA(ierr)
          CALL KSPGetPC(ksp_smooth, innerpc, ierr); CHKERRA(ierr)
-         CALL KSPSetInitialGuessNonzero(ksp_smooth, PETSC_FALSE, ierr); CHKERRA(ierr)
+         CALL KSPSetInitialGuessNonzero(ksp_smooth, PETSC_TRUE, ierr); CHKERRA(ierr)
 
 
          CALL set_preconditioner_reuse(ksp_smooth, ir, verbose=.FALSE.)
 
-         IF (matPETSC%mg_toroidal_lines) THEN
-            CALL PCGASMGetSubKSP(innerpc, n_local, first_local, PETSC_NULL_KSP, ierr); CHKERRA(ierr)
-         ELSE
-            CALL PCASMGetSubKSP(innerpc, n_local, first_local, PETSC_NULL_KSP, ierr); CHKERRA(ierr)
-         END IF
+         CALL PCASMGetSubKSP(innerpc, n_local, first_local, PETSC_NULL_KSP, ierr); CHKERRA(ierr)
 
          IF (n_local .GT. 0) THEN
             ALLOCATE (subksps(n_local))
-            IF (matPETSC%mg_toroidal_lines) THEN
-               CALL PCGASMGetSubKSP(innerpc, n_local, first_local, subksps, ierr); CHKERRA(ierr)
-            ELSE
-               CALL PCASMGetSubKSP(innerpc, n_local, first_local, subksps, ierr); CHKERRA(ierr)
-            END IF
+            CALL PCASMGetSubKSP(innerpc, n_local, first_local, subksps, ierr); CHKERRA(ierr)
 
             DO j = 1, n_local
                CALL KSPSetType(subksps(j), KSPPREONLY, ierr); CHKERRA(ierr)
                CALL KSPGetPC(subksps(j), subpc, ierr); CHKERRA(ierr)
-               IF (matPETSC%mg_toroidal_lines .OR. i .EQ. lssolver%mglevels - 1) THEN
+               IF (i .EQ. lssolver%mglevels - 1) THEN
                   CALL PCSetType(subpc, PCLU, ierr); CHKERRA(ierr)
-                  CALL PCFactorSetMatSolverType(subpc, MATSOLVERMUMPS, ierr); CHKERRA(ierr)
+                  CALL PCFactorSetMatSolverType(subpc,  MHDG_LU_PAR, ierr)
                   !call PCFactorSetMatSolverType(subpc,  MATSOLVERMKL_PARDISO, ierr)
                ELSE
                   CALL PCSetType(subpc, PCILU, ierr); CHKERRA(ierr)
                   CALL PCFactorSetLevels(subpc,1, ierr); CHKERRA(ierr)
                END IF
                !call PCFactorSetMatSolverType(subpc,  MATSOLVERMKL_PARDISO, ierr)
-               !call PCFactorSetMatSolverType(subpc,  MATSOLVERMUMPS, ierr)
+               !call PCFactorSetMatSolverType(subpc,  MATSOLVERMKL_CPARDISO, ierr)
                !call PCFactorSetMatOrderingType(subpc, 'natural', ierr); CHKERRA(ierr)
                ! ILU(0) was too weak per sweep; higher fill level gives each smoothing pass more punch.
                !call PCFactorSetLevels(subpc, 0, ierr); CHKERRA(ierr)
@@ -2120,7 +2173,7 @@ CONTAINS
          CALL KSPSetType(subksps(i), KSPPREONLY, ierr); CHKERRA(ierr)
          CALL KSPGetPC(subksps(i), subpc, ierr); CHKERRA(ierr)
          CALL PCSetType(subpc, PCLU, ierr); CHKERRA(ierr)
-         CALL PCFactorSetMatSolverType(subpc,  MATSOLVERMUMPS, ierr)
+         CALL PCFactorSetMatSolverType(subpc,  MHDG_LU_PAR, ierr)
          !call PCFactorSetMatSolverType(subpc,  MATSOLVERMKL_PARDISO, ierr)
          !call PCFactorSetMatOrderingType(subpc, 'amd', ierr)
       END DO
@@ -2162,7 +2215,7 @@ CONTAINS
             !call PCFactorReorderForNonzeroDiagonal(subpc, 1.0e-5, ierr); CHKERRA(ierr)
             !call PCFactorSetShiftType(subpc, MAT_SHIFT_NONZERO, ierr); CHKERRA(ierr)
             !call PCFactorSetMatSolverType(subpc,  MATSOLVERMKL_PARDISO, ierr); CHKERRA(ierr)
-            CALL PCFactorSetMatSolverType(subpc,  MATSOLVERMUMPS, ierr); CHKERRA(ierr)
+            CALL PCFactorSetMatSolverType(subpc,  MHDG_LU_PAR, ierr); CHKERRA(ierr)
             !call PCFactorSetLevels(subpc, 2, ierr); CHKERRA(ierr)
             !call PCFactorSetFill(subpc, 5.0, ierr); CHKERRA(ierr)
             !call PCSetType(subpc, PCHYPRE, ierr); CHKERRA(ierr)
@@ -2285,101 +2338,66 @@ CONTAINS
 
    SUBROUTINE iterative_scaling(c)
       PetscErrorCode               :: ierr
-      PetscInt                     :: n, i, j, k
-      PetscScalar                  :: SUM
       Vec, INTENT(OUT)             :: c
       Vec                          :: r
-      Vec                          :: vals_petsc
-      Mat                          :: matK_trans
-      PetscInt                     :: ncols
-      PetscInt, POINTER            :: cols(:)
-      PetscScalar, POINTER         :: vals(:)
-      PetscScalar, POINTER         :: arr(:)
-      REAL*8, ALLOCATABLE          :: r_arr(:), c_arr(:)
-      INTEGER                      :: istart, iend
 
-      ! Initialization
-
-      CALL vecduplicate(matPETSC%rhs_vec, r, ierr); CHKERRA(ierr)
-      CALL vecduplicate(matPETSC%rhs_vec, c, ierr); CHKERRA(ierr)
-      CALL vecduplicate(matPETSC%rhs_vec, vals_petsc, ierr); CHKERRA(ierr)
-
-      CALL VecSet(r, 1.0d0, ierr); CHKERRA(ierr)
-      CALL VecSet(c, 1.0d0, ierr); CHKERRA(ierr)
-      CALL VecSet(vals_petsc, 0.0d0, ierr); CHKERRA(ierr)
-
-      CALL MatTranspose(matPETSC%matK, MAT_INITIAL_MATRIX, matK_trans, ierr); CHKERRA(ierr)
-      CALL MatGetSize(matPETSC%matK, n, n, ierr); CHKERRA(ierr)
-
-      ALLOCATE (cols(n/10), vals(n/10))
-      ALLOCATE (r_arr(n), c_arr(n))
-
-      cols = 0
-      vals = 0.0d0
-      r_arr = 0.0d0
-      c_arr = 0.0d0
-
-      DO k = 1, 5
-         ! loop over rows
-         CALL VecSet(vals_petsc, 0.0d0, ierr)
-         DO i = 0, n - 1
-            CALL MatGetRow(matPETSC%matK, i, ncols, cols, vals, ierr); CHKERRA(ierr)
-            CALL VecSetValues(vals_petsc, ncols, cols(1:ncols), vals(1:ncols), INSERT_VALUES, ierr); CHKERRA(ierr)
-            CALL VecAssemblyBegin(vals_petsc, ierr); CHKERRA(ierr)
-            CALL VecAssemblyEnd(vals_petsc, ierr); CHKERRA(ierr)
-            CALL VecPointwiseMult(vals_petsc, c, vals_petsc, ierr); CHKERRA(ierr)
-            CALL VecAbs(vals_petsc, ierr); CHKERRA(ierr)
-            CALL VecPow(vals_petsc, 2.0d0, ierr); CHKERRA(ierr)
-            CALL VecSum(vals_petsc, SUM, ierr); CHKERRA(ierr)
-            r_arr(i + 1) = 1.0d0/sqrt(SUM)
-            !call VecSetValue(r, i, 1.0d0/sqrt(sum), INSERT_VALUES, ierr)
-            CALL MatRestoreRow(matPETSC%matK, i, ncols, cols(1:ncols), vals(1:ncols), ierr); CHKERRA(ierr)
-
-            SUM = 0.0d0
-            cols = 0
-            vals = 0.0d0
-            CALL VecSet(vals_petsc, 0.0d0, ierr); CHKERRA(ierr)
-         END DO
-
-         CALL VecSetValues(r, n, [(i, i=0, n - 1)], r_arr, INSERT_VALUES, ierr); CHKERRA(ierr)
-
-         CALL VecAssemblyBegin(r, ierr); CHKERRA(ierr)
-         CALL VecAssemblyEnd(r, ierr); CHKERRA(ierr)
-
-         CALL VecSet(vals_petsc, 0.0d0, ierr)
-         ! loop over columns
-         DO i = 0, n - 1
-            CALL MatGetRow(matK_trans, i, ncols, cols, vals, ierr); CHKERRA(ierr)
-            CALL VecSetValues(vals_petsc, ncols, cols(1:ncols), vals(1:ncols), INSERT_VALUES, ierr); CHKERRA(ierr)
-            CALL VecAssemblyBegin(vals_petsc, ierr); CHKERRA(ierr)
-            CALL VecAssemblyEnd(vals_petsc, ierr); CHKERRA(ierr)
-            CALL VecPointwiseMult(vals_petsc, r, vals_petsc, ierr); CHKERRA(ierr)
-            CALL VecAbs(vals_petsc, ierr); CHKERRA(ierr)
-            CALL VecPow(vals_petsc, 2.0d0, ierr); CHKERRA(ierr)
-            CALL VecSum(vals_petsc, SUM, ierr); CHKERRA(ierr)
-            c_arr(i + 1) = 1.0d0/sqrt(SUM)
-            !call VecSetValue(c, i, 1.0d0/sqrt(sum), INSERT_VALUES, ierr)
-            CALL MatRestoreRow(matK_trans, i, ncols, cols(1:ncols), vals(1:ncols), ierr); CHKERRA(ierr)
-
-            cols = 0
-            vals = 0.0d0
-            CALL VecSet(vals_petsc, 0.0d0, ierr); CHKERRA(ierr)
-         END DO
-
-         CALL VecSetValues(c, n, [(i, i=0, n - 1)], c_arr, INSERT_VALUES, ierr); CHKERRA(ierr)
-
-         CALL VecAssemblyBegin(c, ierr); CHKERRA(ierr)
-         CALL VecAssemblyEnd(c, ierr); CHKERRA(ierr)
-
-      END DO
-
-      ! scale the matrix
+      IF (MPIvar%glob_id .EQ. 0) WRITE(*,*) '----- PETSC IS SCALING THE MATRIX -----'
+      CALL compute_iterative_scaling(matPETSC%matK, r, c)
       CALL MatDiagonalScale(matPETSC%matK, r, c, ierr); CHKERRA(ierr)
       CALL VecPointwiseMult(matPETSC%rhs_vec, matPETSC%rhs_vec, r, ierr); CHKERRA(ierr)
-
-      DEALLOCATE (cols, vals)
-
+      ! keep the scaling of this solve (COO-filled matKperm is scaled with it)
+      IF (matPETSC%scal_alloc) THEN
+         CALL VecDestroy(matPETSC%scal_r, ierr); CHKERRA(ierr)
+         CALL VecDestroy(matPETSC%scal_c, ierr); CHKERRA(ierr)
+      END IF
+      CALL VecDuplicate(r, matPETSC%scal_r, ierr); CHKERRA(ierr)
+      CALL VecCopy(r, matPETSC%scal_r, ierr); CHKERRA(ierr)
+      CALL VecDuplicate(c, matPETSC%scal_c, ierr); CHKERRA(ierr)
+      CALL VecCopy(c, matPETSC%scal_c, ierr); CHKERRA(ierr)
+      matPETSC%scal_alloc = .TRUE.
+      matPETSC%scal_valid = .TRUE.
+      CALL VecDestroy(r, ierr); CHKERRA(ierr)
    END SUBROUTINE iterative_scaling
+
+   SUBROUTINE compute_iterative_scaling(A, r, c)
+      Mat, INTENT(IN)              :: A
+      Vec, INTENT(OUT)             :: r, c
+      PetscErrorCode               :: ierr
+      PetscInt                     :: k, min_index
+      PetscReal                    :: min_norm
+      Vec                          :: row_work, col_work
+      Mat                          :: squared_mat
+
+      CALL mat_abs_copy(A, squared_mat, squared=.TRUE.)
+      CALL MatCreateVecs(squared_mat, c, r, ierr); CHKERRA(ierr)
+      CALL VecDuplicate(r, row_work, ierr); CHKERRA(ierr)
+      CALL VecDuplicate(c, col_work, ierr); CHKERRA(ierr)
+      CALL VecSet(c, 1.0d0, ierr); CHKERRA(ierr)
+
+      DO k = 1, 10
+         ! Squared row norms of A*diag(c), then squared column norms of diag(r)*A.
+         CALL VecPointwiseMult(col_work, c, c, ierr); CHKERRA(ierr)
+         CALL MatMult(squared_mat, col_work, r, ierr); CHKERRA(ierr)
+         CALL VecMin(r, min_index, min_norm, ierr); CHKERRA(ierr)
+         IF (min_norm .LE. 0.0d0) THEN
+            IF (MPIvar%glob_id .EQ. 0) WRITE (*, *) 'Scaling failed: zero row norm at row', min_index
+            CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+         END IF
+         CALL VecPow(r, -0.5d0, ierr); CHKERRA(ierr)
+         CALL VecPointwiseMult(row_work, r, r, ierr); CHKERRA(ierr)
+         CALL MatMultTranspose(squared_mat, row_work, c, ierr); CHKERRA(ierr)
+         CALL VecMin(c, min_index, min_norm, ierr); CHKERRA(ierr)
+         IF (min_norm .LE. 0.0d0) THEN
+            IF (MPIvar%glob_id .EQ. 0) WRITE (*, *) 'Scaling failed: zero column norm at column', min_index
+            CALL MPI_Abort(MPI_COMM_WORLD, -1, ierr)
+         END IF
+         CALL VecPow(c, -0.5d0, ierr); CHKERRA(ierr)
+      END DO
+
+      CALL VecDestroy(row_work, ierr); CHKERRA(ierr)
+      CALL VecDestroy(col_work, ierr); CHKERRA(ierr)
+      CALL MatDestroy(squared_mat, ierr); CHKERRA(ierr)
+   END SUBROUTINE compute_iterative_scaling
 
    SUBROUTINE terminate_PETSC()
       PetscErrorCode               :: ierr
@@ -2396,6 +2414,17 @@ CONTAINS
       IF (ASSOCIATED(matPETSC%vals_matK)) THEN
          DEALLOCATE (matPETSC%vals_matK)
       END IF
+
+      ! scaling of the last solve (kept for the COO fill of matKperm): it belongs to the system being
+      ! destroyed (e.g. before an adaptive remesh) and must not be applied to the next one
+      IF (matPETSC%scal_alloc) THEN
+         CALL VecDestroy(matPETSC%scal_r, ierr); CHKERRA(ierr)
+         CALL VecDestroy(matPETSC%scal_c, ierr); CHKERRA(ierr)
+      END IF
+      matPETSC%scal_alloc = .FALSE.
+      matPETSC%scal_valid = .FALSE.
+      matPETSC%coo_ready = .FALSE.
+      matPETSC%coo_perm_ready = .FALSE.
 
       IF (lssolver%reorder_matrix .AND. &
          (lssolver%pctype .EQ. 'PCASM' .OR. lssolver%pctype .EQ. 'PCMG' .OR. &
@@ -2459,6 +2488,8 @@ CONTAINS
          END IF
       END DO
 #endif
+
+
 
       IF (MPIvar%glob_id .EQ. 0) THEN
          WRITE (*, *) "Multigrid levels and polynomial orders for the prolongator/restriction operators:"
@@ -2535,8 +2566,8 @@ CONTAINS
       CALL MatSetSizes(matPETSC%matP(i), ncols, nrows, ncols, nrows, ierr); CHKERRA(ierr)
 
       ! Preallocation is easy, all rows have the same number of non-zeros
-      CALL MatSEQAIJSetPreallocation(matPETSC%matR(i), nDoF_PH, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
-      CALL MatSEQAIJSetPreallocation(matPETSC%matP(i), nDoF_PL, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
+      CALL MatSEQAIJSetPreallocation(matPETSC%matR(i), nDoF_PH, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
+      CALL MatSEQAIJSetPreallocation(matPETSC%matP(i), nDoF_PL, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
 
    END SUBROUTINE setup_MG_serial_matrices_2D
 #else
@@ -2561,8 +2592,8 @@ CONTAINS
       CALL MatSetSizes(matPETSC%matP(i), ncols, nrows, PETSC_DETERMINE, PETSC_DETERMINE, ierr); CHKERRA(ierr)
 
       ! Preallocation is easy gladily, all rows have the same number of non-zeros and they are only on the diagonal
-      CALL MatMPIAIJSetPreallocation(matPETSC%matR(i), nDoF_PH, PETSC_NULL_INTEGER, 0, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
-      CALL MatMPIAIJSetPreallocation(matPETSC%matP(i), nDoF_PL, PETSC_NULL_INTEGER, 0, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
+      CALL MatMPIAIJSetPreallocation(matPETSC%matR(i), nDoF_PH, PETSC_NULL_INTEGER_ARRAY, 0, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
+      CALL MatMPIAIJSetPreallocation(matPETSC%matP(i), nDoF_PL, PETSC_NULL_INTEGER_ARRAY, 0, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
 
    END SUBROUTINE setup_MG_parallel_matrices_2D
 #endif
@@ -4207,7 +4238,7 @@ CONTAINS
          rowptr(row + 1) = write_pos - 1
       END DO
 
-      CALL MatCreateMPIAdj(PETSC_COMM_WORLD, n_local, n_global, rowptr, adjacency, PETSC_NULL_INTEGER, graph, ierr); CHKERRA(ierr)
+      CALL MatCreateMPIAdj(PETSC_COMM_WORLD, n_local, n_global, rowptr, adjacency, PETSC_NULL_INTEGER_ARRAY, graph, ierr); CHKERRA(ierr)
 
       DEALLOCATE(owner_counts, owner_displs, rank_starts, row_counts, row_cursor)
       DEALLOCATE(old_rowptr, send_pairs, recv_pairs)
@@ -4235,10 +4266,20 @@ CONTAINS
       PetscInt, ALLOCATABLE        :: columns_row(:), blist(:), kept(:)
       PetscScalar, ALLOCATABLE     :: values_row(:)
       PetscReal, ALLOCATABLE       :: slist(:)
-      INTEGER                      :: rank, nranks, mpierr, r
+      INTEGER, PARAMETER           :: hist_bins = 20
+      PetscBool                    :: histogram_enabled
+      INTEGER(KIND=8)              :: hist_local(hist_bins + 2), hist_global(hist_bins + 2)
+      PetscReal                    :: hist_lower, hist_upper
+      INTEGER                      :: rank, nranks, mpierr, r, bin
       INTEGER, ALLOCATABLE         :: send_counts2(:), recv_counts2(:), send_displs2(:), recv_displs2(:)
 
       IF (mpivar%glob_id .EQ. 0) WRITE (*,*) '----- PETSC IS COMPUTING THE BLOCK GRAPH -----'
+
+      ! Enable with -hdg_strength_histogram to inspect relative block strengths.
+      histogram_enabled = PETSC_FALSE
+      CALL PetscOptionsGetBool(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-hdg_strength_histogram', &
+         histogram_enabled, PETSC_NULL_BOOL, ierr); CHKERRA(ierr)
+      hist_local = 0
 
       CALL MPI_Comm_rank(PETSC_COMM_WORLD, rank, mpierr)
       CALL MPI_Comm_size(PETSC_COMM_WORLD, nranks, mpierr)
@@ -4275,13 +4316,32 @@ CONTAINS
 
       ! ---- pass 1: count kept edges per node and reverse edges per owner
       DO inode = node_start, node_end - 1
-         CALL node_neighbors(inode, nkept)
+         CALL node_neighbors(inode, nkept, histogram_enabled)
          row_counts(inode - node_start + 1) = nkept
          DO k = 1, nkept
             CALL find_owner(kept(k), owner)
             send_counts(owner) = send_counts(owner) + 1
          END DO
       END DO
+
+      IF (histogram_enabled) THEN
+         CALL MPI_Allreduce(hist_local, hist_global, hist_bins + 2, MPI_INTEGER8, MPI_SUM, PETSC_COMM_WORLD, mpierr)
+         IF (mpierr .NE. 0) THEN
+            WRITE (*, *) 'Failed to reduce the block strength histogram'
+            CALL MPI_Abort(PETSC_COMM_WORLD, mpierr, ierr)
+         END IF
+         IF (rank .EQ. 0) THEN
+            WRITE (*, '(A,I0,A,ES12.4)') '----- BLOCK STRENGTH RATIOS: nodes=', nn_global, ', theta=', theta
+            WRITE (*, '(A,I0)') 'Positive directed off-diagonal blocks: ', SUM(hist_global)
+            WRITE (*, '(A,I0)') '(0, 1.0E-04): ', hist_global(1)
+            DO bin = 1, hist_bins
+               hist_lower = 10.0d0**(-4.0d0 + 4.0d0*REAL(bin - 1, KIND=8)/hist_bins)
+               hist_upper = 10.0d0**(-4.0d0 + 4.0d0*REAL(bin, KIND=8)/hist_bins)
+               WRITE (*, '(A,ES12.4,A,ES12.4,A,I0)') '[', hist_lower, ', ', hist_upper, '): ', hist_global(bin + 1)
+            END DO
+            WRITE (*, '(A,I0)') '1.0: ', hist_global(hist_bins + 2)
+         END IF
+      END IF
 
       ALLOCATE(recv_counts(nranks), send_displs(nranks), recv_displs(nranks))
       CALL MPI_Alltoall(send_counts, 1, MPIU_INTEGER, recv_counts, 1, MPIU_INTEGER, &
@@ -4307,7 +4367,7 @@ CONTAINS
          ALLOCATE(cursor(nranks))
          cursor = send_displs
          DO inode = node_start, node_end - 1
-            CALL node_neighbors(inode, nkept)
+            CALL node_neighbors(inode, nkept, .FALSE.)
             DO k = 1, nkept
                CALL find_owner(kept(k), owner)
                pos = cursor(owner)*2
@@ -4338,7 +4398,7 @@ CONTAINS
 
       ! ---- pass 3: fill local directed edges
       DO inode = node_start, node_end - 1
-         CALL node_neighbors(inode, nkept)
+         CALL node_neighbors(inode, nkept, .FALSE.)
          DO k = 1, nkept
             pos = row_cursor(inode - node_start + 1)
             adjacency(pos) = kept(k)
@@ -4384,7 +4444,7 @@ CONTAINS
          rowptr(row + 1) = write_pos - 1
       END DO
 
-      CALL MatCreateMPIAdj(PETSC_COMM_WORLD, nn_local, nn_global, rowptr, adjacency, PETSC_NULL_INTEGER, graph, ierr); CHKERRA(ierr)
+      CALL MatCreateMPIAdj(PETSC_COMM_WORLD, nn_local, nn_global, rowptr, adjacency, PETSC_NULL_INTEGER_ARRAY, graph, ierr); CHKERRA(ierr)
 
       DEALLOCATE(owner_counts, owner_displs, rank_starts, row_counts, row_cursor)
       DEALLOCATE(old_rowptr, send_pairs, recv_pairs)
@@ -4403,20 +4463,22 @@ CONTAINS
       END SUBROUTINE find_owner
 
       ! Strong off-diagonal block neighbours of node `nd` -> kept(1:nk)
-      SUBROUTINE node_neighbors(nd, nk)
+      SUBROUTINE node_neighbors(nd, nk, collect_histogram)
          PetscInt, INTENT(IN)      :: nd
          PetscInt, INTENT(OUT)     :: nk
+         LOGICAL, INTENT(IN)       :: collect_histogram
          PetscInt                  :: ii, jj, kk, nl, ncols_l, ncols_needed, bc
-         PetscReal                 :: aval, smax, thr          ! was: a
+         PetscReal                 :: aval, smax, thr, ratio
+         INTEGER                   :: hist_bin
          PetscInt, ALLOCATABLE     :: itmp(:)
          PetscReal, ALLOCATABLE    :: rtmp(:)
          LOGICAL                   :: found
 
          nl = 0
          DO ii = 0, neq - 1
-            CALL MatGetRow(A, nd*neq + ii, ncols_l, PETSC_NULL_INTEGER, PETSC_NULL_SCALAR, ierr); CHKERRA(ierr)
+            CALL MatGetRow(A, nd*neq + ii, ncols_l, PETSC_NULL_INTEGER_ARRAY, PETSC_NULL_SCALAR_ARRAY, ierr); CHKERRA(ierr)
             ncols_needed = ncols_l
-            CALL MatRestoreRow(A, nd*neq + ii, ncols_l, PETSC_NULL_INTEGER, PETSC_NULL_SCALAR, ierr); CHKERRA(ierr)
+            CALL MatRestoreRow(A, nd*neq + ii, ncols_l, PETSC_NULL_INTEGER_ARRAY, PETSC_NULL_SCALAR_ARRAY, ierr); CHKERRA(ierr)
             IF (ncols_needed .GT. SIZE(columns_row)) THEN
                DEALLOCATE(columns_row, values_row)
                ALLOCATE(columns_row(ncols_needed), values_row(ncols_needed))
@@ -4454,6 +4516,17 @@ CONTAINS
          smax = MAXVAL(slist(1:nl))
          thr  = theta*smax
          DO kk = 1, nl
+            IF (collect_histogram .AND. slist(kk) .GT. 0.0d0) THEN
+               ratio = slist(kk)/smax
+               IF (ratio .GE. 1.0d0) THEN
+                  hist_bin = hist_bins + 2
+               ELSEIF (ratio .LT. 1.0d-4) THEN
+                  hist_bin = 1
+               ELSE
+                  hist_bin = MIN(hist_bins, INT((LOG10(ratio) + 4.0d0)*hist_bins/4.0d0) + 1) + 1
+               END IF
+               hist_local(hist_bin) = hist_local(hist_bin) + 1
+            END IF
             IF (slist(kk) .GT. 0.0 .AND. slist(kk) .GE. thr) THEN
                nk = nk + 1
                kept(nk) = blist(kk)
@@ -4488,7 +4561,7 @@ CONTAINS
       PetscInt, PARAMETER          :: WMAXINT = 100
       PetscReal, PARAMETER         :: WK = 1.0d3
 
-      IF (mpivar%glob_id .EQ. 0) WRITE (*,*) '----- PETSC IS COMPUTING THE BLOCK GRAPH -----'
+      IF (mpivar%glob_id .EQ. 0) WRITE (*,*) '----- PETSC IS COMPUTING THE BLOCK GRAPH WITH WEIGHTS -----'
 
       CALL MPI_Comm_rank(PETSC_COMM_WORLD, rank, mpierr)
       CALL MPI_Comm_size(PETSC_COMM_WORLD, nranks, mpierr)
@@ -4777,9 +4850,9 @@ SUBROUTINE hdg_build_graph_mpiadj_diag_scaled(A, theta, graph, rowptr, adjacency
    ! ---- longest row (no copy) ----
    maxrow = 1
    DO row = row_start, row_end - 1
-      CALL MatGetRow(A, row, nc, PETSC_NULL_INTEGER, PETSC_NULL_SCALAR, ierr); CHKERRA(ierr)
+      CALL MatGetRow(A, row, nc, PETSC_NULL_INTEGER_ARRAY, PETSC_NULL_SCALAR_ARRAY, ierr); CHKERRA(ierr)
       maxrow = MAX(maxrow, nc)
-      CALL MatRestoreRow(A, row, nc, PETSC_NULL_INTEGER, PETSC_NULL_SCALAR, ierr); CHKERRA(ierr)
+      CALL MatRestoreRow(A, row, nc, PETSC_NULL_INTEGER_ARRAY, PETSC_NULL_SCALAR_ARRAY, ierr); CHKERRA(ierr)
    END DO
    ALLOCATE (cols(maxrow), vals(maxrow), kcols(maxrow), w(maxrow))
 
@@ -4965,7 +5038,7 @@ SUBROUTINE hdg_build_graph_mpiadj_diag_scaled(A, theta, graph, rowptr, adjacency
    END DO
    DEALLOCATE (old_rowptr, rank_starts)
 
-   CALL MatCreateMPIAdj(PETSC_COMM_WORLD, n_local, n_global, rowptr, adjacency, PETSC_NULL_INTEGER, graph, ierr); CHKERRA(ierr)
+   CALL MatCreateMPIAdj(PETSC_COMM_WORLD, n_local, n_global, rowptr, adjacency, PETSC_NULL_INTEGER_ARRAY, graph, ierr); CHKERRA(ierr)
 
 CONTAINS
 
@@ -5106,8 +5179,8 @@ SUBROUTINE hdg_partition_distributed(G, is_part, ierr)
    MatPartitioning              :: part
    CALL MatPartitioningCreate(PETSC_COMM_WORLD, part, ierr); CHKERRA(ierr)
    CALL MatPartitioningSetAdjacency(part, G, ierr); CHKERRA(ierr)
-   !call MatPartitioningSetType(part, 'parmetis', ierr); CHKERRA(ierr)
-   CALL MatPartitioningSetType(part, 'ptscotch', ierr); CHKERRA(ierr)
+   CALL MatPartitioningSetType(part, 'parmetis', ierr); CHKERRA(ierr)
+   !call MatPartitioningSetType(part, 'ptscotch', ierr); CHKERRA(ierr)
    CALL MatPartitioningSetFromOptions(part, ierr); CHKERRA(ierr)
    CALL MatPartitioningApply(part, is_part, ierr); CHKERRA(ierr)
    CALL MatPartitioningDestroy(part, ierr); CHKERRA(ierr)
@@ -5427,8 +5500,8 @@ SUBROUTINE hdg_build_graph(A, theta, G, ierr)
    CALL MatCreate(PETSC_COMM_WORLD, G, ierr); CHKERRA(ierr)
    CALL MatSetSizes(G, nloc, nloc, PETSC_DETERMINE, PETSC_DETERMINE, ierr); CHKERRA(ierr)
    CALL MatSetType(G, MATAIJ, ierr); CHKERRA(ierr)
-   CALL MatSeqAIJSetPreallocation(G, nzmax, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
-   CALL MatMPIAIJSetPreallocation(G, nzmax, PETSC_NULL_INTEGER, nzmax, PETSC_NULL_INTEGER, ierr); CHKERRA(ierr)
+   CALL MatSeqAIJSetPreallocation(G, nzmax, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
+   CALL MatMPIAIJSetPreallocation(G, nzmax, PETSC_NULL_INTEGER_ARRAY, nzmax, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
    CALL MatSetOption(G, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE, ierr); CHKERRA(ierr)
 
    ! ! pass 2: keep off-diagonal entries with |a_ij| >= theta*max|a_ik|

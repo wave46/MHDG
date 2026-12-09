@@ -156,7 +156,7 @@ solve_pastix.o : solve_pastix.F matrices_types.o matrices_tools.o globals.o type
 endif
 
 ifeq ($(PETSC),$(LIB_YES))
-solve_petsc.F : $(SDIR)/LinearAlgebra/solve_petsc_local.f90
+solve_petsc.F : $(SDIR)/LinearAlgebra/solve_petsc.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 solve_petsc.o : solve_petsc.F matrices_types.o matrices_tools.o globals.o types.o initialization.o
