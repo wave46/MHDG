@@ -7,7 +7,7 @@
 !*****************************************
 
 MODULE hdg_bc_module
-#if defined(NGAMMA) && !defined(TOR3D)
+#ifdef NGAMMA
   USE bohm_boundary, ONLY: evaluate_bohm_blend, evaluate_isothermal_bohm_target
 #endif
   IMPLICIT NONE
@@ -23,6 +23,9 @@ SUBROUTINE HDG_BC()
   USE hdg_stabilization, ONLY: add_tau_derivative
   USE transport_models_1d, ONLY: transport_model_1d
   USE magnetic_geometry_state, ONLY: magnetic_geometry_cache, poloidal_field_fit, apply_face_flux_direction
+#ifdef TOR3D
+  USE magnetic_topology, ONLY: magnetic_region_undefined
+#endif
   USE analytical, only: analytical_solution
   USE balance_diagnostics, ONLY: balance_accumulator_type, &
        &balance_plasma_bc_type, balance_diag
@@ -43,8 +46,8 @@ SUBROUTINE HDG_BC()
   INTEGER*4                 :: ind_fg(refElTor%Nfl*3*phys%neq)
   INTEGER*4                 :: ind_loc(refElPol%Nfaces,refElTor%Nfl*phys%Neq),ind(refElPol%Ngauss1d)
   REAL*8                    :: tel(refElTor%Nnodes1d)
-  REAL*8                    :: htor,Xf(Mesh%Nnodesperface,Mesh%Ndim)
-  REAL*8                    :: uf(refElTor%Nfl*phys%neq)
+  REAL*8                    :: htor,Xf(Mesh%Nnodesperface,2)
+  REAL*8                    :: uf(refElTor%Nfl*phys%neq),ue(refElTor%Nfl*phys%neq)
   REAL*8                    :: thetafg(refElTor%Ngauss1d),dsurf(refElTor%Ngl),n_g(refElTor%Ngl,3),t_g(refElPol%Ngauss1d,2)
   INTEGER*4                 :: ind_qf(refElTor%Nfl*3*phys%Neq)
   REAL*8                    :: qqf(refElTor%Nfl,3*phys%Neq),qfg(refElTor%Ngl,phys%neq*3)
@@ -54,12 +57,14 @@ SUBROUTINE HDG_BC()
   REAL*8                    :: Bfl(refElTor%Nfl,3)
   INTEGER                   :: indbt(refElTor%Nfl)
   REAL*8                    :: Bmod_nod(refElTor%Nfl),b_nod(refElTor%Nfl,3)
-  REAL*8                    :: uex(refElTor%Ngl,phys%neq),uexpg(refElTor%Ngl,phys%npv)
+  REAL*8                    :: uex(refElTor%Ngl,phys%neq),ueg(refElTor%Ngl,phys%neq)
   REAL*8                    :: upg(refElTor%Ngl,phys%npv)
   REAL*8,POINTER            :: Nfi(:,:)
   REAL*8                    :: ug(refElTor%Ngl),ufg(refElTor%Ngl,phys%neq)
   REAL*8                    :: diff_iso_fac(phys%neq,phys%neq,refElTor%Ngl),diff_ani_fac(phys%neq,phys%neq,refElTor%Ngl)
   REAL*8                    :: Bmod(refElTor%Ngl),b(refElTor%Ngl,3)
+  REAL*8                    :: xy_face(refElTor%Ngl,2),rho_pol_norm(refElTor%Ngl),topology_normal(refElTor%Ngl,2)
+  INTEGER                   :: topology_region(refElTor%Ngl)
 
   IF (utils%timing) THEN
      CALL cpu_TIME(timing%tps1)
@@ -116,6 +121,11 @@ SUBROUTINE HDG_BC()
 #endif
     tel = tdiv(itorg) + 0.5*(refElTor%coord1d+1)*(tdiv(itorg + 1) - tdiv(itorg))
     DO ifa = 1,Mesh%Nextfaces
+      fl = Mesh%boundaryFlag(ifa)
+#ifdef PARALL
+      IF (fl == 0) CYCLE
+#endif
+      bc = phys%bcflags(fl)
 
       ! Global numbering of this face
       Fi = ifa + Mesh%Nintfaces
@@ -150,11 +160,10 @@ SUBROUTINE HDG_BC()
         xyf = MATMUL(refElPol%N1D,Xf)
         thetafg = MATMUL(refElTor%N1D,tel)
 
-      ! Set the face solution
-      CALL analytical_solution(xyf(:,1),xyf(:,2),thetafg,uex)
-
-      ! Physical variables at Gauss points with analytical sol
-      CALL cons2phys(uex,uexpg)
+      SELECT CASE (bc)
+      CASE (bc_dirichlet,bc_dirichlet_weak_form,bc_dirichlet_and_Neumann)
+        CALL analytical_solution(xyf(:,1),xyf(:,2),thetafg,uex)
+      END SELECT
 
       ! Exterior normal & elemental surface
         xyd_g = MATMUL(refelPol%Nxi1D,Xf)
@@ -163,10 +172,21 @@ SUBROUTINE HDG_BC()
       t_g(:,1) = xyd_g(:,1)/xydNorm_g
       t_g(:,2) = xyd_g(:,2)/xydNorm_g
       n_g = 0.
+      IF (.NOT. magnetic_geometry_cache%is_initialized) THEN
+        rho_pol_norm = SQRT(MAX(MATMUL(refElTor%sFTF,phys%magnetic_psi(indbt)),1.d-10))
+        topology_normal = 0.d0
+        topology_region = magnetic_region_undefined
+      ENDIF
       DO i = 1,NGaussTor
         ind = (i - 1)*NGaussPol + (/(j,j=1,NGaussPol)/)
         n_g(ind,1) = t_g(:,2)
         n_g(ind,2) = -t_g(:,1)
+        xy_face(ind,:) = xyf
+        IF (magnetic_geometry_cache%is_initialized) THEN
+          rho_pol_norm(ind) = magnetic_geometry_cache%face_rho(:,ifl,iel)
+          topology_normal(ind,:) = magnetic_geometry_cache%face_normal(:,ifl,iel,:)
+          topology_region(ind) = magnetic_geometry_cache%face_region(:,ifl,iel)
+        ENDIF
       END DO
 
       ! Assembly indices
@@ -179,8 +199,7 @@ SUBROUTINE HDG_BC()
       ind_qf = (iel3 - 1)*Ndim*Neq*Npel + ind_fg
         qqf = TRANSPOSE(RESHAPE(sol%q(ind_qf),(/Ndim*Neq,Npfl/)))
 
-      ! Solution in this face
-      uf = sol%u_tilde(ind_uf)
+      ue = sol%u((iel3 - 1)*Neq*Npel + ind_fe)
 
       ! Magnetic field norm and direction at Gauss points
         Bmod = MATMUL(refElTor%sFTF,Bmod_nod)
@@ -192,21 +211,19 @@ SUBROUTINE HDG_BC()
       ! Gradient solution at face gauss points
         qfg = MATMUL(Nfi,qqf)
 
-      ! Set the face solution
-        ufg = MATMUL(Nfi,TRANSPOSE(RESHAPE(uf,[neq,Npfl])))
+      ueg = MATMUL(Nfi,TRANSPOSE(RESHAPE(ue,[Neq,Npfl])))
+      IF (Mesh%Fdir(iel,ifl)) THEN
+        ufg = uex
+      ELSE
+        uf = sol%u_tilde(ind_uf)
+        ufg = MATMUL(Nfi,TRANSPOSE(RESHAPE(uf,[Neq,Npfl])))
+      ENDIF
 
       ! Physical variables at Gauss points
       CALL cons2phys(ufg,upg)
 
       ! Compute diffusion at faces Gauss points
-      CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
-
-      ! Type of boundary
-      fl = Mesh%boundaryFlag(ifa)
-#ifdef PARALL
-        IF (fl .EQ. 0) CYCLE
-#endif
-      bc = phys%bcflags(fl)
+      CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
 
       SELECT CASE (bc)
 
@@ -218,7 +235,7 @@ SUBROUTINE HDG_BC()
         CALL set_diric_neum_bc()
       CASE(bc_Transmission)
         CALL set_Transmission_bc()
-      CASE (bc_Bohm)
+      CASE (bc_Bohm,bc_BohmPump,bc_BohmPuff)
         CALL set_Bohm_bc()
       CASE DEFAULT
         WRITE (6,*) "Error: wrong boundary type"
@@ -318,7 +335,7 @@ CONTAINS
     INTEGER                   :: g,igpol,igtor
     REAL*8                    :: f(Neq,Npfl),dsurfg
     REAL*8                    :: NiNi(Npfl,Npfl),Ni(Npfl)
-    REAL                      :: tau_stab(Neq,Neq)
+    REAL*8                    :: tau_stab(Neq,Neq),dtau_du(Neq,Neq)
 
 
     ! Face shape functions
@@ -342,22 +359,7 @@ CONTAINS
         Ni = Nfi(g,:)*dsurfg
 
 
-        !****************** Stabilization part******************************
-        IF (numer%stab /= stab_prescribed) THEN
-          ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel, &
-               xyf(igpol,:),tau_stab,diff_iso_fac(:,:,g))
-#else
-          CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,1.,xyf(g,:),tau_stab)
-#endif
-          !****************** End stabilization part******************************
-        ELSE
-          tau_stab=0.
-          DO i = 1,Neq
-            tau_stab(i,i) = numer%tau(i)
-          END DO
-        END IF
+        CALL compute_wall_tau(g,tau_stab,dtau_du)
 
         ! Assembly contribution
         CALL assembly_diric_neum_bc(iel3,ind_asf,ind_ash,ind_ff,ind_fg,uex(g,:),NiNi,Ni,b(g,:),n_g(g,:),tau_stab,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g))
@@ -401,7 +403,8 @@ CONTAINS
         ! Shaspe functions product
         Ni = Nfi(g,:)*dsurfg
 
-        CALL assembly_dirichletstr_bc(iel3,ind_asf,ind_ash,ind_fe,ind_fg,Ni,qfg(g,:),uex(g,:),b(g,:),n_g(g,:))
+        CALL assembly_dirichletstr_bc(iel3,ind_asf,ind_ash,ind_fe,ind_fg,Ni,qfg(g,:),uex(g,:),b(g,:),n_g(g,:), &
+             rho_pol_norm(g),topology_region(g))
 
       END DO
     END DO
@@ -411,16 +414,14 @@ CONTAINS
   ! Bohm
   !****************************
   SUBROUTINE set_Bohm_bc()
-    INTEGER                   :: i,j,k
     INTEGER                   :: g,igpol,igtor
-    REAL*8                    :: dsurfg
-    REAL*8                    :: setval,delta
-    REAL*8                    :: inc,sn
+    REAL*8                    :: dsurfg,target_coefficient,delta,free_weight
+    REAL*8                    :: dtarget_du(Neq),ddelta_du(Neq)
     REAL*8                    :: NiNi(Npfl,Npfl),Ni(Npfl)
-    REAL*8                    :: soundSpeed
-    REAL*8                    :: bn
-    LOGICAL                   :: ntang
-    REAL                      :: tau_stab(Neq,Neq)
+    REAL*8                    :: soundSpeed,bn,tau_stab(Neq,Neq),dtau_du(Neq,Neq)
+#ifdef TEMPERATURE
+    REAL*8                    :: sn,dcs_du(Neq),p0,ps,dp0(Neq),dps(Neq),dpf(Neq)
+#endif
 
     !*****************************
     ! Loop in face Gauss points
@@ -437,66 +438,60 @@ CONTAINS
           dsurfg = dsurf(g)
         END IF
 
-          bn = dot_PRODUCT(b(g,:),n_g(g,:))
+        bn = DOT_PRODUCT(b(g,:),n_g(g,:))
 
-        ! Sound speed
 #ifndef TEMPERATURE
-          SoundSpeed = SQRT(phys%a)
+        soundSpeed = SQRT(phys%a)
+        CALL evaluate_isothermal_bohm_target(ufg(g,:),upg(g,2),soundSpeed,bn, &
+             phys%bohmth,phys%bohm_energy_thresh,delta,free_weight,target_coefficient)
+        dtarget_du = 0.d0
+        ddelta_du = 0.d0
 #else
-        SoundSpeed = upg(g,9)
+        CALL compute_cs(ufg(g,:),soundSpeed)
+        CALL compute_dcs_du(ufg(g,:),dcs_du)
+        CALL evaluate_bohm_blend(ufg(g,:),soundSpeed,dcs_du,bn,phys%bohmth,phys%bohm_energy_thresh, &
+             p0,ps,free_weight,dp0,dps,dpf)
+        sn = SIGN(1.d0,bn)
+        delta = p0+ps
+        ddelta_du = dp0+dps
+        target_coefficient = sn*soundSpeed*ps
+        dtarget_du = sn*(ps*dcs_du+soundSpeed*dps)
 #endif
-        ! tangency
-        ntang = .TRUE.
-          inc = bn
-
-        setval = ufg(g,2)
-
-          IF (ABS(inc) .LE. phys%bohmth) THEN
-          sn = 1.
-          delta = 0
-          ntang = .FALSE.
-        ELSE
-             sn = SIGN(1.,inc)
-          delta = 1
-             IF ((ABS(upg(g,2))) .LE. SoundSpeed) THEN
-            setval = sn*SoundSpeed
-            delta = 1
-             ELSE IF ((ABS(upg(g,2))) .GT. SoundSpeed) THEN
-            delta = 0
-            setval = upg(g,2)
-          END IF
-        END IF
-
-        ! Impose the velocity at the sound speed in case of subsonic
-        ! velocity.
         NiNi = tensorProduct(Nfi(g,:),Nfi(g,:))*dsurfg
         Ni = Nfi(g,:)*dsurfg
 
-        !****************** Stabilization part******************************
-        IF (numer%stab /= stab_prescribed) THEN
-          ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel, &
-               xyf(igpol,:),tau_stab,diff_iso_fac(:,:,g))
-#else
-          CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,1.,xyf(g,:),tau_stab)
-#endif
-          !****************** End stabilization part******************************
-        ELSE
-          tau_stab=0.
-          DO i = 1,Neq
-            tau_stab(i,i) = numer%tau(i)
-          END DO
-        END IF
+        CALL compute_wall_tau(g,tau_stab,dtau_du)
 
-        ! Assembly Bohm contribution
-          CALL assembly_bohm_bc(iel3,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,NiNi,Ni,qfg(g,:),&
-            &ufg(g,:),b(g,:),n_g(g,:),tau_stab,setval,delta,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),ntang)
+        CALL assembly_bohm_bc(iel3,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,NiNi,Ni,qfg(g,:), &
+             ufg(g,:),upg(g,:),ueg(g,:),b(g,:),rho_pol_norm(g),n_g(g,:),tau_stab,target_coefficient, &
+             dtarget_du,delta,free_weight,ddelta_du,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,dsurfg,.TRUE., &
+             topology_region(g),topology_normal(g,:),dtau_du=dtau_du)
 
       END DO
     END DO
 
   END SUBROUTINE set_Bohm_bc
+
+  SUBROUTINE compute_wall_tau(g,tau,dtau_du)
+    INTEGER, INTENT(IN) :: g
+    REAL*8, INTENT(OUT) :: tau(:,:),dtau_du(:,:)
+    INTEGER :: eq
+
+    dtau_du = 0.d0
+    IF (numer%stab == stab_prescribed) THEN
+      tau = 0.d0
+      DO eq = 1,Neq
+        tau(eq,eq) = numer%tau(eq)
+      END DO
+    ELSE
+#ifdef TEMPERATURE
+      CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,xy_face(g,:),tau, &
+           diff_iso_fac(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
+#else
+      CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel,ifl,1.d0,xy_face(g,:),tau)
+#endif
+    ENDIF
+  END SUBROUTINE compute_wall_tau
 
 #else
   !***********************************************************************
@@ -1387,7 +1382,7 @@ CONTAINS
       INTEGER*4        :: ind(Npfl),ind_1f(Npfl)
       REAL*8           :: Qpr(Ndim,Neq)
 #ifndef TEMPERATURE
-      REAL*8           :: auxvec(Neq)
+      REAL*8           :: auxvec(Neq),upfg(1,phys%npv)
 #else
     TYPE(parallel_heat_conduction_flux) :: heat_flux
 #endif
@@ -1399,7 +1394,8 @@ CONTAINS
       kmultconv = col(tensorProduct(MATMUL(An,ufg),Ni))
 #ifndef TEMPERATURE
       IF (switch%logrho) THEN
-         CALL logrhojacobianVector(ufg,upg,auxvec)
+         CALL cons2phys(RESHAPE(ufg,[1,Neq]),upfg)
+         CALL logrhojacobianVector(ufg,upfg(1,:),auxvec)
       kmultconv = kmultconv +col(tensorProduct(auxvec,bn*Ni))
       ENDIF
 #endif

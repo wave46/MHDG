@@ -129,9 +129,6 @@ MODULE Main_utils
                                   & boundaryFlag_glob(:) => NULL(), extFaces_Glob(:,:) => NULL(), intFaces_Glob(:,:) => NULL()
   CHARACTER(70)                :: npr, nid
 #endif
-#ifdef TOR3D
-  INTEGER                      :: Neq, ntorloc,Nfl, Np1dPol, Np1dTor, Ng1dPol, Ng1dTor,
-#endif
   TYPE(Reference_element_type) :: refElPol_prec
   TYPE(newton_predictor_t), PRIVATE :: predictor_history
 
@@ -2228,6 +2225,10 @@ CONTAINS
 
 
   SUBROUTINE set_parameters()
+#ifdef TOR3D
+    INTEGER :: ntorloc,Nfl
+#endif
+
     order = refElPol%nDeg
 #ifdef TOR3D
     Ndim = 3                                               ! Number of dimensions
