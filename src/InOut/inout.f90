@@ -1453,6 +1453,9 @@ CONTAINS
     INTEGER(HID_T) :: file_id, group_id
 #ifdef TOR3D
     INTEGER         :: i
+#ifdef PARALL
+    CHARACTER(70)   :: nid, npr
+#endif
 #endif
 
 
@@ -1644,12 +1647,12 @@ CONTAINS
     INTEGER :: ierr
     CHARACTER(len=1000) :: fname_complete
     INTEGER(HID_T) :: file_id, group_id
-#ifndef TOR3D
+#if !defined(TOR3D) || !defined(TEMPERATURE)
     INTEGER(HID_T) ::group_id2
 #endif
 
 #ifdef TOR3D
-    CHARACTER(70)  :: nip, nit, ngd
+    CHARACTER(70)  :: nip, nit, ngd, nid, npr
     INTEGER :: ntorloc, iel, ifa, iface, Fi, itor, dd, iel3, i, j, N2d, Nfl, Np1d, Np2d
     INTEGER, ALLOCATABLE :: ind_q_add(:), indu2D(:), indq2D(:), indu3D(:), indq3D(:), indufp(:), induf2D(:), induf3D(:), indul(:), indql(:), indutl(:)
     REAL*8, ALLOCATABLE    :: u2D(:), q2D(:), ut2D(:), q2D_add(:, :)
@@ -1744,10 +1747,8 @@ CONTAINS
           STOP
        ENDIF
 
-       CALL HDF5_array1D_reading(file_id, sol%u, 'u')
-       CALL HDF5_array1D_reading(file_id, sol%u_tilde, 'u_tilde')
+       CALL load_restart_arrays(sol%u, sol%q, sol%u_tilde)
        CALL HDF5_integer_reading(file_id,time%it,'it')
-       CALL HDF5_array1D_reading(file_id, sol%q, 'q')
        CALL HDF5_close(file_id)
     ELSEIF ((fname(1:5) == 'Sol2D' .OR. fname(1:7) == './Sol2D')) THEN
        ! Initialization with a 2D solution
@@ -1782,7 +1783,8 @@ CONTAINS
           STOP
        ENDIF
 
-       ALLOCATE (u_aux(Neq*N2d*Np))
+       ! The seed contains the poloidal mesh before toroidal extrusion.
+       ALLOCATE (u_aux(Neq*N2d*Np2d))
        ALLOCATE (u_tilde_aux(Neq*Mesh%Nfaces*Mesh%Nnodesperface))
        ALLOCATE (u2D(Np2D*Neq))
        ALLOCATE (ut2D(refElPol%Nnodes1D*Neq))
@@ -1793,7 +1795,7 @@ CONTAINS
        ALLOCATE (induf3D(Nfl*Neq))
        ALLOCATE (indul(Np2D*Neq))
        ALLOCATE (indutl(refElPol%Nnodes1D*Neq))
-       ALLOCATE (q_aux(Neq*N2d*Np*(Ndim - 1)))
+       ALLOCATE (q_aux(Neq*N2d*Np2d*(Ndim - 1)))
        ALLOCATE (q2D(Np2D*Neq*(Ndim - 1)))
        ALLOCATE (q2D_add(Np2D, Ndim*Neq))
        ALLOCATE (indq2D(Np2D*Neq*(Ndim - 1)))
@@ -1803,10 +1805,7 @@ CONTAINS
        q2D_add = 0.
        ind_q_add = colint(tensorsumint((/(j, j=1, (ndim - 1))/), ndim*(/(i, i=0, (Neq - 1))/)))
 
-       CALL HDF5_open(fname_complete, file_id, IERR)
-       CALL HDF5_array1D_reading(file_id, u_aux, 'u')
-       CALL HDF5_array1D_reading(file_id, u_tilde_aux, 'u_tilde')
-       CALL HDF5_array1D_reading(file_id, q_aux, 'q')
+       CALL load_restart_arrays(u_aux, q_aux, u_tilde_aux)
        CALL HDF5_close(file_id)
 
 #ifdef PARALL
@@ -1876,13 +1875,9 @@ CONTAINS
           DO iel = 1, N2D
              indu2D = (iel - 1)*Np2d*Neq + (/(i, i=1, Np2d*Neq)/)
              u2D = u_aux(indu2D)
-             indq2D = (iel - 1)*Np2d*Neq*Ndim + (/(i, i=1, Np2d*Neq*Ndim)/)
-             q2D = q_aux(indq2D)
-             DO itor = 1, ntorloc
-                dd = ntorloc*(N2D*Np2D+(Mesh%Nfaces - Mesh%Ndir)*Nfl)*Neq + (iel - 1)*Np2D*Neq
-                indufp = dd + (/(i, i=1, Np2D*Neq)/)
-                sol%u_tilde(indufp) = u2d
-             END DO
+             dd = ntorloc*(N2D*Np2D+(Mesh%Nfaces - Mesh%Ndir)*Nfl)*Neq + (iel - 1)*Np2D*Neq
+             indufp = dd + (/(i, i=1, Np2D*Neq)/)
+             sol%u_tilde(indufp) = u2D
           END DO
        ENDIF
 #endif
@@ -2007,6 +2002,41 @@ CONTAINS
        PRINT *, '        '
     END IF
 
+#ifdef TOR3D
+  CONTAINS
+
+    SUBROUTINE load_restart_arrays(u, q, u_tilde)
+      REAL*8, INTENT(OUT) :: u(:), q(:), u_tilde(:)
+      LOGICAL :: has_solution_group
+      CHARACTER(LEN=:), ALLOCATABLE :: prefix, dataset
+      INTEGER :: status
+
+      ! Older restart files stored the fields at the root.
+      CALL H5Lexists_f(file_id, 'solution', has_solution_group, status)
+      IF (status /= 0) THEN
+         WRITE (*, *) 'Cannot locate toroidal restart fields in ', TRIM(fname_complete)
+         ERROR STOP 1
+      END IF
+      prefix = ''
+      IF (has_solution_group) prefix = 'solution/'
+
+      read_arrays: BLOCK
+         dataset = prefix//'u'
+         CALL HDF5_array1D_reading(file_id, u, dataset, status, check_shape=.true.)
+         IF (status /= 0) EXIT read_arrays
+         dataset = prefix//'q'
+         CALL HDF5_array1D_reading(file_id, q, dataset, status, check_shape=.true.)
+         IF (status /= 0) EXIT read_arrays
+         dataset = prefix//'u_tilde'
+         CALL HDF5_array1D_reading(file_id, u_tilde, dataset, status, check_shape=.true.)
+         IF (status == 0) RETURN
+      END BLOCK read_arrays
+
+      WRITE (*, *) 'Cannot read toroidal restart field ', dataset, ' from ', TRIM(fname_complete)
+      ERROR STOP 1
+    END SUBROUTINE load_restart_arrays
+
+#endif
   ENDSUBROUTINE HDF5_load_solution
 
   SUBROUTINE save_equilibrium_position(time_group)

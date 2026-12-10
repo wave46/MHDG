@@ -151,7 +151,7 @@ SUBROUTINE HDG_BC()
         thetafg = MATMUL(refElTor%N1D,tel)
 
       ! Set the face solution
-      CALL analytical_solution(iel,xyf(:,1),xyf(:,2),thetafg,uex)
+      CALL analytical_solution(xyf(:,1),xyf(:,2),thetafg,uex)
 
       ! Physical variables at Gauss points with analytical sol
       CALL cons2phys(uex,uexpg)
