@@ -27,7 +27,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 .PHONY : check-linear-solve-status
 .PHONY : check-newton-damping
 .PHONY : check-bdf-coefficients
-.PHONY : check-toroidal-gradient
+.PHONY : check-toroidal-gradient check-toroidal-trace
 .PHONY : check-strong-dirichlet
 .PHONY : check-amjuel-extrapolation
 .PHONY : check-neutral-energy-source
@@ -83,7 +83,7 @@ clean:
 	$(RM) divergence_refinement_check
 	$(RM) bdf_coefficients_check linear_solve_status_check
 	$(RM) newton_damping_check hdg_residual_check
-	$(RM) toroidal_gradient_check
+	$(RM) toroidal_gradient_check toroidal_trace_check
 	$(RM) strong_dirichlet_check
 	$(RM) amjuel_extrapolation_check
 	$(RM) neutral_energy_source_check
@@ -123,9 +123,13 @@ check-toroidal-gradient : compute_element_solution.o MPI_OMP.o globals.o types.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_toroidal_gradient.f90 $^ -o toroidal_gradient_check
 	OMP_NUM_THREADS=1 ./toroidal_gradient_check
 	OMP_NUM_THREADS=2 ./toroidal_gradient_check
+
+check-toroidal-trace : hdg_Assembly.o LinearAlgebra.o MPI_OMP.o globals.o types.o mod_splines.o matrices_types.o prec_const.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_toroidal_trace_assembly.f90 $^ -o toroidal_trace_check $(shell $(MHDG_PKG_CONFIG) --libs $(MHDG_BLAS_PACKAGES))
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./toroidal_trace_check
 else
-check-toroidal-gradient :
-	@echo 'check-toroidal-gradient requires DIM=3D' >&2
+check-toroidal-gradient check-toroidal-trace :
+	@echo '$@ requires DIM=3D' >&2
 	@exit 1
 endif
 

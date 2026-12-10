@@ -304,7 +304,7 @@ SUBROUTINE HDG_assembly()
                  !**************************
                  ! Interior face
                  !**************************
-                 CALL getindposint(indpos, Neq, Nfp, Nf, iel, Fi)
+                 CALL getindposint(indpos, Nf, iel, Fi)
 
               ELSE
                  !**************************
@@ -312,7 +312,7 @@ SUBROUTINE HDG_assembly()
                  !**************************
                  IF (Mesh%Fdir(iel, ifa-1)) CYCLE
 
-                 CALL getindposext(indpos, Fe, Fd, Nf, Neq, Nfp)
+                 CALL getindposext(indpos)
 
               END IF
            END IF
@@ -913,8 +913,10 @@ CONTAINS
   ! determine the assembly positions of cols and vals
   ! for toroidal interior faces
   !**************************************************
-  SUBROUTINE getindposint(indpos, Neq, Nfp, Nf, iel)
-    INTEGER :: i, j, indpos(:), ieln, blkl
+  SUBROUTINE getindposint(indpos, Nf, iel, Fi)
+    INTEGER, INTENT(IN) :: Nf, iel, Fi
+    INTEGER, INTENT(OUT) :: indpos(:)
+    INTEGER :: i, j, ieln, blkl
     INTEGER :: pos(1:Nf)
     INTEGER :: Fen(1:Nf), intface(5), qq
     LOGICAL :: Fdn(1:Nf)
@@ -1019,6 +1021,7 @@ CONTAINS
     ! face Fig
     pos = 1
     DO i = 1, Nf
+       IF (Fd(i)) CYCLE
        DO j = 1, Nf
           IF (i .EQ. j) CYCLE
           IF (Fd(j)) CYCLE
@@ -1027,9 +1030,7 @@ CONTAINS
           END IF
        END DO
     END DO
-    ! qq gives here the number of lateral faces assembled for this element
-    ! (take out Dirichlet faces)
-    qq = MAXVAL(pos)
+    qq = COUNT(.NOT. Fd)
 
     ! Filling pos_start: needed to determine the starting position of assembling
     ! the coefficients in the cols and vals vectors
