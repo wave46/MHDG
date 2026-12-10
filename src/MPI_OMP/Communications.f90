@@ -209,6 +209,7 @@ CONTAINS
 #endif
 
 #ifdef TOR3D
+#ifdef PARALL
   SUBROUTINE exchangeSol()
     INTEGER, PARAMETER  :: etq = 100
     INTEGER            :: Neq, Nfl, Np2d, i, j, Fi, itor, N2d, Nfdir
@@ -225,18 +226,11 @@ CONTAINS
     INTEGER :: Ntorloc,auxel(refElPol%Nnodes2D*phys%neq),auxfl(phys%Neq*refElTor%Nfl)
     ! integer            :: perm(1:refElPol%Nfacenodes*phys%Neq)
 
-#ifdef PARALL
     IF (MPIvar%ntor .GT. 1) THEN
        ntorloc = numer%ntor/MPIvar%ntor + 1
-       !       ntorass = ntorloc-1
     ELSE
        ntorloc = numer%ntor
-       !       ntorass = ntorloc
     ENDIF
-#else
-    ntorloc = numer%ntor
-    ntorass = ntorloc
-#endif
     Neq = phys%Neq
     Nfl = refElTor%Nfl
     Np2D = refElPol%Nnodes2D
@@ -535,6 +529,7 @@ CONTAINS
     END IF
 
   END SUBROUTINE exchangeSol
+#endif
 #else
 #ifdef PARALL
   SUBROUTINE exchangeSol()

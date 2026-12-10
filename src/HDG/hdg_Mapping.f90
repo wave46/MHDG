@@ -221,6 +221,7 @@ CONTAINS
   ! Set permutations for flipping faces
   !****************************************
   PURE SUBROUTINE set_permutations(Np1Dpol, Np1Dtor, Neq, perm)
+    USE LinearAlgebra, ONLY: tensorSumInt
     INTEGER, INTENT(IN)  :: Np1Dpol, Np1Dtor, Neq
     INTEGER, INTENT(OUT) :: perm(:)
     INTEGER              :: i, j, k

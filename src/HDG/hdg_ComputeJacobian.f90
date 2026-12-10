@@ -16,6 +16,9 @@ CONTAINS
 SUBROUTINE HDG_computeJacobian()
   USE globals
   USE LinearAlgebra, only: tensorProduct, tensorSumInt, cross_product, ijk_cross_product
+#ifdef TOR3D
+  USE LinearAlgebra, only: colint, col
+#endif
   USE analytical, only: body_force, analytical_solution
   USE physics
   USE hdg_stabilization, ONLY: add_tau_derivative

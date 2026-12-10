@@ -15,7 +15,7 @@ CONTAINS
 
 SUBROUTINE HDG_precalculatedfirstequation()
   USE globals
-  USE LinearAlgebra, only: tensorSumInt, tensorProduct, invert_matrix
+  USE LinearAlgebra, only: tensorSumInt, tensorProduct, invert_matrix, colint, col
   USE MPI_OMP, only: MPIvar
 
   IMPLICIT NONE
