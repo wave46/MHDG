@@ -14,6 +14,61 @@ from regression_tests.support import BundleError
 REGRESSION_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize("case_id", ["legacy_case", "diverted_case", "moving_equilibrium"])
+def test_production_workflows_inherit_solver_defaults(case_id):
+    case = load_case_definition(case_id, REGRESSION_ROOT / "cases")
+    policy = {"stab": 2, "newton_formulation": "absolute", "newton_convergence": "update",
+              "flux_limiter": True, "c_fli": 0.6, "c_fle": 0.3,
+              "T_fluxlim_maxi": 150000., "T_fluxlim_maxe": 150000.,
+              "core_heat_conduction_mode": "mean_free_path", "recycle_plasma_diffusion": False}
+    for name, workflow in case["workflows"].items():
+        expected = dict(policy)
+        if name.startswith("newton_"):
+            expected["newton_formulation"] = name.removeprefix("newton_")
+        overrides = workflow["parameter_overrides"]
+        assert {key: overrides[key] for key in expected} == expected, name
+        cold = name.startswith(("bootstrap_", "cold_step_")) or name == "adaptive_source_short"
+        assert overrides["bohm_momentum_always_include_diffusion"] is (cold or name == "baseline_warm")
+        assert overrides["field_direction_from_element_flux"] is (name != "stored_field")
+        assert all(not set(stage.get("parameter_overrides", {})) & set(policy)
+                   for stage in workflow.get("stages", [])), name
+
+
+def test_newton_pair_uses_same_restart_and_production_controls():
+    workflows = load_case_definition("diverted_case", REGRESSION_ROOT / "cases")["workflows"]
+    warm = workflows["baseline_warm"]
+    absolute, incremental = (workflows[name] for name in ("newton_absolute", "newton_incremental"))
+    assert warm["restart"] == absolute["restart"] == incremental["restart"]
+    controls = [dict(workflow["parameter_overrides"]) for workflow in (absolute, incremental)]
+    assert controls[0].pop("newton_formulation") == "absolute"
+    assert controls[1].pop("newton_formulation") == "incremental"
+    assert controls[0] == controls[1]
+    assert controls[0]["flux_limiter"] is True
+    assert warm["reference"] == "baseline_reference"
+    assert absolute["outputs"] == [absolute["reference"]] == ["newton_absolute_reference"]
+    assert incremental["outputs"] == [incremental["reference"]] == ["newton_incremental_reference"]
+
+
+def test_diverted_full_and_refresh_check_warm_restart_and_newton_formulations():
+    from regression_tests.catalog import load_selection, newton_probe_builds, load_layouts
+
+    _, checks = load_selection("full", REGRESSION_ROOT / "suites.json", REGRESSION_ROOT / "layouts.json",
+                               REGRESSION_ROOT / "cases")
+    diverted = [check for check in checks if check["case_id"] == "diverted_case"]
+    assert any(check["suite_id"] == "warm" for check in diverted)
+    pair = next(check for check in diverted if check["suite_id"] == "newton_formulations")
+    assert pair["workflow_ids"] == ["newton_absolute", "newton_incremental"]
+    assert pair["reference_comparisons"] is True
+    assert pair["tolerance_profile"] == "newton_formulations"
+    assert newton_probe_builds(checks, REGRESSION_ROOT / "cases", load_layouts(REGRESSION_ROOT / "layouts.json")) == {
+        ("NGammaTiTeNeutral", "mpi")}
+    recipe = json.loads((REGRESSION_ROOT / "golden.json").read_text())["cases"]["diverted_case"]
+    assert recipe["producers"].count("baseline_warm") == 1
+    assert recipe["producers"].count("newton_absolute") == 1
+    assert recipe["producers"].count("newton_incremental") == 1
+    assert {"newton_formulations", "warm"} <= set(recipe["checks"])
+
+
 @pytest.fixture
 def catalog(tmp_path):
     (tmp_path / "schemas").mkdir()

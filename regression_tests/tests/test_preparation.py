@@ -192,6 +192,18 @@ def me_harness(harness):
     return harness
 
 
+def test_me_preparation_overrides_neutral_positivity_in_numer_lst(me_harness):
+    source = me_harness.root / "me_bundle/inputs/param_me.txt"
+    template = source.read_text().replace("&NUMER_LST\n", "&NUMER_LST\n check_neutral_positivity=.false.\n")
+    source.write_text(template)
+
+    run = prepare(me_harness, validate_bundle=False, requested_overrides={"check_neutral_positivity": True})
+    deck = run.path / "param.txt"
+    assert read_selected_input_values(deck, {"check_neutral_positivity"}) == {"check_neutral_positivity": True}
+    assert "check_neutral_positivity" in deck.read_text().split("&NUMER_LST", 1)[1].split("/", 1)[0]
+    assert source.read_text() == template
+
+
 @pytest.mark.parametrize("dt,steps,mapping", [
     (.08, None, [1, 5, 9, 13, 17, 21, 25, 29]),
     (.1, None, [1, 6, 11, 16, 21, 26]), (.02, 3, [1, 2, 3, 4]),

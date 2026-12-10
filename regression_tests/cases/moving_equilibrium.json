@@ -5,7 +5,6 @@
     "required": {
       "geometry": "geometry.geo",
       "parameters": "param.txt",
-      "bootstrap": "restart.h5",
       "impurity_configuration": "impurity_model.nml",
       "equilibrium_series": "equilibrium.h5",
       "control_puff": "puff.h5",
@@ -16,6 +15,7 @@
       "short_control_target_density": "short_target_density.h5"
     },
     "optional": {
+      "bootstrap": "bootstrap.json",
       "mode1_reference": "reference_mode1.h5",
       "mode1_restart_step6": "restart_mode1_step6.h5",
       "quasisteady_reference": "reference_quasisteady.h5",
@@ -33,10 +33,11 @@
   },
   "workflows": {
     "mode1_short": {
+      "extends": "production_physics",
       "description": "Two 80 ms puff-feedback advances for MPI agreement",
       "type": "warm_same_state",
       "layout": "mpi4_omp4",
-      "inputs": ["geometry"],
+      "inputs": ["geometry", "bootstrap", "control_puff", "control_target_density"],
       "parameters": "parameters",
       "restart": "bootstrap",
       "impurity_configuration": "impurity_configuration",
@@ -57,10 +58,10 @@
       "parameter_overrides": {
         "time_mode": "legacy", "dt_reduce_on_failure": false,
         "dt_grow_on_easy": false, "newton_predictor": false,
-        "nts": 2, "saveNR": false, "target_variable": 1, "compute_from_flux": true,
+        "nts": 2, "saveNR": false, "target_variable": 1,
         "adaptivity": true, "div_adapt": true, "osc_adapt": true,
         "check_neutral_positivity": true, "time_adapt": false,
-        "max_divergence_refinements": 0, "max_oscillation_refinements": 1,
+        "max_divergence_refinements": 0, "max_oscillation_refinements": 3,
         "feedback_propotional_gain": 240.0,
         "feedback_integral_gain": 24.0, "feedback_derivative_gain": 9.6
       },
@@ -115,7 +116,7 @@
     },
     "recovery": {
       "extends": "mode1_short",
-      "description": "Run the full 0 to 0.50 s discharge with prescribed 100 ms targets and temporal recovery",
+      "description": "Exercise timestep halving at the Newton iteration limit with prescribed 100 ms targets through 0.50 s",
       "comparison": {
         "method": "mesh_independent", "profile": "adaptive_reference",
         "direct_profile": "me_recovery_converged", "cross_layout_profile": "fixed_cross_layout"
@@ -125,6 +126,8 @@
         "recovery_reference"
       ],
       "parameter_overrides": {
+        "nrp": 16,
+        "max_oscillation_refinements": 1,
         "feedback_propotional_gain": 300.0,
         "feedback_integral_gain": 30.0,
         "feedback_derivative_gain": 12.0,
@@ -179,7 +182,6 @@
           "impurity_concentration": "control_impurity_concentration"
         },
         "topology": {
-          "first_completed": "limited",
           "last_completed": "lower_single_null"
         },
         "controller_scales": {

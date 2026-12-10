@@ -17,7 +17,7 @@ CONTAINS
        INTEGER, ALLOCATABLE                 :: TT(:,:), intfaces_loc(:,:), extfaces_loc(:,:), TTb_CON(:,:), Tb(:,:)
        REAL*8, ALLOCATABLE                  :: XX(:,:)
        INTEGER, ALLOCATABLE                 :: loc2glob_fa(:), loc2glob_el(:), reptFaces(:), ghostFaces(:), ghostElems(:), loc2glob_no(:), ghostFlp(:),&
-            & mapextfa_loc(:), Tb_sizes(:), GhelsPro(:), GhelsLoc(:), GhostPro(:), GhostLoc(:), boundaryFlag(:)
+            & mapextfa_loc(:), Tb_sizes(:), GhelsPro(:), GhelsLoc(:), boundaryFlag(:)
        INTEGER                              :: Nfaces, Nnodes, Nelems, Ndim, Nnodesperelem, Nnodesperface, Nintfaces, NextFaces, elemType
     ENDTYPE DD_mesh
 
@@ -1018,7 +1018,7 @@ CONTAINS
 #ifdef PARALL
                 ! before sending make sure all processes have finished
                 CALL MPI_Barrier(MPI_COMM_WORLD, ierr)
-                ! Share Loc2Glob_el and Loc2Glob_fa with the other processes.
+                ! Share element IDs to locate ghost elements.
                 DO it = 1, nDiv
                    IF (MPIvar%glob_id+1 .EQ. it) THEN
                       ! If we are the root process, send our data to everyone
@@ -1027,9 +1027,6 @@ CONTAINS
                             n = SIZE(M(it)%Loc2Glob_el)
                             CALL MPI_Send(n, 1, MPI_INT, i, 0, MPI_COMM_WORLD, ierr)
                             CALL MPI_Send(M(it)%Loc2Glob_el, SIZE(M(it)%Loc2Glob_el), MPI_INTEGER, i, 0, MPI_COMM_WORLD, ierr)
-                            n = SIZE(M(it)%Loc2Glob_fa)
-                            CALL MPI_Send(n, 1, MPI_INT, i, 0, MPI_COMM_WORLD, ierr)
-                            CALL MPI_Send(M(it)%Loc2Glob_fa, SIZE(M(it)%Loc2Glob_fa), MPI_INTEGER, i, 0, MPI_COMM_WORLD, ierr)
                          ENDIF
                       ENDDO
                    ELSE
@@ -1037,9 +1034,6 @@ CONTAINS
                       CALL MPI_Recv(n, 1, MPI_INT, it-1, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE, ierr)
                       ALLOCATE(M(it)%Loc2Glob_el(n))
                       CALL MPI_Recv(M(it)%Loc2Glob_el, SIZE(M(it)%Loc2Glob_el), MPI_INTEGER, it-1, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE, ierr)
-                      CALL MPI_Recv(n, 1, MPI_INT, it-1, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE, ierr)
-                      ALLOCATE(M(it)%Loc2Glob_fa(n))
-                      CALL MPI_Recv(M(it)%Loc2Glob_fa, SIZE(M(it)%Loc2Glob_fa), MPI_INTEGER, it-1, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE, ierr)
                    ENDIF
                 ENDDO
                 CALL MPI_Barrier(MPI_COMM_WORLD, ierr)
@@ -1059,58 +1053,6 @@ CONTAINS
 #endif
                       IF(verbose) THEN
                          WRITE(*,*) "Division: ", it
-                      ENDIF
-
-                      ! Count number of ghostfaces
-                      n = COUNT(M(it)%ghostFaces .EQ. 1)
-
-                      IF(n .EQ. 0) THEN
-                         ALLOCATE(M(it)%GhostPro(1))
-                         ALLOCATE(M(it)%GhostLoc(1))
-                         M(it)%GhostPro = -1
-                         M(it)%GhostLoc = -1
-                      ELSE
-                         ALLOCATE(indices(n))
-                         ALLOCATE(indices2(n))
-                         ALLOCATE(M(it)%GhostPro(n))
-                         ALLOCATE(M(it)%GhostLoc(n))
-
-                         M(it)%GhostPro = 0
-                         M(it)%GhostLoc = 0
-                         indices = 0
-                         indices2 = 0
-
-                         counter = 1
-                         DO i = 1, M(it)%Nfaces
-                            IF(M(it)%ghostFaces(i) .EQ. 1) THEN
-                               indices(counter) = i
-                               counter = counter + 1
-                            ENDIF
-                         ENDDO
-
-                         DO i = 1, nDiv
-                            IF(i .EQ. it) CYCLE
-
-                            indices2 = 0
-                            DO j = 1, n
-                               DO jj = 1, SIZE(M(i)%Loc2Glob_fa)
-                                  IF(M(it)%Loc2Glob_fa(indices(j)) .EQ. M(i)%Loc2Glob_fa(jj)) THEN
-                                     indices2(j) = jj
-                                     EXIT
-                                  ENDIF
-                               ENDDO
-                            ENDDO
-
-                            DO j = 1, n
-                               IF(indices2(j) .NE. 0) THEN
-                                  M(it)%GhostPro(j) = i
-                                  M(it)%GhostLoc(j) = indices2(j)
-                               ENDIF
-                            ENDDO
-
-                         ENDDO
-                         DEALLOCATE(indices2)
-                         DEALLOCATE(indices)
                       ENDIF
 
                       ! Elements
@@ -1243,15 +1185,13 @@ CONTAINS
                                DEALLOCATE(M(it)%Tb_sizes)
                                DEALLOCATE(M(it)%GhelsPro)
                                DEALLOCATE(M(it)%GhelsLoc)
-                               DEALLOCATE(M(it)%GhostPro)
-                               DEALLOCATE(M(it)%GhostLoc)
+                               DEALLOCATE(M(it)%loc2glob_fa)
                                DEALLOCATE(M(it)%boundaryFlag)
 
                             ENDDO
 
-                            ! loc2glob_el and loc2glob_fa are shared by all processes
+                            ! Element IDs are shared by all processes
                             DO it = 1, nDiv
-                               DEALLOCATE(M(it)%loc2glob_fa)
                                DEALLOCATE(M(it)%loc2glob_el)
                             ENDDO
 
@@ -1336,20 +1276,12 @@ CONTAINS
 
 
                               Mesh%ghostflp = M(MPIvar%glob_id+1)%ghostflp
-                              Mesh%ghostpro = M(MPIvar%glob_id+1)%ghostpro
-                              Mesh%ghostloc = M(MPIvar%glob_id+1)%ghostloc
+                              Mesh%ghostpro = -1
+                              Mesh%ghostloc = -1
                               Mesh%ghelspro = M(MPIvar%glob_id+1)%ghelspro
                               Mesh%ghelsloc = M(MPIvar%glob_id+1)%ghelsloc
 
 #ifdef TOR3D
-                              IF (MPIvar%ntor > 1) THEN
-                                 DO i = 1, SIZE(Mesh%ghostPro)
-                                    IF (Mesh%ghostPro(i) .GT. -1) THEN
-                                       Mesh%ghostPro(i) = Mesh%ghostPro(i) + (MPIvar%itor - 1)*MPIvar%npol
-                                    ENDIF
-                                 END DO
-                              ENDIF
-
                               IF (MPIvar%ntor .GT. 1) THEN
                                  DO i = 1, SIZE(Mesh%ghelspro)
                                     IF (Mesh%ghelspro(i) .GT. -1) THEN

@@ -1,4 +1,5 @@
 PROGRAM test_divergence_refinement
+  USE input_reader, ONLY: read_input
   USE Main_utils, ONLY: reset_newton_refinements, prepare_divergence_refinement, newton_refinement_required, &
        update_uiter_qiter_best, &
        physical_solution_is_admissible, update_best_newton_checkpoint, seed_divergence_checkpoint, &
@@ -12,7 +13,7 @@ PROGRAM test_divergence_refinement
   USE globals
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
-  USE adaptivity_indicator_module, ONLY: compute_error_oscillations
+  USE adaptivity_indicator_module, ONLY: compute_error_oscillations, refine_h_map
   USE mpi, ONLY: MPI_INIT, MPI_FINALIZE, MPI_COMM_RANK, MPI_COMM_SIZE, MPI_COMM_WORLD
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   IMPLICIT NONE
@@ -38,13 +39,20 @@ PROGRAM test_divergence_refinement
     CALL read_input()
     WRITE(*,'(A,1X,I0)') 'DIV_REFINEMENT_LIMIT',adapt%max_divergence_refinements
     WRITE(*,'(A,1X,I0)') 'OSC_REFINEMENT_LIMIT',adapt%max_oscillation_refinements
-    WRITE(*,'(A,1X,L1)') 'CHECK_NEUTRAL_POSITIVITY',adapt%check_neutral_positivity
+    WRITE(*,'(A,1X,I0)') 'ADAPTIVE_ELEMENT_LIMIT',adapt%max_elements
+    WRITE(*,'(A,1X,L1)') 'CHECK_NEUTRAL_POSITIVITY',numer%check_neutral_positivity
+    CALL MPI_FINALIZE(ierr_test)
+    STOP
+  ENDIF
+  IF (mode_argument == 'indicator') THEN
+    CALL check_indicator_count()
     CALL MPI_FINALIZE(ierr_test)
     STOP
   ENDIF
   IF (adapt%max_divergence_refinements /= 4) ERROR STOP 'default divergence refinement limit'
   IF (adapt%max_oscillation_refinements /= 10) ERROR STOP 'default oscillation refinement limit'
-  IF (.NOT. adapt%check_neutral_positivity) ERROR STOP 'default neutral positivity policy'
+  IF (adapt%max_elements /= 0) ERROR STOP 'adaptive element limit must default to unlimited'
+  IF (.NOT. numer%check_neutral_positivity) ERROR STOP 'default neutral positivity policy'
   utils%printint = 0
   phys%neq = 2
   phys%idx_rhon_eq = -1
@@ -154,6 +162,7 @@ PROGRAM test_divergence_refinement
   phys%neq = 2
   phys%lscale = 0.001901d0
   time%tis = 3
+  time%bdf_start_step = time%ik-2
   Mesh%ndim = 2
   Mesh%Nelems = 2
   Mesh%Nnodes = 4
@@ -213,6 +222,7 @@ PROGRAM test_divergence_refinement
   CALL transfer%clear()
   IF (.NOT. ALL(ieee_is_finite(sol%u0))) ERROR STOP 'nonfinite projected history'
   IF (MAXVAL(ABS(sol%u0-expected)) > 1.d-10) ERROR STOP 'time history not preserved on new mesh'
+  IF (time%bdf_start_step /= time%ik-2) ERROR STOP 'projection changed BDF startup with retained history'
   IF (MAXVAL(ABS(Mesh%X-new_coordinates)) > 1.d-10 .OR. &
       MAXVAL(ABS(Mesh_prec%X-previous_coordinates)) > 1.d-10) ERROR STOP 'projection changed coordinate units'
 
@@ -268,6 +278,7 @@ PROGRAM test_divergence_refinement
   CALL project_u0_newmesh()
   IF (MAXVAL(ABS(sol%u0(:,1)-expected(:,1))) > 1.d-10 .OR. ANY(sol%u0(:,2:3) /= 0.d0)) &
     ERROR STOP 'default projection behavior changed'
+  IF (time%bdf_start_step /= time%ik-1) ERROR STOP 'single-state projection retained BDF order'
   CALL free_reference_element_pol(refElPol)
   CALL check_transfer_reuse()
   CALL check_mesh_copy_lifetime()
@@ -314,13 +325,8 @@ CONTAINS
     original%T(1,:) = [1,2,3]
     original%face_info(:,1) = 1
     original%face_info(:,2) = [1,2,3]
-    ALLOCATE(original%flag_elems_rho(1),original%flag_elems_sc(1),original%minrho_elems(1), &
-         original%sour_elems(1),original%diff_elems(1))
-    original%flag_elems_rho = 1
+    ALLOCATE(original%flag_elems_sc(1))
     original%flag_elems_sc = 1
-    original%minrho_elems = 2.d0
-    original%sour_elems = 3.d0
-    original%diff_elems = 4.d0
 #ifdef PARALL
     original%nghostfaces = 0
     original%nghostelems = 0
@@ -370,13 +376,9 @@ CONTAINS
        restored%X = -1.d0
        restored%T = -1
        restored%face_info = -1
-       ALLOCATE(restored%Xg(1,2),restored%Xgf(1,2),restored%Xgb(1,2))
        CALL free_mesh_loc(restored)
        IF (ASSOCIATED(restored%X) .OR. ASSOCIATED(restored%T) .OR. ALLOCATED(restored%face_info) .OR. &
-           ALLOCATED(restored%flag_elems_rho) .OR. ALLOCATED(restored%flag_elems_sc) .OR. &
-           ALLOCATED(restored%minrho_elems) .OR. ALLOCATED(restored%sour_elems) .OR. &
-           ALLOCATED(restored%diff_elems) .OR. ALLOCATED(restored%Xg) .OR. ALLOCATED(restored%Xgf) .OR. &
-           ALLOCATED(restored%Xgb)) ERROR STOP 'mesh cleanup retained owned storage'
+           ALLOCATED(restored%flag_elems_sc)) ERROR STOP 'mesh cleanup retained owned storage'
        CALL free_mesh_loc(restored)
     ENDDO
     CALL free_mesh_loc(saved)
@@ -596,10 +598,24 @@ CONTAINS
     CALL assert_physical_state_unchanged()
   END SUBROUTINE check_refinement_budgets
 
+  SUBROUTINE check_indicator_count()
+    REAL*8 :: flags(3), widths(3)
+    adapt%shockcp_adapt = 1
+    flags = [0.d0,1.d0,1.d0]
+#ifdef PARALL
+    ALLOCATE(Mesh%ghostElems(3))
+    ! Rank zero owns the first two cells. The second rank owns the third.
+    Mesh%ghostElems = [0,0,1]
+    IF (MPIvar%glob_id == 1) Mesh%ghostElems = [1,1,0]
+#endif
+    CALL refine_h_map([1.d0,1.d0,1.d0],flags,widths)
+    IF (ANY(widths/=[1.d0,0.5d0,0.5d0])) ERROR STOP 'indicator local marking'
+  END SUBROUTINE check_indicator_count
+
   SUBROUTINE check_oscillation_checkpoint_selection()
     TYPE(Mesh_type) :: checkpoint_mesh
     REAL*8, ALLOCATABLE :: oscillations(:)
-    REAL*8 :: minimum, maximum
+    REAL*8 :: maximum
     INTEGER :: n_osc, checkpoint_iteration, point
     LOGICAL :: allowed
     Mesh%Ndim = 2
@@ -635,7 +651,7 @@ CONTAINS
     ! must retain the previous checkpoint, its mesh and its iteration.
     IF (MPIvar%glob_id == MPIvar%glob_size-1) sol%u(4) = -1.d-8
     allowed = physical_solution_is_admissible(sol%u)
-    CALL compute_error_oscillations(oscillations,minimum,maximum,n_osc,8,checkpoint_iteration, &
+    CALL compute_error_oscillations(oscillations,maximum,n_osc,8,checkpoint_iteration, &
          checkpoint_mesh,checkpoint_allowed=allowed)
     IF (maximum > adapt%osc_check) ERROR STOP 'checkpoint gate fixture is not smooth'
     IF (checkpoint_iteration /= 7 .OR. checkpoint_mesh%Nelems /= 77) &
@@ -644,7 +660,7 @@ CONTAINS
          ERROR STOP 'invalid smooth iterate overwrote oscillation checkpoint'
     ! Omitting the optional gate retains the existing checkpoint behavior.
     sol%u(4) = 3.d0
-    CALL compute_error_oscillations(oscillations,minimum,maximum,n_osc,9,checkpoint_iteration,checkpoint_mesh)
+    CALL compute_error_oscillations(oscillations,maximum,n_osc,9,checkpoint_iteration,checkpoint_mesh)
     IF (checkpoint_iteration /= 9 .OR. checkpoint_mesh%Nelems /= Mesh%Nelems) &
          ERROR STOP 'default oscillation checkpoint behavior changed'
     IF (ANY(sol%u_conv /= sol%u) .OR. ANY(sol%q_conv /= sol%q)) &
@@ -652,14 +668,14 @@ CONTAINS
     ! The relaxed policy must also allow a smooth iterate with negative raw
     ! neutrals to refresh the oscillation checkpoint, without changing its u.
     IF (MPIvar%glob_id == MPIvar%glob_size-1) sol%u(5) = -1.d-8
-    adapt%check_neutral_positivity = .FALSE.
+    numer%check_neutral_positivity = .FALSE.
     allowed = physical_solution_is_admissible(sol%u)
     IF (.NOT. allowed) ERROR STOP 'relaxed neutral policy rejected smooth checkpoint'
-    CALL compute_error_oscillations(oscillations,minimum,maximum,n_osc,10,checkpoint_iteration, &
+    CALL compute_error_oscillations(oscillations,maximum,n_osc,10,checkpoint_iteration, &
          checkpoint_mesh,checkpoint_allowed=allowed)
     IF (checkpoint_iteration /= 10 .OR. ANY(sol%u_conv /= sol%u)) &
          ERROR STOP 'relaxed oscillation checkpoint lost raw neutral values'
-    adapt%check_neutral_positivity = .TRUE.
+    numer%check_neutral_positivity = .TRUE.
     CALL free_mesh_loc(checkpoint_mesh)
     CALL free_reference_element_pol(refElPol)
     DEALLOCATE(oscillations,adapt%n_quant_ind,sol%u,sol%q,sol%u_conv,sol%q_conv)
@@ -676,6 +692,9 @@ CONTAINS
     phys%idx_rhon_eq = 5
     Mesh%Nelems = 2
     Mesh%Nnodesperelem = 1
+    refElPol%Ngauss2d = 1
+    ALLOCATE(refElPol%N2D(1,1))
+    refElPol%N2D = 1.d0
 #ifdef PARALL
     ALLOCATE(Mesh%ghostElems(2))
     Mesh%ghostElems = 0
@@ -781,7 +800,7 @@ CONTAINS
     valid = physical_solution_is_admissible(sol%u)
     IF (.NOT. update_best_newton_checkpoint(0.2d0,3,valid)) ERROR STOP 'good post-projection iterate not accepted'
     IF (.NOT. divergence_checkpoint_available) ERROR STOP 'checkpoint not restored after valid iterate'
-    DEALLOCATE(sol%u,sol%q,sol%u_conv,sol%q_conv,uiter_best,qiter_best)
+    DEALLOCATE(sol%u,sol%q,sol%u_conv,sol%q_conv,uiter_best,qiter_best,refElPol%N2D)
     NULLIFY(uiter_best,qiter_best)
     adapt%max_divergence_refinements = 2
 #ifdef PARALL
@@ -797,6 +816,9 @@ CONTAINS
     phys%idx_rhon_eq = 5
     Mesh%Nelems = 1
     Mesh%Nnodesperelem = 1
+    refElPol%Ngauss2d = 1
+    ALLOCATE(refElPol%N2D(1,1))
+    refElPol%N2D = 1.d0
 #ifdef PARALL
     ALLOCATE(Mesh%ghostElems(1))
     Mesh%ghostElems = 0
@@ -807,14 +829,14 @@ CONTAINS
     IF (MPIvar%glob_id == bad_rank) accepted(5) = -1.d-8
     sol%u = accepted
     sol%q = 0.1d0
-    adapt%check_neutral_positivity = .TRUE.
+    numer%check_neutral_positivity = .TRUE.
     CALL reset_newton_refinements()
     IF (divergence_checkpoint_available) ERROR STOP 'strict policy seeded negative-neutral checkpoint'
     valid = physical_solution_is_admissible(sol%u)
     IF (.NOT. newton_refinement_required(0.5d0*numer%tNR,valid,1)) &
          ERROR STOP 'strict neutral convergence policy changed'
 
-    adapt%check_neutral_positivity = .FALSE.
+    numer%check_neutral_positivity = .FALSE.
     ! This is also the post-projection reseeding path that formerly lost the
     ! fallback solely because neutrals were negative on one rank.
     CALL seed_divergence_checkpoint()
@@ -854,8 +876,8 @@ CONTAINS
          ERROR STOP 'relaxed next-timestep checkpoint unavailable'
     IF (.NOT. prepare_divergence_refinement()) ERROR STOP 'relaxed next-timestep recovery unavailable'
     IF (ANY(sol%u /= accepted)) ERROR STOP 'next-timestep recovery changed raw neutrals'
-    adapt%check_neutral_positivity = .TRUE.
-    DEALLOCATE(sol%u,sol%q,sol%u_conv,sol%q_conv,uiter_best,qiter_best)
+    numer%check_neutral_positivity = .TRUE.
+    DEALLOCATE(sol%u,sol%q,sol%u_conv,sol%q_conv,uiter_best,qiter_best,refElPol%N2D)
     NULLIFY(uiter_best,qiter_best)
 #ifdef PARALL
     DEALLOCATE(Mesh%ghostElems)

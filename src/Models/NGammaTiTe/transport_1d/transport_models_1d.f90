@@ -5,10 +5,11 @@ MODULE transport_models_1d
   USE flux_surface_transport_data, ONLY: flux_surface_transport_t
   USE interpolation, ONLY: find_cell_and_local_coordinate
   USE physics, ONLY: cons2phys
+  USE smooth_transition, ONLY: smoothstep01
   USE transport_models_1d_config, ONLY: transport_model_config_t, &
        tm1d_config_reset, tm1d_config_apply, tm1d_region_policy_name, &
        tm1d_region_is_included, tm1d_build_pinch_velocity, &
-       tm1d_particle_taper_factor
+       tm1d_particle_taper_factor, tm1d_band_edges, tm1d_validate_far_rho
   USE transport_models_1d_derived, ONLY: transport_model_derived_t
   IMPLICIT NONE
 
@@ -19,9 +20,17 @@ MODULE transport_models_1d
 
   TYPE :: transport_model_1d_t
      LOGICAL :: is_initialized = .FALSE.
+     LOGICAL :: profile_history_ready = .FALSE.
+     INTEGER :: profile_geometry_generation = -1
+     ! Current proposal-to-used relative L2 defects: D, mu, chi_i, chi_e, V.
+     REAL*8 :: profile_relative_defect(5) = 0.d0
      INTEGER :: nrho = 0
      REAL*8, ALLOCATABLE :: rho_grid(:)
      TYPE(transport_model_config_t) :: config
+     INTEGER :: diffusion_geometry_generation = -1
+     REAL*8 :: band_start_rho = 0.d0, plateau_start_rho = 0.d0
+     REAL*8 :: band_center_rho = 0.d0, plateau_end_rho = 0.d0, band_end_rho = 0.d0
+     REAL*8 :: far_sol_start_rho = 0.d0, far_sol_end_rho = 0.d0
      REAL*8, ALLOCATABLE :: chi_i_fs(:)
      REAL*8, ALLOCATABLE :: chi_e_fs(:)
      REAL*8, ALLOCATABLE :: d_fs(:)
@@ -30,7 +39,11 @@ MODULE transport_models_1d
    CONTAINS
      PROCEDURE :: init => tm1d_init
      PROCEDURE :: destroy => tm1d_destroy
+     PROCEDURE :: reset_profile_history => tm1d_reset_profile_history
      PROCEDURE :: set_config => tm1d_set_config
+     PROCEDURE :: prepare_diffusion_shapes => tm1d_prepare_diffusion_shapes
+     PROCEDURE :: band_edges => tm1d_band_rho_edges
+     PROCEDURE :: far_sol_edges => tm1d_far_sol_rho_edges
      PROCEDURE :: update_from_flux_surfaces => tm1d_update_from_flux_surfaces
      PROCEDURE :: compute_pinch_profile => tm1d_compute_pinch_profile
      PROCEDURE :: interp_transport => tm1d_interp_transport
@@ -43,6 +56,18 @@ MODULE transport_models_1d
   TYPE(transport_model_1d_t), SAVE :: transport_model_1d
 
   INTERFACE
+     MODULE SUBROUTINE tm1d_prepare_diffusion_shapes(this)
+       CLASS(transport_model_1d_t), INTENT(INOUT) :: this
+     END SUBROUTINE tm1d_prepare_diffusion_shapes
+     MODULE SUBROUTINE tm1d_band_rho_edges(this, band_start, plateau_start, plateau_end, band_end, center)
+       CLASS(transport_model_1d_t), INTENT(IN) :: this
+       REAL*8, INTENT(OUT) :: band_start, plateau_start, plateau_end, band_end
+       REAL*8, INTENT(OUT), OPTIONAL :: center
+     END SUBROUTINE tm1d_band_rho_edges
+     MODULE SUBROUTINE tm1d_far_sol_rho_edges(this, sol_start, sol_end, pfr_start, pfr_end)
+       CLASS(transport_model_1d_t), INTENT(IN) :: this
+       REAL*8, INTENT(OUT) :: sol_start, sol_end, pfr_start, pfr_end
+     END SUBROUTINE tm1d_far_sol_rho_edges
      MODULE SUBROUTINE tm1d_update_from_flux_surfaces(this, fs_data)
        CLASS(transport_model_1d_t), INTENT(INOUT) :: this
        TYPE(flux_surface_transport_t), INTENT(IN) :: fs_data
@@ -94,9 +119,6 @@ MODULE transport_models_1d
        CLASS(transport_model_1d_t), INTENT(IN) :: this
        REAL*8, INTENT(IN) :: rho
      END FUNCTION tm1d_pinch_window
-     MODULE REAL*8 FUNCTION tm1d_smoothstep01(s)
-       REAL*8, INTENT(IN) :: s
-     END FUNCTION tm1d_smoothstep01
      MODULE REAL*8 FUNCTION tm1d_axis_ramp(rho, width)
        REAL*8, INTENT(IN) :: rho, width
      END FUNCTION tm1d_axis_ramp
@@ -179,9 +201,19 @@ CONTAINS
     IF (ALLOCATED(this%vpinch_fs)) DEALLOCATE(this%vpinch_fs)
     IF (ALLOCATED(this%rho_grid)) DEALLOCATE(this%rho_grid)
 
+    CALL this%reset_profile_history()
     this%is_initialized = .FALSE.
     this%nrho = 0
+    this%diffusion_geometry_generation = -1
   END SUBROUTINE tm1d_clear_storage
+
+  SUBROUTINE tm1d_reset_profile_history(this)
+    CLASS(transport_model_1d_t), INTENT(INOUT) :: this
+
+    this%profile_history_ready = .FALSE.
+    this%profile_geometry_generation = -1
+    this%profile_relative_defect = 0.d0
+  END SUBROUTINE tm1d_reset_profile_history
 
   SUBROUTINE tm1d_set_config(this, rho_edge, rho_core, rho_diffusion_model_max, &
        transport_region_policy, c_bohm_i, c_gyrobohm_i, c_bohm_e, &
@@ -189,12 +221,22 @@ CONTAINS
        c_pinch, nu_th, &
        vpinch_const_phys, rho_pinch_axis_width, rho_pinch_model_max, &
        rho_pinch_edge_width, rho_blend_width, diff_n_min_phys, diff_u_min_phys, &
-       diff_e_min_phys, diff_ee_min_phys, pinch_equations)
+       diff_e_min_phys, diff_ee_min_phys, pinch_equations, transport_1d_relaxation, &
+       band_equations, band_diff_phys, band_center, band_width, band_transition_width, diffusion_coordinate, &
+       far_sol_min_phys, far_sol_start, far_sol_width, far_sol_pfr_scale)
     CLASS(transport_model_1d_t), INTENT(INOUT) :: this
     REAL*8, INTENT(IN), OPTIONAL :: rho_edge, rho_core, rho_diffusion_model_max, c_bohm_i, c_gyrobohm_i, c_bohm_e, c_gyrobohm_e, c_bohm_n, c_bohm_n_rho_slope, prandtl, c_pinch, nu_th, vpinch_const_phys, rho_pinch_axis_width, rho_pinch_model_max, rho_pinch_edge_width, rho_blend_width, diff_n_min_phys, diff_u_min_phys, diff_e_min_phys, diff_ee_min_phys
+    REAL*8, INTENT(IN), OPTIONAL :: transport_1d_relaxation
+    REAL*8, INTENT(IN), OPTIONAL :: band_diff_phys(4), band_center, band_width, band_transition_width
+    REAL*8, INTENT(IN), OPTIONAL :: far_sol_min_phys(4), far_sol_start, far_sol_width, far_sol_pfr_scale
     INTEGER, INTENT(IN), OPTIONAL :: pinch_model
     INTEGER, INTENT(IN), OPTIONAL :: pinch_equations(:)
+    INTEGER, INTENT(IN), OPTIONAL :: band_equations(:)
     CHARACTER(LEN=*), INTENT(IN), OPTIONAL :: transport_region_policy
+    CHARACTER(LEN=*), INTENT(IN), OPTIONAL :: diffusion_coordinate
+    TYPE(transport_model_config_t) :: previous
+
+    previous = this%config
 
     CALL tm1d_config_apply(this%config, simpar%refval_time, simpar%refval_length, &
          rho_edge=rho_edge, rho_core=rho_core, rho_diffusion_model_max=rho_diffusion_model_max, &
@@ -208,7 +250,22 @@ CONTAINS
          rho_pinch_model_max=rho_pinch_model_max, rho_pinch_edge_width=rho_pinch_edge_width, &
          rho_blend_width=rho_blend_width, diff_n_min_phys=diff_n_min_phys, &
          diff_u_min_phys=diff_u_min_phys, diff_e_min_phys=diff_e_min_phys, &
-         diff_ee_min_phys=diff_ee_min_phys)
+         diff_ee_min_phys=diff_ee_min_phys, transport_1d_relaxation=transport_1d_relaxation, &
+         band_equations=band_equations, band_diff_phys=band_diff_phys, &
+         band_center=band_center, band_width=band_width, band_transition_width=band_transition_width, &
+         diffusion_coordinate=diffusion_coordinate, far_sol_min_phys=far_sol_min_phys, &
+         far_sol_start=far_sol_start, far_sol_width=far_sol_width, far_sol_pfr_scale=far_sol_pfr_scale)
+    IF (previous%transport_1d_relaxation /= this%config%transport_1d_relaxation .OR. &
+         previous%transport_region_policy /= this%config%transport_region_policy) CALL this%reset_profile_history()
+    IF (previous%diffusion_coordinate /= this%config%diffusion_coordinate .OR. &
+         previous%band_center /= this%config%band_center .OR. &
+         previous%band_width /= this%config%band_width .OR. &
+         previous%band_transition_width /= this%config%band_transition_width .OR. &
+         (ANY(previous%band_enabled) .NEQV. ANY(this%config%band_enabled)) .OR. &
+         (ANY(previous%far_sol_min > 0.d0) .NEQV. ANY(this%config%far_sol_min > 0.d0)) .OR. &
+         previous%far_sol_start /= this%config%far_sol_start .OR. &
+         previous%far_sol_width /= this%config%far_sol_width .OR. &
+         previous%far_sol_pfr_scale /= this%config%far_sol_pfr_scale) this%diffusion_geometry_generation = -1
   END SUBROUTINE tm1d_set_config
 
   SUBROUTINE tm1d_finalize(this)

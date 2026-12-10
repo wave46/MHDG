@@ -99,6 +99,8 @@ CONTAINS
     IF (ALLOCATED(refElPol%Nzeta3D)) THEN
        DEALLOCATE (refElPol%Nzeta3D)
     END IF
+    IF (ALLOCATED(refElPol%triangle_basis)) DEALLOCATE(refElPol%triangle_basis)
+    IF (ALLOCATED(refElPol%nodal_to_modal)) DEALLOCATE(refElPol%nodal_to_modal)
     IF (ALLOCATED(refElPol%N2D)) THEN
        DEALLOCATE (refElPol%N2D)
     END IF
@@ -170,6 +172,8 @@ CONTAINS
     IF (ALLOCATED(refElTor%Nzeta3D)) THEN
        DEALLOCATE (refElTor%Nzeta3D)
     END IF
+    IF (ALLOCATED(refElTor%triangle_basis)) DEALLOCATE(refElTor%triangle_basis)
+    IF (ALLOCATED(refElTor%nodal_to_modal)) DEALLOCATE(refElTor%nodal_to_modal)
     IF (ALLOCATED(refElTor%N2D)) THEN
        DEALLOCATE (refElTor%N2D)
     END IF
@@ -408,24 +412,6 @@ CONTAINS
        DEALLOCATE (phys%Jtor)
        NULLIFY(phys%Jtor)
     END IF
-    IF (ALLOCATED(phys%diff_nn_Vol)) THEN
-       DEALLOCATE (phys%diff_nn_Vol)
-    END IF
-    IF (ALLOCATED(phys%diff_nn_Fac)) THEN
-       DEALLOCATE (phys%diff_nn_Fac)
-    END IF
-    IF (ALLOCATED(phys%diff_nn_Bou)) THEN
-       DEALLOCATE (phys%diff_nn_Bou)
-    END IF
-    IF (ALLOCATED(phys%v_nn_Vol)) THEN
-       DEALLOCATE (phys%v_nn_Vol)
-    END IF
-    IF (ALLOCATED(phys%v_nn_Fac)) THEN
-       DEALLOCATE (phys%v_nn_Fac)
-    END IF
-    IF (ALLOCATED(phys%v_nn_Bou)) THEN
-       DEALLOCATE (phys%v_nn_Bou)
-    END IF
     IF (ASSOCIATED(phys%omega)) THEN
        DEALLOCATE (phys%omega)
        NULLIFY(phys%omega)
@@ -629,14 +615,7 @@ CONTAINS
   SUBROUTINE free_mesh_loc(Mesh_loc)
     TYPE(Mesh_type), INTENT(INOUT) :: Mesh_loc
     ! Mesh
-    IF (ALLOCATED(Mesh_loc%flag_elems_rho)) DEALLOCATE(Mesh_loc%flag_elems_rho)
     IF (ALLOCATED(Mesh_loc%flag_elems_sc)) DEALLOCATE(Mesh_loc%flag_elems_sc)
-    IF (ALLOCATED(Mesh_loc%minrho_elems)) DEALLOCATE(Mesh_loc%minrho_elems)
-    IF (ALLOCATED(Mesh_loc%sour_elems)) DEALLOCATE(Mesh_loc%sour_elems)
-    IF (ALLOCATED(Mesh_loc%diff_elems)) DEALLOCATE(Mesh_loc%diff_elems)
-    IF (ALLOCATED(Mesh_loc%Xg)) DEALLOCATE(Mesh_loc%Xg)
-    IF (ALLOCATED(Mesh_loc%Xgf)) DEALLOCATE(Mesh_loc%Xgf)
-    IF (ALLOCATED(Mesh_loc%Xgb)) DEALLOCATE(Mesh_loc%Xgb)
     IF (ASSOCIATED(Mesh_loc%T)) THEN
        DEALLOCATE(Mesh_loc%T)
        NULLIFY(Mesh_loc%T)
@@ -828,6 +807,8 @@ END SUBROUTINE free_mesh_loc
     IF (ALLOCATED(refElPol%Nzeta3D)) THEN
        DEALLOCATE (refElPol%Nzeta3D)
     END IF
+    IF (ALLOCATED(refElPol%triangle_basis)) DEALLOCATE(refElPol%triangle_basis)
+    IF (ALLOCATED(refElPol%nodal_to_modal)) DEALLOCATE(refElPol%nodal_to_modal)
     IF (ALLOCATED(refElPol%N2D)) THEN
        DEALLOCATE (refElPol%N2D)
     END IF
@@ -902,6 +883,8 @@ END SUBROUTINE free_mesh_loc
     IF (ALLOCATED(refElTor%Nzeta3D)) THEN
        DEALLOCATE (refElTor%Nzeta3D)
     END IF
+    IF (ALLOCATED(refElTor%triangle_basis)) DEALLOCATE(refElTor%triangle_basis)
+    IF (ALLOCATED(refElTor%nodal_to_modal)) DEALLOCATE(refElTor%nodal_to_modal)
     IF (ALLOCATED(refElTor%N2D)) THEN
        DEALLOCATE (refElTor%N2D)
     END IF
@@ -978,6 +961,8 @@ END SUBROUTINE free_mesh_loc
     IF (ALLOCATED(RefEl%Nzeta3D)) THEN
        DEALLOCATE (RefEl%Nzeta3D)
     END IF
+    IF (ALLOCATED(RefEl%triangle_basis)) DEALLOCATE(RefEl%triangle_basis)
+    IF (ALLOCATED(RefEl%nodal_to_modal)) DEALLOCATE(RefEl%nodal_to_modal)
     IF (ALLOCATED(RefEl%N2D)) THEN
        DEALLOCATE (RefEl%N2D)
     END IF
@@ -1062,6 +1047,8 @@ END SUBROUTINE free_mesh_loc
     IF (ALLOCATED(RefEl%Nzeta3D)) THEN
        DEALLOCATE (RefEl%Nzeta3D)
     END IF
+    IF (ALLOCATED(RefEl%triangle_basis)) DEALLOCATE(RefEl%triangle_basis)
+    IF (ALLOCATED(RefEl%nodal_to_modal)) DEALLOCATE(RefEl%nodal_to_modal)
     IF (ALLOCATED(RefEl%N2D)) THEN
        DEALLOCATE (RefEl%N2D)
     END IF

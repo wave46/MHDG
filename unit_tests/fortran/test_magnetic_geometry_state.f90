@@ -1,4 +1,5 @@
 PROGRAM test_magnetic_geometry_state
+  USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   USE magnetic_topology
   USE magnetic_geometry_state
   IMPLICIT NONE
@@ -7,10 +8,48 @@ PROGRAM test_magnetic_geometry_state
   CALL test_flux_derived_toroidal_current()
   CALL test_toroidal_current_sign_fit()
   CALL test_cocos_reconstruction()
+  CALL test_shared_flux_direction()
   CALL test_exact_cache_and_refresh()
   WRITE (*, '(A)') 'magnetic geometry state checks: PASS'
 
 CONTAINS
+
+  SUBROUTINE test_shared_flux_direction()
+    REAL*8 :: b(1,3), reversed(1,3), dx(1,2), shape_derivative(1,2)
+    REAL*8 :: dshape_dr(3,1), dshape_dz(3,1)
+    REAL*8 :: flux(2), normal(2), tangent(2), before(2), target
+
+    ! Oblique face with increasing flux, negative toroidal field and non-unit scales.
+    dx(1,:) = [3.d0,4.d0]
+    tangent = dx(1,:)/5.d0
+    normal = [tangent(2),-tangent(1)]
+    shape_derivative(1,:) = [-0.5d0,0.5d0]
+    flux = [10.d0,14.d0]
+    b(1,:) = [0.1d0,-0.2d0,-0.9d0]
+    before = b(1,1:2)
+    reversed = b
+    CALL apply_face_flux_direction(b,[2.d0],[3.d0],dx,shape_derivative,flux,0.5d0)
+    CALL apply_face_flux_direction(reversed,[2.d0],[3.d0],-dx,shape_derivative,flux(2:1:-1)+64.d0,0.5d0)
+    CALL assert_true(ALL(ieee_is_finite(b)) .AND. ALL(ieee_is_finite(reversed)), 'finite face directions')
+    target = -0.5d0*2.d0/(3.d0*2.d0*5.d0)
+    CALL assert_close(DOT_PRODUCT(b(1,1:2),normal),target,1.d-14,'shared flux normal')
+    CALL assert_close(DOT_PRODUCT(b(1,1:2)-before,tangent),0.d0,1.d-14,'preserve face tangent')
+    CALL assert_close(MAXVAL(ABS(b-reversed)),0.d0,1.d-14,'orientation and flux offset')
+    CALL assert_close(NORM2(b(1,:)),1.d0,1.d-14,'unit face direction')
+    CALL assert_true(b(1,3)<0.d0,'toroidal sign')
+
+    ! Triangles share the edge (6,8); their third vertices lie on opposite sides.
+    ! Adding a constant to the neighbor flux leaves the common edge derivative unchanged.
+    dshape_dr(:,1) = [0.10d0,0.06d0,-0.16d0]
+    dshape_dz(:,1) = [-0.20d0,0.08d0,0.12d0]
+    CALL apply_volume_flux_direction(b,[2.d0],[3.d0],dshape_dr,dshape_dz,[10.d0,14.d0,-1.d0],0.5d0)
+    dshape_dr(:,1) = [-0.22d0,0.06d0,0.16d0]
+    dshape_dz(:,1) = [0.04d0,0.08d0,-0.12d0]
+    CALL apply_volume_flux_direction(reversed,[2.d0],[3.d0],dshape_dr,dshape_dz,[10.d0,14.d0,26.d0]+64.d0,0.5d0)
+    CALL assert_close(DOT_PRODUCT(b(1,1:2),normal),target,1.d-14,'volume matches face normal')
+    CALL assert_close(DOT_PRODUCT(reversed(1,1:2),normal),target,1.d-14,'neighbor matches face normal')
+    CALL assert_close(DOT_PRODUCT(reversed(1,1:2)-b(1,1:2),tangent),0.5d0/6.d0,1.d-14,'volume tangent jump')
+  END SUBROUTINE test_shared_flux_direction
 
   SUBROUTINE test_cocos_reconstruction()
     TYPE(equilibrium_geometry_t) :: geometry
@@ -167,16 +206,20 @@ CONTAINS
     REAL*8, PARAMETER :: length_scale = 2.d0
     REAL*8 :: r(nr), z(nz), psi(nz, nr), jtor, expected, alpha
     REAL*8 :: mu0, grad_shafranov_psi
-    INTEGER :: ierr
+    INTEGER :: ierr, ir
     LOGICAL :: is_valid
     CHARACTER(LEN=256) :: message
 
     CALL fill_circular_flux(r0, r, z, psi)
+    ! psi = (R - R0)^2 + 3 Z^2 gives distinct radial and vertical curvatures.
+    DO ir = 1, nr
+       psi(:, ir) = psi(:, ir) + 2.d0*z**2
+    ENDDO
     CALL geometry%init(r, z, psi, ierr, message)
     CALL assert_ok(ierr, message)
     alpha = 1.d0/(2.d0*ACOS(-1.d0))
     mu0 = 4.d-7*ACOS(-1.d0)
-    grad_shafranov_psi = 4.d0 - 2.d0*(r_eval - r0)/r_eval
+    grad_shafranov_psi = 8.d0 - 2.d0*(r_eval - r0)/r_eval
     expected = -alpha*grad_shafranov_psi/ &
          (mu0*r_eval*length_scale**3)
 
@@ -312,7 +355,8 @@ CONTAINS
   SUBROUTINE assert_close(value, expected, tolerance, label)
     REAL*8, INTENT(IN) :: value, expected, tolerance
     CHARACTER(LEN=*), INTENT(IN) :: label
-    IF (ABS(value - expected) > tolerance) THEN
+    IF (.NOT. ieee_is_finite(value) .OR. .NOT. ieee_is_finite(expected) .OR. &
+         ABS(value - expected) > tolerance) THEN
        WRITE (*, '(3A,3ES16.7)') 'FAIL: ', TRIM(label), ': ', &
             value, expected, tolerance
        ERROR STOP 1

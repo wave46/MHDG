@@ -15,6 +15,7 @@ MODULE initialization
 
 
   IMPLICIT NONE
+  PRIVATE :: initialize_gradient_fields
 CONTAINS
 
   !*********************************************
@@ -26,6 +27,7 @@ CONTAINS
     REAL,INTENT(out) :: dt
 
     CALL initPhys()
+    IF (ALLOCATED(adapt%gradient_fields)) CALL initialize_gradient_fields(adapt%gradient_fields)
 
     ! the time is set to zero here but in case of a restart this value is
     ! overwritten by the loaded solution final time
@@ -42,6 +44,7 @@ CONTAINS
     ! time count
     time%it = 0
     time%ik = 0
+    time%bdf_start_step = 0
 
     ! number of time step of the simulation: if it is a steady state simulation
     ! ndt is set to 1,otherwise the input value is used
@@ -60,6 +63,20 @@ CONTAINS
     sol%time = 0.
     sol%Nt = 0
   END SUBROUTINE init_sim
+
+  SUBROUTINE initialize_gradient_fields(fields)
+    INTEGER, ALLOCATABLE, INTENT(INOUT) :: fields(:)
+    INTEGER :: i
+
+    IF (SIZE(fields)==0) THEN
+       fields = [7,8] ! Ti, Te and neutral density when present
+       IF (phys%idx_rhon_pv>0) fields = [fields,phys%idx_rhon_pv]
+    ENDIF
+    IF (ANY(fields<1) .OR. ANY(fields>phys%npv)) ERROR STOP 'Unknown gradient_fields entry for this model'
+    DO i=2,SIZE(fields)
+       IF (ANY(fields(:i-1)==fields(i))) ERROR STOP 'Duplicate gradient_fields entry'
+    END DO
+  END SUBROUTINE initialize_gradient_fields
 
   !*******************************************
   ! Initialization of the elemental matrices
@@ -113,17 +130,6 @@ CONTAINS
     ALLOCATE (elmat%S(Neq*Np,Nel))
     ALLOCATE (elmat%fH(Neq*Nfg,Nel))
 
-    IF (switch%saveTau) THEN
-       ALLOCATE(phys%diff_nn_Vol(Mesh%Nelems*refElPol%NGauss2D))
-       ALLOCATE(phys%diff_nn_Fac(Mesh%Nelems*refElPol%Nfaces*refElPol%NGauss1D))
-       ALLOCATE(phys%diff_nn_Bou(Mesh%Nextfaces*refElPol%NGauss1D))
-       ALLOCATE(phys%v_nn_Vol(Mesh%Nelems*refElPol%NGauss2D,Mesh%Ndim))
-       ALLOCATE(phys%v_nn_Fac(Mesh%Nelems*refElPol%Nfaces*refElPol%NGauss1D,Mesh%Ndim))
-       ALLOCATE(phys%v_nn_Bou(Mesh%Nextfaces*refElPol%NGauss1D,Mesh%Ndim))
-       ALLOCATE(Mesh%Xg(Mesh%Nelems*refElPol%NGauss2D,Mesh%Ndim))
-       ALLOCATE(Mesh%Xgf(Mesh%Nelems*refElPol%Nfaces*refElPol%NGauss1D,Mesh%Ndim))
-       ALLOCATE(Mesh%Xgb(Mesh%Nextfaces*refElPol%NGauss1D,Mesh%Ndim))
-    END IF
 
     elmat%iAqq = 0.
     elmat%Aqu = 0.
@@ -146,17 +152,6 @@ CONTAINS
     elmat%U0 = 0.d0
     elmat%LL = 0.d0
     elmat%L0 = 0.d0
-    IF (switch%saveTau) THEN
-       phys%diff_nn_Vol = 0.
-       phys%diff_nn_Fac = 0.
-       phys%diff_nn_Bou = 0.
-       phys%v_nn_Vol = 0.
-       phys%v_nn_Fac = 0.
-       phys%v_nn_Bou = 0.
-       Mesh%Xg = 0.
-       Mesh%Xgf = 0.
-       Mesh%Xgb = 0.
-    END IF
 
   ENDSUBROUTINE init_elmat
 

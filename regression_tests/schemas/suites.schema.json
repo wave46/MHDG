@@ -106,6 +106,7 @@
         "workflows"
       ],
       "properties": {
+        "newton_formulation_comparison": {"type": "boolean"},
         "description": {
           "type": "string",
           "minLength": 1
@@ -169,13 +170,14 @@
         "relations": [
           "tolerance_profile"
         ],
-        "tolerance_profile": [
-          "relations"
-        ],
         "layout_comparison_policy": [
           "relations"
         ]
-      }
+      },
+      "allOf": [{
+        "if": {"required": ["tolerance_profile"]},
+        "then": {"anyOf": [{"required": ["relations"]}, {"required": ["workflow_comparison"]}]}
+      }]
     }
   }
 }

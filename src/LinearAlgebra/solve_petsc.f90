@@ -428,6 +428,36 @@ CONTAINS
   END SUBROUTINE solve_mat_PETSC
 
 
+  SUBROUTINE get_petsc_pc_failure(code,mumps_info)
+    INTEGER, INTENT(OUT) :: code, mumps_info(2)
+    PCFailedReason :: pc_reason
+    PetscErrorCode :: ierr
+#if defined(PETSC_HAVE_MUMPS)
+    Mat :: factor
+    PetscInt :: info(2)
+#endif
+
+    mumps_info = 0
+    CALL PCGetFailedReason(matPETSC%pc,pc_reason,ierr)
+    CHKERRA(ierr)
+#if PETSC_VERSION_GE(3,23,0)
+    code = pc_reason%v
+#else
+    code = INT(pc_reason)
+#endif
+#if defined(PETSC_HAVE_MUMPS)
+    IF (TRIM(lssolver%petsc_factor_solver) == 'mumps') THEN
+       CALL PCFactorGetMatrix(matPETSC%pc,factor,ierr)
+       CHKERRA(ierr)
+       CALL MatMumpsGetInfog(factor,1,info(1),ierr)
+       CHKERRA(ierr)
+       CALL MatMumpsGetInfog(factor,2,info(2),ierr)
+       CHKERRA(ierr)
+       mumps_info = INT(info)
+    ENDIF
+#endif
+  END SUBROUTINE get_petsc_pc_failure
+
   SUBROUTINE PETSC_retrieve_array(vector, aux_sol, size)
     Vec, INTENT(IN)           :: vector
     INTEGER, INTENT(IN)       :: size

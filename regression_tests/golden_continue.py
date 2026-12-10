@@ -7,7 +7,7 @@ import shutil
 from . import config, golden
 from .build import build_solver
 from .bundles import artifact_path, load_manifest, preflight_bundles, validate_bundle_root
-from .catalog import required_case_roles
+from .catalog import required_case_roles, newton_probe_builds, load_layouts
 from .documents import load_json, write_json_atomic
 from .files import file_identity
 from .support import BundleError, HarnessError, utc_now, utc_run_id
@@ -40,6 +40,12 @@ def validate_saved_campaign(workspace, root, rerun_workflows):
     source = Path(report["source"]["manifest"]["path"]).parent
     source_manifest = load_manifest(source, root / "cases", case_id=report["case_id"])
     generated = {role for producer in producers for role in producer["roles"]}
+    if dependency := report.get("bootstrap_dependency"):
+        descriptor = golden._verify_record(workspace, dependency)
+        collected = candidate / manifest["artifacts"][manifest["roles"]["bootstrap"]]["path"]
+        if file_identity(descriptor) != file_identity(collected):
+            raise BundleError("candidate bootstrap dependency differs from the campaign")
+        generated.add("bootstrap")
     for role, artifact in manifest["roles"].items():
         if role not in generated:
             original = source_manifest["roles"].get(role)
@@ -78,6 +84,9 @@ def continue_refresh(workspace, settings, rerun_workflows, jobs=None, *, catalog
     root = catalog_root or golden.ROOT
     workspace = workspace.expanduser().resolve()
     report, checks, requirements, catalog = validate_saved_campaign(workspace, root, rerun_workflows)
+    if dependency := report.get("bootstrap_dependency"):
+        from .moving_bootstrap import resolve_bootstrap
+        resolve_bootstrap(golden._verify_record(workspace, dependency), settings, root / "cases")
     previous_checks = {}
     for attempt in report.get("continuations", []):
         previous = load_json(golden._verify_record(workspace, attempt["previous_report"]), "previous refresh report")
@@ -100,7 +109,8 @@ def continue_refresh(workspace, settings, rerun_workflows, jobs=None, *, catalog
     path = workspace / "refresh.json"
     write_json_atomic(path, report, "refresh report")
     try:
-        build = build_solver(settings, root.parent, jobs, requirements=requirements)
+        build = build_solver(settings, root.parent, jobs, requirements=requirements,
+                             newton_probe=newton_probe_builds(checks, root / "cases", load_layouts(root / "layouts.json", catalog=catalog), catalog=catalog))
         shutil.copy2(build.metadata_path, directory / "build.json")
         continuation["build"] = golden._record(directory / "build.json", workspace)
         values = {**settings, **config.build_settings(build.metadata_path),

@@ -11,6 +11,10 @@ MODULE types
   USE mod_splines
   IMPLICIT NONE
 
+  INTEGER, PARAMETER, PUBLIC :: stab_prescribed = 1
+  ! Automatic diagonal law of NGammaTiTe; other models use their own selectors.
+  INTEGER, PARAMETER, PUBLIC :: stab_automatic = 2
+
   !*******************************************************
   ! Boundary condition flags
   !*******************************************************
@@ -21,7 +25,7 @@ MODULE types
   INTEGER, PARAMETER, PUBLIC :: bc_dirichlet_weak_form_oldvalues = 3
   INTEGER, PARAMETER, PUBLIC :: bc_Transmission = 4
   INTEGER, PARAMETER, PUBLIC :: bc_dirichlet_and_Neumann = 5
-  INTEGER, PARAMETER, PUBLIC :: bc_iter_core = 6
+  ! BC ID 6 (legacy ITER core) is retired; do not reuse it.
   ! 20-.. In out type
   INTEGER, PARAMETER, PUBLIC :: bc_inout = 20
   ! 30-.. Neumann type
@@ -45,6 +49,12 @@ MODULE types
   !*******************************************************
   ! Reference element
   !*******************************************************
+  TYPE :: triangle_basis_type
+     REAL*8, ALLOCATABLE :: inverse_lower(:,:), inverse_upper(:,:)
+     INTEGER, ALLOCATABLE :: permutation(:,:)
+     REAL*8, ALLOCATABLE :: inverse_transpose(:,:) ! Inverse of the transposed nodal Vandermonde
+  END TYPE triangle_basis_type
+
   TYPE :: Reference_element_type
      INTEGER*4 :: ndim          ! Number of dimensions of the reference element
      INTEGER*4 :: elemType      ! type of mesh elements (0 = triangles, 1 = quadrilaterals, 2 = thetrahedra, 3 = hexahedra)
@@ -81,6 +91,8 @@ MODULE types
      REAL*8, ALLOCATABLE :: Nxi3D(:, :)    ! Derivative with respect to xi of the shape functions 3D at the Gauss points
      REAL*8, ALLOCATABLE :: Neta3D(:, :)   ! Derivative with respect to eta of the shape functions 3D at the Gauss points
      REAL*8, ALLOCATABLE :: Nzeta3D(:, :)  ! Derivative with respect to zeta of the shape functions 3D at the Gauss points
+     TYPE(triangle_basis_type), ALLOCATABLE :: triangle_basis
+     REAL*8, ALLOCATABLE :: nodal_to_modal(:,:) ! Inverse Vandermonde at the 2D reference nodes
      REAL*8, ALLOCATABLE :: N2D(:, :)      ! Shape functions 2D at the Gauss points
      REAL*8, ALLOCATABLE :: Nxi2D(:, :)    ! Derivative with respect to xi of the shape functions 2D at the Gauss points
      REAL*8, ALLOCATABLE :: Neta2D(:, :)   ! Derivative with respect to eta of the shape functions 2D at the Gauss points
@@ -133,20 +145,13 @@ MODULE types
      REAL*8, POINTER        :: X(:, :) => NULL() ! nodes coordinates
      INTEGER*4              :: Nnodes_toroidal ! Number of nodes in the toroidal direction
      REAL*8, POINTER        :: toroidal(:) => NULL() ! nodes coordinates in the toroidal direction
-     ! Limiting & shock capturing stuff
-     INTEGER, ALLOCATABLE   :: flag_elems_rho(:) ! Flagged elements for limiting rho [Number of elements]
+     ! Shock capturing
      INTEGER, ALLOCATABLE   :: flag_elems_sc(:) ! Flagged elements for shock-capturing [Number of elements]
-     REAL*8, ALLOCATABLE    :: minrho_elems(:) ! Minimum value of density in the flagged elements[Number of elements]
-     REAL*8, ALLOCATABLE    :: sour_elems(:) ! Source to limit rho in the flagged elements[Number of elements]
-     REAL*8, ALLOCATABLE    :: diff_elems(:) ! Diffusion to limit rho in the flagged elements[Number of elements]
      REAL*8, ALLOCATABLE    :: scdiff_nodes(:, :) ! Shock capturing diffusion in each node [Number of elements,Number of nodes per element]
      REAL*8                 :: xmax, xmin, ymax, ymin ! Limit of the GLOBAL matrix, across mpi partitions
      REAL*8                 :: puff_area ! area of the puff bounday condition
      REAL*8                 :: pump_area ! area of the pump bounday condition
      REAL*8                 :: core_area ! area of the core bounday condition
-     REAL*8,ALLOCATABLE     :: Xg(:,:) ! 2D Gauss point coordinates
-     REAL*8,ALLOCATABLE     :: Xgf(:,:) ! 1D Gauss point coordinates at interior faces
-     REAL*8,ALLOCATABLE     :: Xgb(:,:) ! 1D Gauss point coordinates at boundary faces
 #ifdef PARALL
      INTEGER, POINTER       :: loc2glob_fa(:) => NULL()! mapping number of the faces for creating the global matrix [number of faces in the mesh]
      INTEGER, POINTER       :: loc2glob_el(:) => NULL()! mapping number of the elements from local to global [number of elements in the mesh]
@@ -208,6 +213,9 @@ MODULE types
      LOGICAL :: initialized = .FALSE.
   END TYPE Feedback_derivative_history_type
 
+  ! Physical-variable column for the sound speed in the Ti/Te model.
+  INTEGER, PARAMETER, PUBLIC :: pv_sound_speed = 9
+
   TYPE Physics_type
      INTEGER                   :: neq ! Number of equations
      INTEGER                   :: npv ! Number of physical variables
@@ -244,7 +252,7 @@ MODULE types
      REAL*8, POINTER           :: Jtor(:) => NULL()! Toroidal Current
      REAL*8                    :: I_p ! Total plasma current
      REAL*8                    :: bohmth ! Threshold for imposing the Bohm boundary condition
-     REAL*8                    :: bohm_energy_thresh ! threshold on adimensional conservative ion energy for imposing Bohm, 2e-4 for density of 1e7 and no mach number corresponds to ~0.1 eV
+     REAL*8                    :: bohm_energy_thresh ! Dimensionless ion total energy-density scale; 2e-4 is ~0.053 eV at n=1e17 m^-3 and zero flow
      ! Energy equation coefficients
      REAL*8                    :: diff_e ! Perpendicular diffusion in the energy equation
      REAL*8                    :: epn ! Exponential of the parallel diffusion (usually 5/2)
@@ -294,15 +302,11 @@ MODULE types
      REAL*8                    :: neutral_flux_limiter_fs_fraction ! Fraction of free-streaming flux
      REAL*8                    :: neutral_flux_limiter_fs_flux_min ! Minimum free-streaming flux
      LOGICAL                   :: apply_trim ! Apply TRIM reflection coefficient
+     LOGICAL                   :: bohm_momentum_always_include_diffusion = .TRUE. ! Include full momentum diffusion in every Bohm branch
+     LOGICAL                   :: recycle_plasma_diffusion = .FALSE. ! Legacy raw ion diffusion in Bohm recycling
      REAL*8,DIMENSION(22)      :: E           ! Energy values from TRIM
      REAL*8,DIMENSION(19)      :: theta       ! Incidence angle values from TRIM
      REAL*8,DIMENSION(22,19)   :: RN_DW       ! Reflection coefficient for neutrals from TRIM, (E,theta) grid
-     REAL*8,ALLOCATABLE        :: diff_nn_Vol(:) ! Diffusion in the neutral equation at 2D Gauss points
-     REAL*8,ALLOCATABLE        :: diff_nn_Fac(:) ! Diffusion in the neutral equation at 1D Gauss points on interior faces
-     REAL*8,ALLOCATABLE        :: diff_nn_Bou(:) ! Diffusion in the neutral equation at 1D Gauss points on boundary faces
-     REAL*8,ALLOCATABLE        :: v_nn_Vol(:,:) ! Convective velocity in the neutral equation at 2D Gauss points
-     REAL*8,ALLOCATABLE        :: v_nn_Fac(:,:) ! Convective velocity in the neutral equation at 1D Gauss points on interior faces
-     REAL*8,ALLOCATABLE        :: v_nn_Bou(:,:) ! Convective velocity in the neutral equation at 1D Gauss points on boundary faces
      REAL*8                    :: Re ! Recycling for the neutral equation
      REAL*8                    :: Re_pump ! Recycling for the neutral equation in the pump region
      REAL*8                    :: Re_n = 1.d0
@@ -322,14 +326,12 @@ MODULE types
      TYPE(Feedback_derivative_history_type) :: feedback_derivative_history_xpr
      REAL*8                    :: n_li  ! line integrated density
      REAL*8                    :: cryopump_power ! Cryopump power in [m^3/s] coefficient
-     REAL*8                    :: part_source ! Particle source for ITER
-     REAL*8                    :: ener_source ! Particle source for ITER
      REAL*8                    :: density_source ! Density source for WEST (2D, case 52)
-     REAL*8                    :: ener_source_e ! Ion energy source for WEST and ITER (2D, case 52 and 81)
-     REAL*8                    :: ener_source_ee ! Electron source for WEST and ITER (2D, case 52 and 81)
-     REAL*8                    :: sigma_source ! Sigma for the gaussian sources for WEST and ITER (2D, case 52 and 81)
+     REAL*8                    :: ener_source_e ! Ion energy source (2D, case 52)
+     REAL*8                    :: ener_source_ee ! Electron energy source (2D, case 52)
+     REAL*8                    :: sigma_source ! Width of the Gaussian sources (2D, case 52)
      REAL*8                    :: fluxg_trunc ! Value of the NORMALISED magnetic flux at which to truncate the gaussian sources for WEST (2D, case 52), refer to Source_shape.m file
-     ! Diffusion coefficients ITER evolving equilibrium
+     ! Diffusion coefficients for current-dependent transport in moving equilibria
      REAL*8                    :: ME_diff_n
      REAL*8                    :: ME_diff_u
      REAL*8                    :: ME_diff_e
@@ -337,8 +339,9 @@ MODULE types
      ! Flux limiter related
      REAL*8                    :: c_fli ! Fraction of the free streaming flux used in the ion flux limiter
      REAL*8                    :: c_fle ! Fraction of the free streaming flux used in the electron flux limiter
-     REAL*8                    :: T_fluxlim_maxi ! Max ion temperature [eV] in old heat flux limiter (limiting T in T^(5/2))
-     REAL*8                    :: T_fluxlim_maxe ! Max electron temperature [eV] in old heat flux limiter (limiting T in T^(5/2))
+     REAL*8                    :: T_fluxlim_maxi ! Ion parallel-conductivity temperature ceiling [eV]
+     REAL*8                    :: T_fluxlim_maxe ! Electron parallel-conductivity temperature ceiling [eV]
+     CHARACTER(LEN=32) :: core_heat_conduction_mode = 'off'
      ! Diffusion coefficients 1D imported from file
      REAL*8, POINTER           :: rho_1D(:) => NULL() ! Radial coordinate for 1D diffusion profiles
      REAL*8, POINTER           :: diff_n_1D(:) => NULL() ! Perpendicular diffusion in the continuity equation
@@ -434,18 +437,16 @@ MODULE types
      INTEGER :: testcase  ! Define the testcase ( which analytical solution, body force, magnetic field...)
      LOGICAL :: psdtime ! Reduce the diffusion every time we reach the steady state
      ! condition (only works if steady=.false.)
+     REAL*8  :: diffred_min_decrement ! Minimum fractional step for adaptive diffusion continuation
      REAL*8  :: diffred ! Reduction factor of the diffusion for psdtime simulation
-     REAL*8  :: diffmin ! Minimum value of the diffusion for a psdtime simulation
      INTEGER :: shockcp ! Shock capturing option
-     INTEGER :: limrho  ! Add a source for limiting the min value of rho
      INTEGER :: difcor  ! Add diffusion in corners
      INTEGER :: thresh  ! Use a threshold for limiting the min value of rho
      ! (rho-rho*E in case of N-Gamma-Energy model, rho-rho*Ei-rho*Ee in case of N-Gamma-Ti-Te model)
      LOGICAL :: filter  ! Filter solution to avoid oscillation in empty zones
-     LOGICAL :: decoup  ! Decouple N-Gamma from Te-Ti (only used for N-Gamma-Ti-Te model)
      LOGICAL :: ckeramp ! Chech the error amplification in the linear system solution (for very ill-conditioned matrices)
      LOGICAL :: saveNR  ! Save solution at each NR iteration
-     LOGICAL :: saveTau ! Save tau on faces
+     LOGICAL :: saveNR_debug = .FALSE. ! Keep NR snapshots by timestep and refinement
      LOGICAL :: transport_1d ! Save reduced 1D flux-surface profiles with solution output
      LOGICAL :: fixdPotLim
      LOGICAL :: dirivortcore
@@ -480,10 +481,12 @@ MODULE types
      CHARACTER(len=1000) :: impurity_concentration_path ! where do we read impurity radiation from
      CHARACTER(len=1000) :: target_density_path ! where do we read target density from
      CHARACTER(len=1000) :: target_density_xpr_path ! where do we read target density expression from (only used if the target_density is on)
+     REAL*8 :: density_chord(4) = 0.d0 ! diagnostic chord in metres: R1,Z1,R2,Z2; independent of feedback
      CHARACTER(len=1000) :: zeff_path ! where do we read Zeff from
      CHARACTER(len=1000) :: diffusion_1D_path ! where do we read 1D diffusion profiles from (only used if the import_diffusion_1D is on)
      LOGICAL             :: field_from_grid !if true, then reads equilibrium file n rectangular grid; if false - on nodes of the mesh
      LOGICAL             :: external_heating_from_grid !if true, then reads external heating file n rectangular grid; if false - on nodes of the mesh
+     LOGICAL             :: field_direction_from_element_flux = .FALSE. ! effective setting after equilibrium selection in read_input
      LOGICAL             :: compute_from_flux = .TRUE. ! derive B_R, B_Z and Jtor from bicubic psi when available
      INTEGER             :: field_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
      INTEGER             :: jtor_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
@@ -495,6 +498,17 @@ MODULE types
   END TYPE Inputs_type
 
   TYPE Transport_model_input_type
+     REAL*8 :: transport_1d_relaxation = 1.d0
+     INTEGER :: band_equations(4) = 0
+     CHARACTER(LEN=32) :: diffusion_coordinate = 'rho_pol_norm'
+     REAL*8 :: band_diff_phys(4) = 0.d0
+     REAL*8 :: band_center = 1.d0
+     REAL*8 :: band_width = 0.d0
+     REAL*8 :: band_transition_width = -1.d0 ! automatic: band_width/4
+     REAL*8 :: far_sol_min_phys(4) = 0.d0
+     REAL*8 :: far_sol_start = 1.15d0
+     REAL*8 :: far_sol_width = 0.05d0
+     REAL*8 :: far_sol_pfr_scale = 1.d0/3.d0
      REAL*8 :: rho_core = 0.8d0
      REAL*8 :: rho_edge = 0.99d0
      REAL*8 :: rho_diffusion_model_max = 1.d0
@@ -555,6 +569,7 @@ MODULE types
      REAL*8, ALLOCATABLE :: pending_times(:) ! prescribed endpoints, last entry first
      INTEGER     :: it   ! the number of the current time step
      INTEGER     :: ik   ! same as it but always incrementing (also in case of pseudotime..)
+     INTEGER     :: bdf_start_step = 0 ! ik before the first step using newly seeded history
      INTEGER     :: ndt  ! max number of time steps to do in the current session
      INTEGER     :: tsw  ! switch to modify the time step
      INTEGER     :: nts  ! max number of time iterations to do in the current session (only for transient simulations)
@@ -570,21 +585,22 @@ MODULE types
   TYPE Numeric_type
      INTEGER        :: nrp      ! Max number of Newton-Raphson iterations
      REAL*8         :: tNR      ! Tolerance of the Newton-Raphson scheme
+     CHARACTER(LEN=16) :: newton_convergence = 'update'
+     CHARACTER(LEN=16) :: newton_formulation = 'absolute'
+     REAL*8         :: residual_atol = 1.d-6, residual_rtol = 1.d-4
+     REAL*8         :: residual_scales(7) = 1.d0 ! Fixed equation references in solver units
      REAL*8         :: tTM      ! Tolerance for the steady state achievement
      REAL*8         :: div      ! Divergence detector
      REAL*8         :: tau(1:7) ! Stabilization parameter for each equation
      REAL*8         :: sc_coe   ! Shock capturing coefficient
      REAL*8         :: sc_sen   ! Shock capturing sensibility
-     REAL*8         :: minrho   ! Value of rho to start applying limiting
-     REAL*8         :: so_coe   ! Source coefficient for limiting rho
-     REAL*8         :: df_coe   ! Diffusion coefficient for limiting rho
      REAL*8         :: dc_coe   ! Diffusion coefficient in corners
      REAL*8         :: thr      ! Threshold to limit rho
      REAL*8         :: thrpre   ! Threshold to limit pressure
-     INTEGER        :: stab     ! Stabilization type
-     ! 1 - constant tau (one for each equation) in the whole domain
-     ! 2 -
-     ! 3 -
+     INTEGER        :: stab     ! NGammaTiTe: 1 prescribed, 2 automatic; other models may differ
+     LOGICAL        :: check_neutral_positivity = .TRUE.
+     LOGICAL        :: newton_positivity_backtracking = .FALSE.
+     REAL*8         :: newton_backtrack_min = 0.1d0
      REAL*8         :: dumpnr   ! dumping factor for Newton-Raphson. 0<dumpnr<1
      REAL*8         :: dumpnr_min   ! dumping factor minimum for Newton-Raphson. 0<dumpnr<1
      REAL*8         :: dumpnr_max   ! dumping factor maximum for Newton-Raphson. 0<dumpnr<1
@@ -594,7 +610,6 @@ MODULE types
      INTEGER        :: ptor     ! Polynomial degree in the toroidal direction
      REAL*8         :: tmax     ! Max extention in the toroidal direction
      INTEGER        :: npartor  ! Number of MPI divisions in the toroidal direction
-     INTEGER        :: bohmtypebc ! Implementation of the Bohm bc for Gamma
      REAL*8         :: exbdump ! Dumping for ExB drifts
      REAL*8         :: neutralp_lambda ! Continuation factor for the additive neutral-pressure term
   END TYPE Numeric_type
@@ -602,10 +617,18 @@ MODULE types
   !*******************************************************
   ! Adaptivity: parameters for the adaptivity procedures
   !*******************************************************
+  REAL*8, PARAMETER :: default_mesh_size_min = 5.d-5, default_mesh_size_max = 0.2d0 ! metres
+  INTEGER, PARAMETER :: default_max_boundary_repairs = 3
+  INTEGER, PARAMETER :: evaluator_gradient_length = 3, evaluator_gradient_estimator = 4
   TYPE adaptivity_type
      LOGICAL             :: adaptivity ! Adaptivity enabled or not (1 or 0)
+     LOGICAL             :: repair_initial_mesh = .FALSE.
+     INTEGER             :: max_boundary_repairs = default_max_boundary_repairs
+     INTEGER             :: max_elements = 0 ! Global adaptive triangle limit; 0 leaves mesh size unlimited
+     REAL*8              :: projection_recovery_distance_ratio = 1.d-2 ! Nearest-point gap / shortest old corner edge
      INTEGER             :: shockcp_adapt
-     INTEGER             :: evaluator ! 1,2,3 (indicator, estimator, both)
+     INTEGER             :: evaluator = 0 ! 0 mixed, 1 indicator, 2 estimator, 3 gradient + indicator, 4 gradient + estimator + indicator
+     REAL*8              :: mesh_size_min = default_mesh_size_min, mesh_size_max = default_mesh_size_max
      REAL*8              :: thr_ind ! Threshold for the detection of oscillations (indicator)
      INTEGER             :: quant_ind ! 1,2,3 (physical variable(s), gradient of variable(s), both)
      INTEGER,ALLOCATABLE,DIMENSION(:):: n_quant_ind ! Indexes of physical variables (gradients) to which idicator is applied
@@ -617,13 +640,17 @@ MODULE types
      INTEGER             :: freq_t_adapt ! Frequency of time refinement, only if time_adapt = .true.
      INTEGER             :: freq_NR_adapt ! Frequency of NR refinement, only if NR_adapt = .true.
      LOGICAL             :: div_adapt ! refine if NR divergence
-     LOGICAL             :: check_neutral_positivity = .TRUE. ! Require nonnegative raw neutrals for convergence/checkpoints
      INTEGER             :: max_divergence_refinements = 4 ! Maximum divergence refinements per timestep; 0 disables retries
      LOGICAL             :: rest_adapt ! call adaptivity at the very beginning, only for restart simulations
      LOGICAL             :: osc_adapt ! refine if oscillations are higher than threshold
      INTEGER             :: max_oscillation_refinements = 10 ! Maximum oscillation refinements per timestep; 0 allows no retries
      REAL*8              :: osc_tol ! refine if oscillations are higher than this threshold, only if osc_adapt = .true.
      REAL*8              :: osc_check ! save the solution as checkpoint if the maximum value of oscillations are lower than this threshold
+     LOGICAL             :: align_mesh = .FALSE.
+     REAL*8              :: alignment_max_stretch = 10.d0, gradient_spacing_ratio = 0.d0
+     INTEGER, ALLOCATABLE :: gradient_fields(:)
+     LOGICAL             :: velocity_local_sound = .FALSE.
+     LOGICAL             :: limit_transfer = .FALSE.
      CHARACTER(len=1000) :: geometry_path
   END TYPE adaptivity_type
 
@@ -631,6 +658,7 @@ MODULE types
   ! Utilities: type for printing/debugging/saving...
   !*******************************************************
   TYPE Utils_type
+     LOGICAL :: line_integrated_density_diagnostics = .FALSE.
      INTEGER :: printint       ! Integer for printing
      LOGICAL :: timing         ! Timing of the code
      INTEGER :: freqdisp       ! Frequency of results display
@@ -839,9 +867,6 @@ MODULE types
      REAL*8, ALLOCATABLE :: Qf(:, :, :)
      REAL*8, ALLOCATABLE :: LL(:, :, :)
      REAL*8, ALLOCATABLE :: L0(:, :)
-     ! Limiting rho
-     REAL*8, ALLOCATABLE :: S_lrho(:, :)
-     REAL*8, ALLOCATABLE :: P_lrho(:, :, :)
      ! Shock capturing
      REAL*8, ALLOCATABLE :: P_sc(:, :, :)
      REAL*8, ALLOCATABLE :: Lf_sc(:, :, :)
@@ -873,6 +898,11 @@ MODULE types
 
 CONTAINS
 
+  PURE LOGICAL FUNCTION uses_gradient_sizing(evaluator)
+    INTEGER, INTENT(IN) :: evaluator
+    uses_gradient_sizing = evaluator==evaluator_gradient_length .OR. evaluator==evaluator_gradient_estimator
+  END FUNCTION uses_gradient_sizing
+
   SUBROUTINE set_boundary_flag_names()
     bc_flag_type(1)  = 'Tb_Dirichlet'
     bc_flag_type(2)  = 'Tb_LEFT'
@@ -890,7 +920,6 @@ CONTAINS
     bc_flag_name(3)  = 'Dirichlet weak form using old values of the variables'
     bc_flag_name(4)  = 'Transmission boundary conditions'
     bc_flag_name(5)  = 'Dirichlet in some equations and Neumann in others '
-    bc_flag_name(6)  = 'ITER core BC: plasma flux = plasma flux, energy flux imposed '
     bc_flag_name(20) = 'Inlet-Outlet'
     bc_flag_name(30) = 'Neumann homogeneus'
     bc_flag_name(50) = 'Bohm'
@@ -1006,29 +1035,9 @@ CONTAINS
        Mesh2%toroidal = Mesh1%toroidal
     ENDIF
 
-    IF(ALLOCATED(Mesh1%flag_elems_rho)) THEN
-       ALLOCATE(Mesh2%flag_elems_rho(SIZE(Mesh1%flag_elems_rho)))
-       Mesh2%flag_elems_rho = Mesh1%flag_elems_rho
-    ENDIF
-
     IF(ALLOCATED(Mesh1%flag_elems_sc)) THEN
        ALLOCATE(Mesh2%flag_elems_sc(SIZE(Mesh1%flag_elems_sc)))
        Mesh2%flag_elems_sc = Mesh1%flag_elems_sc
-    ENDIF
-
-    IF(ALLOCATED(Mesh1%minrho_elems)) THEN
-       ALLOCATE(Mesh2%minrho_elems(SIZE(Mesh1%minrho_elems)))
-       Mesh2%minrho_elems = Mesh1%minrho_elems
-    ENDIF
-
-    IF(ALLOCATED(Mesh1%sour_elems)) THEN
-       ALLOCATE(Mesh2%sour_elems(SIZE(Mesh1%sour_elems)))
-       Mesh2%sour_elems = Mesh1%sour_elems
-    ENDIF
-
-    IF(ALLOCATED(Mesh1%diff_elems)) THEN
-       ALLOCATE(Mesh2%diff_elems(SIZE(Mesh1%diff_elems)))
-       Mesh2%diff_elems = Mesh1%diff_elems
     ENDIF
 
     IF(ALLOCATED(Mesh1%scdiff_nodes)) THEN
@@ -1136,6 +1145,7 @@ CONTAINS
     TYPE(Reference_element_type), INTENT(IN)               :: refEl1
     TYPE(Reference_element_type), INTENT(OUT)              :: refEl2
 
+    IF (ALLOCATED(refEl1%triangle_basis)) refEl2%triangle_basis = refEl1%triangle_basis
     refEl2%ndim = refEl1%ndim
     refEl2%elemType = refEl1%elemType
     refEl2%Nvertices = refEl1%Nvertices

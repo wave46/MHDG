@@ -4,6 +4,13 @@
 ! date: 23/07/2019
 ! Solve the global system
 !*****************************************
+MODULE global_system_solver
+  IMPLICIT NONE
+  PRIVATE
+  PUBLIC :: solve_global_system
+
+CONTAINS
+
 #ifdef WITH_PETSC
    SUBROUTINE solve_global_system(status, ir)
 #else
@@ -13,7 +20,7 @@
   USE globals
   USE LinearAlgebra
 #ifdef WITH_PASTIX
-  USE solve_pastix, only: matPASTIX, init_mat_PASTIX, build_mat_PASTIX, check_mat_PASTIX, anal_mat_PASTIX, LU_mat_pastix, solve_mat_PASTIX, terminate_mat_PASTIX
+  USE solve_pastix, only: PASTIX_ERR_UNKNOWN, matPASTIX, init_mat_PASTIX, build_mat_PASTIX, check_mat_PASTIX, anal_mat_PASTIX, LU_mat_pastix, solve_mat_PASTIX, terminate_mat_PASTIX
 #endif
 #ifdef WITH_PSBLAS
   USE solve_psblas
@@ -32,9 +39,13 @@
   INTEGER, INTENT(IN) :: ir
 #endif
   TYPE(solver_status_t), INTENT(OUT) :: status
+  ! Return the full linear trial; Newton callers relax U, Q and trace together.
+  ! Permit an unspecified numerical-stage failure to retry only after this backend has worked.
+  INTEGER, SAVE :: last_successful_backend = 0
   INTEGER :: backend_error
   REAL, ALLOCATABLE   :: rhspert(:)
-  REAL                :: pertamp, errsol
+  REAL                :: pertamp
+  REAL*8              :: errsol
   INTEGER*4           :: seed(34)
   REAL, ALLOCATABLE   :: u_tilde_exact(:)
   REAL, POINTER       :: u_tilde_check(:)
@@ -116,9 +127,9 @@
      CALL anal_mat_PASTIX(matPASTIX, backend_error)
      IF (backend_failed(backend_error, 'PaStiX analysis')) RETURN
      CALL LU_mat_pastix(matPASTIX, backend_error)
-     IF (backend_failed(backend_error, 'PaStiX factorization')) RETURN
+     IF (backend_failed(backend_error, 'PaStiX factorization', PASTIX_ERR_UNKNOWN)) RETURN
      CALL solve_mat_PASTIX(matPASTIX, backend_error)
-     IF (backend_failed(backend_error, 'PaStiX solve')) RETURN
+     IF (backend_failed(backend_error, 'PaStiX solve', PASTIX_ERR_UNKNOWN)) RETURN
 #else
      IF (backend_failed(-1, 'PASTIX backend is not compiled')) RETURN
 #endif
@@ -163,8 +174,7 @@
      ENDIF
      CALL solve_mat_PETSC(matPETSC, ir, backend_error)
      IF (backend_failed(backend_error, 'PETSc solve API')) RETURN
-     status = petsc_convergence_status(INT(matPETSC%convergedReason))
-     CALL agree_solver_status(status)
+     status = petsc_linear_status(last_successful_backend == lssolver%sollib)
      IF (status%outcome /= solve_success) THEN
         CALL discard_failed_solve()
         RETURN
@@ -244,7 +254,7 @@
         ct = ct + 1
         indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
         indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-        sol%u_tilde(indgp) = (1.-numer%dumpnr)*sol%u_tilde(indgp) + numer%dumpnr*aux_sol(indlp)
+        sol%u_tilde(indgp) = aux_sol(indlp)
      END DO
   END IF
   DO itor = 1, ntorass
@@ -260,7 +270,7 @@
         ct = ct + 1
         indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
         indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-        sol%u_tilde(indgp) = (1.-numer%dumpnr)*sol%u_tilde(indgp) + numer%dumpnr*aux_sol(indlp)
+        sol%u_tilde(indgp) = aux_sol(indlp)
      END DO
      ct = 0
      dd = dd + (N2D*Np2D)*Neq
@@ -271,7 +281,7 @@
         ct = ct + 1
         indgt = dd + (i - 1)*Nfl*Neq + (/(j, j=0, Neq*Nfl - 1)/)
         indlt = ddl + (ct - 1)*Nfl*Neq + (/(j, j=0, Neq*Nfl - 1)/)
-        sol%u_tilde(indgt) = (1.-numer%dumpnr)*sol%u_tilde(indgt) + numer%dumpnr*aux_sol(indlt)
+        sol%u_tilde(indgt) = aux_sol(indlt)
      END DO
   END DO
   IF (MPIvar%ntor .GT. 1 .AND. MPIvar%itor .NE. MPIvar%ntor) THEN
@@ -284,7 +294,7 @@
         ct = ct + 1
         indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
         indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-        sol%u_tilde(indgp) = (1.-numer%dumpnr)*sol%u_tilde(indgp) + numer%dumpnr*aux_sol(indlp)
+        sol%u_tilde(indgp) = aux_sol(indlp)
      END DO
   END IF
 
@@ -293,12 +303,13 @@
   ct = 0
   Neq = phys%Neq
   Nfp = Mesh%Nnodesperface
-  DO i = 1, Mesh%Nfaces
+  ! The packed solver vector contains owned unknown faces, not prescribed traces.
+  DO i = 1, Mesh%ukf
      IF (Mesh%ghostfaces(i) .EQ. 1) CYCLE
      ct = ct + 1
      indg = (i - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
      indl = (ct - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
-     sol%u_tilde(indg) = (1.-numer%dumpnr)*sol%u_tilde(indg) + numer%dumpnr*aux_sol(indl)
+     sol%u_tilde(indg) = aux_sol(indl)
   END DO
 #endif
 
@@ -308,14 +319,14 @@
   ! ********* Sequential 2D and 3D ***********
   IF (lssolver%sollib .EQ. 1) THEN
 #ifdef WITH_PASTIX
-     sol%u_tilde(1:matK%n) = (1.-numer%dumpnr)*sol%u_tilde(1:matK%n) + numer%dumpnr*matPASTIX%rhs
+     sol%u_tilde(1:matK%n) = matPASTIX%rhs
 #else
      WRITE (6, *) "Trying to use PASTIX but compiled without option -DWITH_PASTIX"
      STOP
 #endif
   ELSE IF (lssolver%sollib .EQ. 2) THEN
 #ifdef WITH_PSBLAS
-     sol%u_tilde(1:matK%n) = (1.-numer%dumpnr)*sol%u_tilde(1:matK%n) + numer%dumpnr*matPSBLAS%x%get_vect()
+     sol%u_tilde(1:matK%n) = matPSBLAS%x%get_vect()
 #else
      WRITE (6, *) "Trying to use PSBLAS but compiled without option -DWITH_PSBLAS"
      STOP
@@ -324,7 +335,7 @@
 #ifdef WITH_PETSC
      ALLOCATE (aux_sol(matK%n))
      CALL PETSC_retrieve_array(matPETSC%solPETSC_vec, aux_sol, matK%n)
-     sol%u_tilde(1:matK%n) = (1.-numer%dumpnr)*sol%u_tilde(1:matK%n) + numer%dumpnr*aux_sol
+     sol%u_tilde(1:matK%n) = aux_sol
      DEALLOCATE(aux_sol)
 #else
      WRITE (6, *) "Trying to use PETSC but compiled without option -DWITH_PETSC"
@@ -352,7 +363,7 @@
 
      ! solve again..
      CALL solve_mat_PASTIX(matPASTIX, backend_error)
-     IF (backend_failed(backend_error, 'PaStiX perturbed solve')) RETURN
+     IF (backend_failed(backend_error, 'PaStiX perturbed solve', PASTIX_ERR_UNKNOWN)) RETURN
      IF (invalid_linear_solution()) RETURN
 
      ! store the perturbed face solution in sol%u_tilde
@@ -361,22 +372,19 @@
 
 
 #ifdef PARALL
-     ct = 0
-     DO i = 1, Mesh%Nfaces
+     DO i = 1, Mesh%ukf
         IF (Mesh%ghostfaces(i) .EQ. 1) CYCLE
-        ct = ct + 1
         indg = (i - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
-        indl = (ct - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
-        errsol = MAX(errsol, MAXVAL(ABS(u_tilde_exact(indg) - sol%u_tilde(indl))))
+        errsol = MAX(errsol, MAXVAL(ABS(u_tilde_exact(indg) - sol%u_tilde(indg))))
      END DO
 #else
      DO i = 1, matPASTIX%n
         errsol = MAX(errsol, ABS(u_tilde_exact(i) - sol%u_tilde(i)))
      ENDDO
 #endif
-     errsol = errsol/pertamp/numer%dumpnr
+     errsol = errsol/pertamp
 #ifdef PARALL
-     CALL MPI_ALLREDUCE(MPI_IN_PLACE, errsol, 1, MPI_REAL, MPI_MAX, MPI_COMM_WORLD, ierr)
+     CALL MPI_ALLREDUCE(MPI_IN_PLACE, errsol, 1, MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
 #endif
      IF (MPIvar%glob_id .EQ. 0) THEN
         WRITE (6, *) "ERROR AMPLIFICATION: ", errsol
@@ -392,6 +400,7 @@
   !**********************************************
   ! Deallocate matK
   !**********************************************
+  last_successful_backend = lssolver%sollib
   CALL free_mat()
 
   !**********************************************
@@ -444,12 +453,39 @@
 
 CONTAINS
 
-  LOGICAL FUNCTION backend_failed(code, stage) RESULT(failed)
+#ifdef WITH_PETSC
+  FUNCTION petsc_linear_status(previous_success) RESULT(result)
+    LOGICAL, INTENT(IN) :: previous_success
+    TYPE(solver_status_t) :: result
+    INTEGER :: pc_reason, mumps_info(2)
+
+    result = petsc_convergence_status(matPETSC%convergedReason)
+    IF (matPETSC%convergedReason /= -11) RETURN
+    CALL get_petsc_pc_failure(pc_reason,mumps_info)
+    ! A rank with no local error must not mask another rank's specific cause.
+    result = solver_status_t()
+    IF (mumps_info(1) /= 0) THEN
+       result = petsc_pc_failure_status(pc_reason,previous_success,mumps_info)
+    ELSEIF (pc_reason /= 0) THEN
+       result = petsc_pc_failure_status(pc_reason,previous_success)
+    ENDIF
+    CALL agree_solver_status(result)
+    IF (result%outcome == solve_success) result = petsc_pc_failure_status(0,previous_success)
+  END FUNCTION petsc_linear_status
+#endif
+
+  LOGICAL FUNCTION backend_failed(code, stage, unspecified_error) RESULT(failed)
     INTEGER, INTENT(IN) :: code
     CHARACTER(LEN=*), INTENT(IN) :: stage
+    INTEGER, OPTIONAL, INTENT(IN) :: unspecified_error
 
     status = solver_status_t()
-    IF (code /= 0) status = solver_status_t(solve_fatal, code, stage)
+    IF (code /= 0) THEN
+       status = solver_status_t(solve_fatal, code, stage)
+       IF (PRESENT(unspecified_error)) THEN
+          IF (code == unspecified_error .AND. last_successful_backend == lssolver%sollib) status%outcome = solve_retry
+       ENDIF
+    ENDIF
     CALL agree_solver_status(status)
     failed = status%outcome /= solve_success
     IF (failed) CALL discard_failed_solve()
@@ -581,7 +617,7 @@ CONTAINS
           ct = ct + 1
           indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
           indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-          sol%u_tilde(indgp) = (1.-numer%dumpnr)*sol%u_tilde(indgp) + numer%dumpnr*aux_sol(indlp)
+          sol%u_tilde(indgp) = aux_sol(indlp)
        END DO
     END IF
     DO itor = 1, ntorass
@@ -597,7 +633,7 @@ CONTAINS
           ct = ct + 1
           indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
           indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-          sol%u_tilde(indgp) = (1.-numer%dumpnr)*sol%u_tilde(indgp) + numer%dumpnr*aux_sol(indlp)
+          sol%u_tilde(indgp) = aux_sol(indlp)
        END DO
        ct = 0
        dd = dd + (N2D*Np2D)*Neq
@@ -608,7 +644,7 @@ CONTAINS
           ct = ct + 1
           indgt = dd + (i - 1)*Nfl*Neq + (/(j, j=0, Neq*Nfl - 1)/)
           indlt = ddl + (ct - 1)*Nfl*Neq + (/(j, j=0, Neq*Nfl - 1)/)
-          sol%u_tilde(indgt) = (1.-numer%dumpnr)*sol%u_tilde(indgt) + numer%dumpnr*aux_sol(indlt)
+          sol%u_tilde(indgt) = aux_sol(indlt)
        END DO
     END DO
     IF (MPIvar%ntor .GT. 1 .AND. MPIvar%itor .NE. MPIvar%ntor) THEN
@@ -621,7 +657,7 @@ CONTAINS
           ct = ct + 1
           indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
           indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-          sol%u_tilde(indgp) = (1.-numer%dumpnr)*sol%u_tilde(indgp) + numer%dumpnr*aux_sol(indlp)
+          sol%u_tilde(indgp) = aux_sol(indlp)
        END DO
     END IF
 
@@ -630,12 +666,12 @@ CONTAINS
     ct = 0
     Neq = phys%Neq
     Nfp = Mesh%Nnodesperface
-    DO i = 1, Mesh%Nfaces
+    DO i = 1, Mesh%ukf
        IF (Mesh%ghostfaces(i) .EQ. 1) CYCLE
        ct = ct + 1
        indg = (i - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
        indl = (ct - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
-       sol%u_tilde(indg) = (1.-numer%dumpnr)*sol%u_tilde(indg) + numer%dumpnr*aux_sol(indl)
+       sol%u_tilde(indg) = aux_sol(indl)
     END DO
 #endif
 
@@ -645,14 +681,14 @@ CONTAINS
     ! ********* Sequential 2D and 3D ***********
     IF (lssolver%sollib .EQ. 1) THEN
 #ifdef WITH_PASTIX
-       sol%u_tilde(1:matK%n) = (1.-numer%dumpnr)*sol%u_tilde(1:matK%n) + numer%dumpnr*matPASTIX%rhs
+       sol%u_tilde(1:matK%n) = matPASTIX%rhs
 #else
        WRITE (6, *) "Trying to use PASTIX but compiled without option -DWITH_PASTIX"
        STOP
 #endif
     ELSE IF (lssolver%sollib .EQ. 2) THEN
 #ifdef WITH_PSBLAS
-       sol%u_tilde(1:matK%n) = (1.-numer%dumpnr)*sol%u_tilde(1:matK%n) + numer%dumpnr*matPSBLAS%x%get_vect()
+       sol%u_tilde(1:matK%n) = matPSBLAS%x%get_vect()
 #else
        WRITE (6, *) "Trying to use PSBLAS but compiled without option -DWITH_PSBLAS"
        STOP
@@ -661,7 +697,7 @@ CONTAINS
 #ifdef WITH_PETSC
        ALLOCATE (aux_sol(matK%n))
        CALL PETSC_retrieve_array(matPETSC%solPETSC_vec, aux_sol, matK%n)
-       sol%u_tilde(1:matK%n) = (1.-numer%dumpnr)*sol%u_tilde(1:matK%n) + numer%dumpnr*aux_sol
+       sol%u_tilde(1:matK%n) = aux_sol
        DEALLOCATE(aux_sol)
 #else
        WRITE (6, *) "Trying to use PETSC but compiled without option -DWITH_PETSC"
@@ -756,7 +792,7 @@ CONTAINS
        ct = 0
        Neq = phys%Neq
        Nfp = Mesh%Nnodesperface
-       DO i = 1, Mesh%Nfaces
+       DO i = 1, Mesh%ukf
           IF (Mesh%ghostfaces(i) .EQ. 1) CYCLE
           ct = ct + 1
           indg = (i - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
@@ -821,3 +857,5 @@ CONTAINS
   ENDSUBROUTINE displayMatrixInfo
 
 ENDSUBROUTINE solve_global_system
+
+END MODULE global_system_solver

@@ -117,6 +117,8 @@ CONTAINS
        END IF
     ENDIF
 
+    ! MPI computes these areas after ghost ownership is defined.
+#ifndef PARALL
     !*****************************************
     ! Compute puff area
     !*****************************************
@@ -125,11 +127,7 @@ CONTAINS
           WRITE (6, *) "Computing puff area"
        END IF
     ENDIF
-    ! It does not work in parallel (TODO)
-#ifndef PARALL
     CALL computePuffArea()
-#endif
-    ! It does not work in parallel (TODO)
     IF (MPIvar%glob_id .EQ. 0) THEN
        IF (utils%printint > 0) THEN
           WRITE (6, *) "Puff area:  ", Mesh%puff_area*phys%lscale*phys%lscale, " m^2"
@@ -140,23 +138,20 @@ CONTAINS
           WRITE (6, *) "Computing pump area"
        END IF
     ENDIF
-#ifndef PARALL
     CALL computePumpArea()
-#endif
     IF (MPIvar%glob_id .EQ. 0) THEN
        IF (utils%printint > 0) THEN
           WRITE (6, *) "Pump area:  ", Mesh%pump_area*phys%lscale*phys%lscale, " m^2"
        END IF
     ENDIF
-#ifndef PARALL
     CALL computeCoreArea()
-#endif
     IF (MPIvar%glob_id .EQ. 0) THEN
        IF (utils%printint > 0) THEN
           WRITE (6, *) "Core area:  ", Mesh%core_area*phys%lscale*phys%lscale, " m^2"
           WRITE (6, *) "Done! "
        END IF
     ENDIF
+#endif
   ENDSUBROUTINE mesh_preprocess_serial
 
   SUBROUTINE mesh_preprocess(ierr)
@@ -767,9 +762,8 @@ CONTAINS
   ! list
   !********************************************
   SUBROUTINE Bc_preprocess()
-    INTEGER              :: fl, nb, ndir, ifa, bt, idir
+    INTEGER              :: fl, nb, ndir, ifa, bt
     INTEGER              :: df(max_num_diff_bc)
-    INTEGER, ALLOCATABLE :: aux_Tb(:, :), aux_extFaces(:, :), aux_boundaryflag(:)
 
     nb = 0
     df = 0
@@ -794,39 +788,10 @@ CONTAINS
     END DO
 
 
-    ! Here I place Dirichlet boundary faces at the bottom of Tb: I change
-    ! the order of the faces only in case that at least 1 Dirichlet
-    ! face exists and there are more then one type of boundary conditions.
-    ! This guarantees compatibility with the Matlab version of the code
-    IF (nb > 1 .AND. ndir > 0) THEN
-       ALLOCATE (aux_Tb(SIZE(Mesh%Tb, 1), SIZE(Mesh%Tb, 2)))
-       ALLOCATE (aux_extFaces(SIZE(Mesh%extFaces, 1), SIZE(Mesh%extFaces, 2)))
-       ALLOCATE (aux_boundaryflag(Mesh%NextFaces))
-       aux_boundaryflag = 0
-       aux_Tb = 0
-       aux_extFaces = 0
-       idir = 0
-       DO ifa = 1, Mesh%Nextfaces
-          fl = Mesh%boundaryFlag(ifa) ! boundary flag of the current face
+    IF (ndir > 0) CALL reorder_dirichlet_faces()
 #ifdef PARALL
-          IF (fl .EQ. 0) CYCLE ! Add by Benjamin
+    CALL set_ghost_face_owners()
 #endif
-          IF (phys%bcflags(fl) == bc_dirichlet) THEN
-             aux_Tb(ifa + Mesh%Nextfaces - ndir, :) = Mesh%Tb(ifa, :)
-             aux_extFaces(ifa + Mesh%Nextfaces - ndir, :) = Mesh%extFaces(ifa, :)
-             aux_boundaryflag(ifa + Mesh%Nextfaces - ndir) = Mesh%boundaryFlag(ifa)
-             idir = idir + 1
-          ELSE
-             aux_Tb(ifa - idir, :) = Mesh%Tb(ifa, :)
-             aux_extFaces(ifa - idir, :) = Mesh%extFaces(ifa, :)
-             aux_boundaryflag(ifa - idir) = Mesh%boundaryFlag(ifa)
-          END IF
-       END DO
-       Mesh%Tb = aux_Tb
-       Mesh%extFaces = aux_extFaces
-       Mesh%boundaryFlag = aux_boundaryflag
-       DEALLOCATE (aux_Tb, aux_extFaces, aux_boundaryflag)
-    END IF
 
     CALL set_boundary_flag_names()
 
@@ -919,9 +884,8 @@ CONTAINS
   ENDSUBROUTINE Bc_preprocess
 
   SUBROUTINE Bc_preprocess_serial()
-    INTEGER :: fl, nb, ndir, ifa, bt, idir
+    INTEGER :: fl, nb, ndir, ifa, bt
     INTEGER :: df(max_num_diff_bc)
-    INTEGER, ALLOCATABLE :: aux_Tb(:, :), aux_extFaces(:, :), aux_boundaryflag(:)
 
     nb = 0
     df = 0
@@ -942,36 +906,7 @@ CONTAINS
     END DO
 
 
-    ! Here I place Dirichlet boundary faces at the bottom of Tb: I change
-    ! the order of the faces only in case that at least 1 Dirichlet
-    ! face exists and there are more then one type of boundary conditions.
-    ! This guarantees compatibility with the Matlab version of the code
-    IF (nb > 1 .AND. ndir > 0) THEN
-       ALLOCATE (aux_Tb(SIZE(Mesh%Tb, 1), SIZE(Mesh%Tb, 2)))
-       ALLOCATE (aux_extFaces(SIZE(Mesh%extFaces, 1), SIZE(Mesh%extFaces, 2)))
-       ALLOCATE (aux_boundaryflag(Mesh%NextFaces))
-       aux_boundaryflag = 0
-       aux_Tb = 0
-       aux_extFaces = 0
-       idir = 0
-       DO ifa = 1, Mesh%Nextfaces
-          fl = Mesh%boundaryFlag(ifa) ! boundary flag of the current face
-          IF (phys%bcflags(fl) == bc_dirichlet) THEN
-             aux_Tb(ifa + Mesh%Nextfaces - ndir, :) = Mesh%Tb(ifa, :)
-             aux_extFaces(ifa + Mesh%Nextfaces - ndir, :) = Mesh%extFaces(ifa, :)
-             aux_boundaryflag(ifa + Mesh%Nextfaces - ndir) = Mesh%boundaryFlag(ifa)
-             idir = idir + 1
-          ELSE
-             aux_Tb(ifa - idir, :) = Mesh%Tb(ifa, :)
-             aux_extFaces(ifa - idir, :) = Mesh%extFaces(ifa, :)
-             aux_boundaryflag(ifa - idir) = Mesh%boundaryFlag(ifa)
-          END IF
-       END DO
-       Mesh%Tb = aux_Tb
-       Mesh%extFaces = aux_extFaces
-       Mesh%boundaryFlag = aux_boundaryflag
-       DEALLOCATE (aux_Tb, aux_extFaces, aux_boundaryflag)
-    END IF
+    IF (ndir > 0) CALL reorder_dirichlet_faces()
 
     CALL set_boundary_flag_names()
 
@@ -1053,6 +988,86 @@ CONTAINS
     ENDSUBROUTINE periodic_faces_preprocess
 
   ENDSUBROUTINE Bc_preprocess_serial
+
+  ! Keep unknown faces before prescribed traces, preserving order within each group.
+  SUBROUTINE reorder_dirichlet_faces()
+    INTEGER :: ifa, fl
+    INTEGER, ALLOCATABLE :: indices(:), permutation(:)
+    LOGICAL, ALLOCATABLE :: prescribed(:)
+#ifdef PARALL
+    INTEGER :: slot
+    INTEGER, ALLOCATABLE :: face_permutation(:), ghost_slot(:)
+    INTEGER, ALLOCATABLE :: ghost_permutation(:)
+#endif
+
+    ALLOCATE(indices(Mesh%Nextfaces),permutation(Mesh%Nextfaces),prescribed(Mesh%Nextfaces))
+    indices = [(ifa, ifa=1,Mesh%Nextfaces)]
+    prescribed = .FALSE.
+    DO ifa = 1,Mesh%Nextfaces
+       fl = Mesh%boundaryFlag(ifa)
+       ! Flag zero denotes a partition interface, not a physical boundary.
+       IF (fl > 0) prescribed(ifa) = phys%bcflags(fl) == bc_dirichlet
+    ENDDO
+    permutation = [PACK(indices,.NOT. prescribed),PACK(indices,prescribed)]
+    Mesh%Tb = Mesh%Tb(permutation,:)
+    Mesh%extFaces = Mesh%extFaces(permutation,:)
+    Mesh%boundaryFlag = Mesh%boundaryFlag(permutation)
+#ifdef PARALL
+    ! Partition metadata is absent during global serial preprocessing.
+    IF (ASSOCIATED(Mesh%ghostfaces)) THEN
+       ALLOCATE(face_permutation(Mesh%Nfaces),ghost_slot(Mesh%Nfaces))
+       face_permutation = [(ifa, ifa=1,Mesh%Nfaces)]
+       face_permutation(Mesh%Nintfaces+1:) = Mesh%Nintfaces+permutation
+       ghost_slot = 0
+       slot = 0
+       DO ifa = 1,Mesh%Nfaces
+          IF (Mesh%ghostfaces(ifa) /= 1) CYCLE
+          slot = slot+1
+          ghost_slot(ifa) = slot
+       ENDDO
+       IF (slot > 0) THEN
+          ! Flip flags are stored in local ghost-face order.
+          ghost_permutation = PACK(ghost_slot(face_permutation),Mesh%ghostfaces(face_permutation)==1)
+          Mesh%ghostflp = Mesh%ghostflp(ghost_permutation)
+       ENDIF
+       Mesh%ghostfaces = Mesh%ghostfaces(face_permutation)
+       Mesh%loc2glob_fa = Mesh%loc2glob_fa(face_permutation)
+    ENDIF
+#endif
+  END SUBROUTINE reorder_dirichlet_faces
+
+#ifdef PARALL
+  SUBROUTINE set_ghost_face_owners()
+    INTEGER, ALLOCATABLE :: owner(:,:)
+    INTEGER :: face, global_face, slot, comm, ierr
+
+    ! A face can occur on several ranks. Only its owner publishes a trace location.
+    ALLOCATE(owner(2,Mesh%Nfa_glob),source=0)
+    DO face = 1,Mesh%Nfaces
+       IF (Mesh%ghostfaces(face)/=0) CYCLE
+       owner(:,Mesh%loc2glob_fa(face)) = [MPIvar%glob_id+1,face]
+    ENDDO
+    comm = MPI_COMM_WORLD
+#ifdef TOR3D
+    ! Each toroidal slice has its own copy of the poloidal face IDs.
+    IF (MPIvar%ntor>1) CALL MPI_COMM_SPLIT(MPI_COMM_WORLD,MPIvar%itor,MPIvar%ipol,comm,ierr)
+#endif
+    CALL MPI_ALLREDUCE(MPI_IN_PLACE,owner,SIZE(owner),MPI_INTEGER,MPI_MAX,comm,ierr)
+#ifdef TOR3D
+    IF (MPIvar%ntor>1) CALL MPI_COMM_FREE(comm,ierr)
+#endif
+
+    slot = 0
+    DO face = 1,Mesh%Nfaces
+       IF (Mesh%ghostfaces(face)==0) CYCLE
+       slot = slot+1
+       global_face = Mesh%loc2glob_fa(face)
+       IF (owner(1,global_face)==0) ERROR STOP 'Partition has a ghost face with no owner'
+       Mesh%ghostpro(slot) = owner(1,global_face)
+       Mesh%ghostloc(slot) = owner(2,global_face)
+    ENDDO
+  END SUBROUTINE set_ghost_face_owners
+#endif
 
   SUBROUTINE CreateFaceConnectivity_serial
     INTEGER :: ifa, igh

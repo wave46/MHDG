@@ -9,10 +9,12 @@
 
 MODULE magnetic_field
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
+  USE adaptivity_field, ONLY: retain_repair_field,clear_repair_field
   USE input_files, ONLY: resolve_input_filename, numbered_stem, numbered_filename, last_numbered_frame
   USE rectangular_series_io, ONLY: locate_series_time
   USE equilibrium_series, ONLY: equilibrium_series_t, equilibrium_sample_t
   USE prec_const
+  USE flux_surface_geometry, ONLY: core_surface_geometry
   USE globals
   USE MPI_OMP
   USE HDF5_io_module
@@ -32,6 +34,7 @@ MODULE magnetic_field
        field_alpha_plus_one, field_alpha_minus_one, &
        field_alpha_plus_inverse_two_pi, field_alpha_minus_inverse_two_pi
   IMPLICIT NONE
+  PRIVATE :: core_surface_geometry
 
   REAL*8, PARAMETER :: field_fit_accepted_rms = 0.10d0
   REAL*8, PARAMETER :: field_fit_fatal_rms = 0.25d0
@@ -208,14 +211,14 @@ CONTAINS
   END SUBROUTINE abort_on_equilibrium_error
 
   SUBROUTINE close_magnetic_input()
+    CALL clear_repair_field()
     CALL equilibrium_input%clear()
     IF (ALLOCATED(equilibrium_times)) DEALLOCATE(equilibrium_times)
     equilibrium_input_open = .FALSE.
   END SUBROUTINE close_magnetic_input
 
   LOGICAL FUNCTION uses_equilibrium_grid()
-    uses_equilibrium_grid = (switch%testcase >= 50 .AND. switch%testcase <= 59 .AND. input%field_from_grid) .OR. &
-         (switch%testcase >= 80 .AND. switch%testcase <= 89)
+    uses_equilibrium_grid = switch%testcase >= 50 .AND. switch%testcase <= 59 .AND. input%field_from_grid
   END FUNCTION uses_equilibrium_grid
 
 
@@ -307,9 +310,10 @@ CONTAINS
     END IF
   END SUBROUTINE initialize_magnetic_field
 
-  SUBROUTINE load_magnetic_field_Jtor(frame)
+  SUBROUTINE load_magnetic_field_Jtor(frame,startup_check)
       INTEGER, OPTIONAL, INTENT(IN) :: frame
-      CALL load_magnetic_field(frame)
+      LOGICAL, OPTIONAL, INTENT(IN) :: startup_check
+      CALL load_magnetic_field(frame,startup_check)
       IF (switch%ohmicsrc) CALL set_toroidal_current(frame)
       IF (uses_equilibrium_grid()) CALL report_equilibrium_ranges()
   ENDSUBROUTINE load_magnetic_field_Jtor
@@ -348,8 +352,9 @@ CONTAINS
   !**********************************************
   ! Load magnetic field in phys
   !**********************************************
-  SUBROUTINE load_magnetic_field(frame)
+  SUBROUTINE load_magnetic_field(frame,startup_check)
     INTEGER, OPTIONAL, INTENT(IN) :: frame
+    LOGICAL, OPTIONAL, INTENT(IN) :: startup_check
 
     CALL reset_magnetic_geometry_state()
     phys%B = 0.
@@ -369,7 +374,7 @@ CONTAINS
        ! Magnetic field loaded from file in a cartesian grid
        ! Interpolation is needed
        IF (input%field_from_grid) THEN
-          CALL load_magnetic_field_grid(frame)
+          CALL load_magnetic_field_grid(frame,startup_check)
        ELSE
           IF (MPIvar%glob_id == 0) THEN
              WRITE (6, *) 'WARNING: node-based equilibrium input has no PR03 topology cache; using stored magnetic data.'
@@ -385,12 +390,6 @@ CONTAINS
     CASE (70:79)
        ! Magnetic field loaded from file in the mesh nodes
        CALL load_magnetic_field_nodes(frame)
-
-    CASE (80:89)
-       ! Magnetic field loaded from file in a cartesian grid
-       ! Interpolation is needed
-       CALL load_magnetic_field_grid(frame)
-
 
     END SELECT
 #ifdef TOR3D
@@ -514,8 +513,9 @@ CONTAINS
   !***********************************************************************
   ! Magnetic field loaded by a hdf5 file in a cartesian grid
   !***********************************************************************
-  SUBROUTINE load_magnetic_field_grid(frame)
+  SUBROUTINE load_magnetic_field_grid(frame,startup_check)
     INTEGER, OPTIONAL, INTENT(IN) :: frame
+    LOGICAL, OPTIONAL, INTENT(IN) :: startup_check
 
 
 
@@ -536,7 +536,7 @@ CONTAINS
 
     REAL*8                            :: q_cyl, omega,a
     REAL*8                            :: alpha
-    LOGICAL                           :: restart_mismatch
+    LOGICAL                           :: retain_grid, restart_mismatch
 
 
 
@@ -604,6 +604,15 @@ CONTAINS
 
     CALL configure_equilibrium_scales(xvec, yvec, Br2D, Bz2D, sample, frame, alpha)
     CALL report_field_fit(alpha, ALLOCATED(Br2D))
+    IF (phys%core_heat_conduction_mode /= 'off') THEN
+      IF (input%compute_from_flux) THEN
+        CALL core_surface_geometry%build(magnetic_equilibrium,Bphi2D,Bphi_dx2D, &
+             Bphi_dy2D,Bphi_dxy2D,alpha,simpar%refval_length)
+      ELSE
+        CALL core_surface_geometry%build(magnetic_equilibrium,Bphi2D,Bphi_dx2D, &
+             Bphi_dy2D,Bphi_dxy2D,alpha,simpar%refval_length,Br2D,Bz2D)
+      ENDIF
+    ENDIF
 
     DO i = 1, Mesh%Nnodes
        x = Mesh%X(i, 1)
@@ -645,7 +654,13 @@ CONTAINS
        END DO
 #endif
     END DO
-    DEALLOCATE (Bphi_dx2D, Bphi_dy2D, Bphi_dxy2D)
+    retain_grid = adapt%adaptivity
+    IF (PRESENT(startup_check)) retain_grid = retain_grid .OR. startup_check
+    IF (input%field_direction_from_element_flux .AND. retain_grid .AND. MPIvar%glob_id==0) THEN
+       CALL retain_repair_field(Bphi2D,Bphi_dx2D,Bphi_dy2D,Bphi_dxy2D)
+    ELSE
+       DEALLOCATE(Bphi_dx2D,Bphi_dy2D,Bphi_dxy2D)
+    ENDIF
 
     phys%Flux2Dmax = MAXVAL(phys%magnetic_flux)
 
@@ -661,7 +676,8 @@ CONTAINS
     ENDIF
     ! Free memory
     IF (ALLOCATED(Br2D)) DEALLOCATE(Br2D, Bz2D)
-    DEALLOCATE (Bphi2D, xvec, yvec)
+    IF (ALLOCATED(Bphi2D)) DEALLOCATE(Bphi2D)
+    DEALLOCATE(xvec,yvec)
     DEALLOCATE (flux2D)
 
   END SUBROUTINE load_magnetic_field_grid
@@ -1490,7 +1506,7 @@ CONTAINS
     REAL*8, INTENT(OUT) :: jtor_at_nodes(:)
     INTEGER, OPTIONAL, INTENT(IN) :: frame
     LOGICAL, OPTIONAL, INTENT(OUT) :: available
-    INTEGER        :: i,ierr,ip,jp,ind
+    INTEGER        :: i,ip,jp,ind
 #ifdef TOR3D
     INTEGER        :: j
 #endif
@@ -1940,6 +1956,7 @@ SUBROUTINE read_control_curve(curve, path, dataset)
    CHARACTER(LEN=*), INTENT(IN) :: path, dataset
    INTEGER(HID_T) :: file_id
    INTEGER :: n, ierr, coordinate
+   REAL*8 :: feedback_chord(4)
    CHARACTER(LEN=7), PARAMETER :: chord_names(4) = &
         [CHARACTER(LEN=7) :: 'x_lower', 'x_upper', 'y_lower', 'y_upper']
 
@@ -1964,6 +1981,18 @@ SUBROUTINE read_control_curve(curve, path, dataset)
       STOP 1
    ENDIF
    curve%path = path
+   IF (dataset == 'target_density' .AND. utils%line_integrated_density_diagnostics .AND. &
+       switch%target_variable /= 0) THEN
+      feedback_chord = curve%chord([1,3,2,4]) ! R1,Z1,R2,Z2, as in the diagnostic input
+      ! Reversed endpoints describe the same chord. Each measurement keeps its own.
+      IF (MIN(MAXVAL(ABS(feedback_chord-input%density_chord)), &
+              MAXVAL(ABS(feedback_chord-input%density_chord([3,4,1,2])))) > &
+              1.d-10*MAX(1.d0,MAXVAL(ABS(feedback_chord)))) THEN
+         IF (MPIvar%glob_id == 0) WRITE(6,'(3A)') &
+              'Warning: diagnostic density_chord differs from feedback chord in ',TRIM(path), &
+              '; each uses its own chord'
+      ENDIF
+   ENDIF
    IF (MPIvar%glob_id == 0) WRITE(6,*) 'Control curve loaded: ', TRIM(path), ' ', TRIM(dataset)
 END SUBROUTINE read_control_curve
 

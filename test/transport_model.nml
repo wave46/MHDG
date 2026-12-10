@@ -1,4 +1,7 @@
 &TRANSPORT_MODEL_1D_LST
+  ! Fraction of new raw diffusion/pinch profiles per update; finite, 0 < alpha <= 1.
+  transport_1d_relaxation = 1.0
+
   ! Reference radii used by the mixed Bohm / gyro-Bohm model.
   ! rho_core and rho_edge define the two points entering Delta_Te.
   rho_core = 0.8
@@ -81,4 +84,28 @@
   diff_u_min_phys = 0.01
   diff_e_min_phys = 0.01
   diff_ee_min_phys = 0.01
+
+  ! Optional prescribed band, applied after the modeled background, including
+  ! in private flux and beyond the model cutoff. Plasma equations only.
+  ! 0 disables; use e.g. 1,2,3,4 to select all four plasma channels.
+  band_equations = 0
+  diffusion_coordinate = 'rho_pol_norm'
+  band_diff_phys = 0.05,0.05,0.10,0.10  ! [m^2/s]: particles, momentum, ions, electrons
+  band_center = 1.0                   ! rho_pol_norm
+  band_width = 0.02                   ! full flat-plateau width
+  ! band_transition_width = 0.005     ! shared shoulder width; default band_width/4
+  ! OMP alternative: diffusion_coordinate='omp_distance', band_center=0.0,
+  ! band_width=0.004 gives a 4 mm plateau and default 1 mm shoulders.
+  ! OMP positions are R-R_sep [m] at Z=Z_axis; resolved rho values are printed/saved.
+  ! The band can go below the model floors above; pinch remains unchanged.
+
+  ! Optional far-region minimum AFTER the band, independent of the model cutoff.
+  ! Zero disables a channel; all zeros (default) disable the feature.
+  far_sol_min_phys = 0.0,0.0,0.0,0.0   ! [m^2/s]: particles, momentum, ions, electrons
+  far_sol_start = 1.15                ! onset in diffusion_coordinate
+  far_sol_width = 0.05                ! smooth ramp width in diffusion_coordinate
+  ! far_sol_pfr_scale = 0.3333333333333333 ! default 1/3; mirror departures in rho
+  ! Default main-SOL ramp 1.15 -> 1.20 gives PFR 0.95 -> 0.933333.
+  ! OMP alternative: far_sol_start=0.04, far_sol_width=0.02 [m].
+  ! This raises lower plasma diffusion only; core/undefined regions are excluded.
 /

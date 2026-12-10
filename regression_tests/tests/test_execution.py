@@ -150,7 +150,20 @@ def test_staged_restart_renders_transport_without_changing_source(harness):
     with h5py.File(restart, "r+") as handle:
         handle.attrs["fixture_text"] = "bootstrap"
     original = (harness.bundle / "inputs/transport_model.nml").read_bytes()
-    harness.install_solver(STAGED_SOLVER, "serial")
+    transport_metadata = """
+@PYTHON@ - <<'PY'
+import h5py
+from pathlib import Path
+
+namelist = Path('inputs/transport_model.nml').read_text()
+floor = next(float(line.split('=', 1)[1].split('!', 1)[0])
+             for line in namelist.splitlines() if line.strip().startswith('diff_n_min_phys'))
+with h5py.File('outputs/result.h5', 'r+') as handle:
+    handle['simulation_parameters/adimensionalization/diffusion_scale'] = 2.0
+    handle['transport_1d/params/diff_n_min'] = floor / 2.0
+PY
+""".replace("@PYTHON@", shlex.quote(sys.executable))
+    harness.install_solver(STAGED_SOLVER + transport_metadata, "serial")
     prepared = prepare_run(harness.values, "legacy_case", "ramp", "serial_omp1",
                            harness.catalog / "cases", harness.catalog / "layouts.json",
                            artifact_overrides={"warm_restart": restart})
@@ -291,21 +304,22 @@ def test_wrong_model_provenance_or_feature_rejects_zero_exit_output(harness, def
     assert expected in completed.stdout
 
 
-def test_candidate_override_checks_its_provenance_and_original_run_parameters(harness):
+@pytest.mark.parametrize("tn_source", ["fixed", "ti"])
+def test_candidate_override_checks_its_provenance_and_original_run_parameters(harness, tn_source):
     from regression_tests.compare import compare_completed_run
 
     completed, directory, _ = run(harness)
     assert completed.returncode == 0, completed.stderr
     (directory / "stdout.log").write_text("Error: 1.0E-5\n")
     parameters = directory / "param.txt"
-    parameters.write_text(parameters.read_text().replace("&PHYS_LST", """&PHYS_LST
- neutral_flux_limiter_tn_source = 'fixed'
+    parameters.write_text(parameters.read_text().replace("&PHYS_LST", f"""&PHYS_LST
+ neutral_flux_limiter_tn_source = '{tn_source}'
  Neutral_Flux_Limiter_Tn_eV = 1.0D2"""))
     original = directory / "outputs/result.h5"
     candidate = harness.root / "external-candidate.h5"
     shutil.copy2(original, candidate)
     with h5py.File(candidate, "r+") as handle:
-        handle["simulation_parameters/physics/neutral_flux_limiter_tn_source"] = "fixed"
+        handle["simulation_parameters/physics/neutral_flux_limiter_tn_source"] = tn_source
         handle["simulation_parameters/adimensionalization/temperature_scale"] = 50.
         handle["simulation_parameters/physics/neutral_flux_limiter_tn"] = 2.
 

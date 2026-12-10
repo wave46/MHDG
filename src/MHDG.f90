@@ -1,6 +1,11 @@
 PROGRAM MHDG
   USE Main_utils
   USE MPI_OMP
+  USE input_reader, ONLY: read_input
+  USE hdg_first_equation_module, ONLY: HDG_precalculatedfirstequation
+#ifndef TOR3D
+  USE hdg_residual_module, ONLY: hdg_residual
+#endif
 
   IMPLICIT NONE
   LOGICAL :: time_finished
@@ -87,7 +92,7 @@ PROGRAM MHDG
 
   IF((ierr .EQ. 0)) THEN
      CALL free_mesh
-     IF((switch%testcase .GE. 60) .AND. (switch%testcase .LE. 80)) THEN
+     IF((switch%testcase .GE. 60) .AND. (switch%testcase .LT. 80)) THEN
         CALL load_gmsh_mesh(mesh_input_name, 1)
      ELSE
         CALL load_gmsh_mesh(mesh_input_name, 0)
@@ -125,7 +130,8 @@ PROGRAM MHDG
   CALL exit_if_restart_complete()
 
   CALL initialize_magnetic_field()
-  CALL load_magnetic_field_Jtor()
+  CALL load_magnetic_field_Jtor(startup_check=input%field_direction_from_element_flux)
+  IF (input%field_direction_from_element_flux) CALL check_startup_mesh()
   IF (nb_args .EQ. 1) CALL initialize_solution()
 
   IF (switch%external_heating) THEN
@@ -149,6 +155,9 @@ PROGRAM MHDG
 
   ! Compute first equation (definition of the gradient)
   CALL HDG_precalculatedfirstequation()
+#ifndef TOR3D
+  CALL hdg_residual%invalidate_mesh()
+#endif
 
   ! Initialize shock capturing
   IF ((switch%shockcp .GT. 0) .OR. (adapt%shockcp_adapt .GT. 0))  THEN
@@ -223,18 +232,22 @@ PROGRAM MHDG
         !****************************************
         IF (time%legacy_input .AND. .NOT. switch%ME .AND. errlstime .LT. numer%tTM) THEN
            IF (switch%psdtime) THEN
+              ! On the final budgeted step the final writer saves this converged diffusion.
+              IF (adaptive_diffusion_active() .AND. it == nts) EXIT
               ! Pseudo-time simulation
 
               ! Save solution
               CALL setSolName(save_name, mesh_name, it, .TRUE., .TRUE.)
               CALL HDF5_save_solution(save_name)
 
-              ! reduce diffusion
-              CALL reduce_diffusion()
-
               ! update sol%u0
               CALL update_solution()
               time%it = 0
+              IF (adaptive_diffusion_active()) THEN
+                 CALL begin_diffusion_stage()
+              ELSE
+                 CALL reduce_diffusion()
+              ENDIF
 
               ! update sol%u_conv = sol%u, sol%q_conv = sol%q
               CALL update_uconv_qconv(sol%u, sol%q)
@@ -304,8 +317,11 @@ PROGRAM MHDG
      it = it + 1
   END DO ! ************ END OF THE TIME LOOP *********************
 
-  ! Save solution
+  ! Keep an incomplete pseudo-time stage distinguishable from a converged restart.
   CALL setSolName(save_name, mesh_name, time%it, .TRUE., .TRUE.)
+  IF (adaptive_diffusion_active()) THEN
+     IF (errlstime >= numer%tTM) save_name = TRIM(save_name)//'_partial'
+  ENDIF
   CALL HDF5_save_solution(save_name)
 
   CALL cpu_TIME(time_finish)

@@ -251,7 +251,7 @@ fi
 def test_publish_rejects_changed_outputs_evidence_and_missing_reason(setup):
     path = setup.root / 'workflows.json'
     workflows = json.loads(path.read_text())
-    workflows['workflows']['warm']['transport_overrides'] = {'diff_n_min_phys': 0.1}
+    workflows['workflows']['warm']['transport_overrides'] = {'c_pinch': 0.25}
     path.write_text(json.dumps(workflows))
     _, report = golden.refresh('legacy_case', setup.values, setup.workspace)
     with pytest.raises(BundleError, match='reason and provenance'):

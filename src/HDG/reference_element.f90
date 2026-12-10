@@ -12,6 +12,7 @@ MODULE reference_element
   USE MPI_OMP, only: MPIvar
 
   IMPLICIT NONE
+  PRIVATE :: prepare_triangle_basis, evaluate_triangle_shapes
 
 CONTAINS
 
@@ -356,6 +357,17 @@ CONTAINS
   !
   !****************************************************************************************
 
+  ! Poloidal area weight at each volume quadrature point, before any axisymmetric R factor.
+  PURE FUNCTION cell_area_weights(ref,x) RESULT(weights)
+    TYPE(Reference_element_type), INTENT(IN) :: ref
+    REAL*8, INTENT(IN) :: x(:,:)
+    REAL*8 :: weights(ref%NGauss2D), dxy_dxi(SIZE(weights),2), dxy_deta(SIZE(weights),2)
+
+    dxy_dxi = MATMUL(ref%Nxi2D,x)
+    dxy_deta = MATMUL(ref%Neta2D,x)
+    weights = ref%gauss_weights2D*(dxy_dxi(:,1)*dxy_deta(:,2)-dxy_dxi(:,2)*dxy_deta(:,1))
+  END FUNCTION
+
   SUBROUTINE compute_shape_functions(dimensions, refEl)
     TYPE(Reference_element_type), INTENT(INOUT) :: refEl
     INTEGER*4, INTENT(in) :: dimensions
@@ -471,70 +483,47 @@ CONTAINS
     TYPE(Reference_element_type), INTENT(IN) :: refEl
     REAL*8, INTENT(IN)                       :: point(:,:)
     REAL*8, INTENT(OUT)                      :: shapeFunctions(:,:,:)
-    REAL*8, ALLOCATABLE                      :: Vand(:, :), L(:, :), U(:, :), Linv(:, :), Uinv(:, :)
-    REAL*8, ALLOCATABLE                      :: p(:), dpxi(:), dpeta(:), A(:, :), temp(:, :)
-    INTEGER*4, ALLOCATABLE                   :: Pmatrix(:, :)
-    INTEGER*4                                :: i, nnodes, ndeg, nIP
+    REAL*8 :: values(refEl%Nnodes2D,3)
+    INTEGER :: i
 
-
-    nnodes = refEl%Nnodes2D
-    ndeg   = refEl%nDeg
-    ! number of integration point
-    nIP = SIZE(point,1)
-
-    ALLOCATE(Vand(refEl%Nnodes2D, refEl%Nnodes2D))
-    CALL vandermonde_2d(Vand, refEl)
-
-    ALLOCATE (L(refEl%Nnodes2D, refEl%Nnodes2D))
-    ALLOCATE (U(refEl%Nnodes2D, refEl%Nnodes2D))
-    ALLOCATE (Pmatrix(refEl%Nnodes2D, refEl%Nnodes2D))
-
-    L = 0.d0
-    U = 0.d0
-    Pmatrix = 0
-
-    CALL compute_lup_decomp(TRANSPOSE(Vand), refEl%Nnodes2D, L, U, Pmatrix)
-
-    ALLOCATE (Linv(refEl%Nnodes2D, refEl%Nnodes2D))
-    Linv = 0.d0
-    CALL invert_matrix(L, Linv)
-    ALLOCATE (Uinv(refEl%Nnodes2D, refEl%Nnodes2D))
-    CALL invert_matrix(U, Uinv)
-    ALLOCATE (p(refEl%Nnodes2D), dpxi(refEl%Nnodes2D), dpeta(refEl%Nnodes2D))
-    ALLOCATE (A(refEl%Nnodes2D,3))
-    ALLOCATE (temp(refEl%Nnodes2D,3))
-
-    DO i = 1, nIP
-       p = 0.d0
-       dpxi = 0.d0
-       dpeta = 0.d0
-       A = 0.d0
-       temp = 0.d0
-       CALL orthopoly2d_deriv(point(i,1), point(i,2), ndeg, nnodes, p, dpxi, dpeta)
-       A(:, 1) = p
-       A(:, 2) = dpxi
-       A(:, 3) = dpeta
-       temp = MATMUL(Uinv, MATMUL(Linv, MATMUL(Pmatrix, A)))
-       shapeFunctions(:, i, 1) = temp(:, 1) ! shape function
-       shapeFunctions(:, i, 2) = temp(:, 2) ! shape function derivative wrt xi
-       shapeFunctions(:, i, 3) = temp(:, 3) ! shape function derivative wrt eta
-
-    ENDDO
-
-    DEALLOCATE(temp)
-    DEALLOCATE(Vand)
-    DEALLOCATE(A)
-    DEALLOCATE(L)
-    DEALLOCATE(U)
-    DEALLOCATE(Linv)
-    DEALLOCATE(Uinv)
-    DEALLOCATE(Pmatrix)
-    DEALLOCATE(p)
-    DEALLOCATE(dpxi)
-    DEALLOCATE(dpeta)
-
-
+    IF (.NOT. ALLOCATED(refEl%triangle_basis)) ERROR STOP "Point evaluation requires an initialized reference triangle"
+    DO i = 1, SIZE(point,1)
+       CALL evaluate_triangle_shapes(refEl,point(i,1),point(i,2),values)
+       shapeFunctions(:,i,:) = values
+    END DO
   END SUBROUTINE compute_shape_functions_at_points
+
+  SUBROUTINE prepare_triangle_basis(refEl)
+    TYPE(Reference_element_type), INTENT(INOUT) :: refEl
+    REAL*8 :: vandermonde(refEl%Nnodes2D,refEl%Nnodes2D)
+    REAL*8 :: lower(refEl%Nnodes2D,refEl%Nnodes2D), upper(refEl%Nnodes2D,refEl%Nnodes2D)
+    INTEGER :: nodes
+
+    nodes = refEl%Nnodes2D
+    CALL vandermonde_2d(vandermonde,refEl)
+    ALLOCATE(refEl%triangle_basis)
+    ASSOCIATE (basis => refEl%triangle_basis)
+      ALLOCATE(basis%permutation(nodes,nodes),basis%inverse_lower(nodes,nodes),basis%inverse_upper(nodes,nodes))
+      CALL compute_lup_decomp(TRANSPOSE(vandermonde),nodes,lower,upper,basis%permutation)
+      CALL invert_matrix(lower,basis%inverse_lower)
+      CALL invert_matrix(upper,basis%inverse_upper)
+      ! The curved inverse map uses the directly inverted matrix for its Jacobian.
+      ALLOCATE(basis%inverse_transpose(nodes,nodes))
+      CALL invert_matrix(TRANSPOSE(vandermonde),basis%inverse_transpose)
+    END ASSOCIATE
+  END SUBROUTINE prepare_triangle_basis
+
+  SUBROUTINE evaluate_triangle_shapes(refEl,xi,eta,values)
+    TYPE(Reference_element_type), INTENT(IN) :: refEl
+    REAL*8, INTENT(IN) :: xi, eta
+    REAL*8, INTENT(OUT) :: values(refEl%Nnodes2D,3)
+    REAL*8 :: polynomials(refEl%Nnodes2D,3)
+
+    CALL orthopoly2d_deriv(xi,eta,refEl%Ndeg,refEl%Nnodes2D,polynomials(:,1),polynomials(:,2),polynomials(:,3))
+    ASSOCIATE (basis => refEl%triangle_basis)
+      values = MATMUL(basis%inverse_upper, MATMUL(basis%inverse_lower, MATMUL(basis%permutation,polynomials)))
+    END ASSOCIATE
+  END SUBROUTINE evaluate_triangle_shapes
 
   !*********************************
   ! Shape functions 2D for triangles
@@ -542,11 +531,10 @@ CONTAINS
   SUBROUTINE compute_shape_functions_triangles(refEl)
     TYPE(Reference_element_type), INTENT(INOUT) :: refEl
     INTEGER*4 :: n, i, j, k
-    REAL*8, ALLOCATABLE :: V(:, :), L(:, :), U(:, :), Linv(:, :), Uinv(:, :)
-    REAL*8, ALLOCATABLE :: p(:), dpxi(:), dpeta(:), A(:, :), temp(:, :)
+    REAL*8 :: values(refEl%Nnodes2D,3)
     REAL*8, ALLOCATABLE :: x(:), w(:)
-    INTEGER*4, ALLOCATABLE :: Pmatrix(:, :)
 
+    CALL prepare_triangle_basis(refEl)
     IF ((refEl%Ndeg .LT. 12) .AND. (refEl%NGauss1D-2 .LT. 11)) THEN
        IF (refEl%Ndeg + 2 .EQ. refEl%NGauss1D) THEN
           SELECT CASE (refEl%Ndeg)
@@ -583,66 +571,20 @@ CONTAINS
           refEl%gauss_weights2D(i) = 2.d0*refEl%gauss_weights2D(i)
        END DO
 
-       ALLOCATE (V(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       CALL vandermonde_2d(V, refEl)
-
-       ALLOCATE (L(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       ALLOCATE (U(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       ALLOCATE (Pmatrix(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       L = 0.d0
-       U = 0.d0
-       Pmatrix = 0
-       CALL compute_lup_decomp(TRANSPOSE(V), refEl%Nnodes2D, L, U, Pmatrix)
-
-       ALLOCATE (Linv(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       Linv = 0.d0
-       CALL invert_matrix(L, Linv)
-       ALLOCATE (Uinv(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       CALL invert_matrix(U, Uinv)
-
        ALLOCATE (refEl%N2D(1:refEl%NGauss2D, 1:refEl%Nnodes2D))
        ALLOCATE (refEl%Nxi2D(1:refEl%NGauss2D, 1:refEl%Nnodes2D))
        ALLOCATE (refEl%Neta2D(1:refEl%NGauss2D, 1:refEl%Nnodes2D))
 
-       ALLOCATE (p(1:refEl%Nnodes2D), dpxi(1:refEl%Nnodes2D), dpeta(1:refEl%Nnodes2D))
-       ALLOCATE (A(1:refEl%Nnodes2D, 1:3))
-       ALLOCATE (temp(1:refEl%Nnodes2D, 1:3))
        DO i = 1, refEl%NGauss2D
-          p = 0.d0
-          dpxi = 0.d0
-          dpeta = 0.d0
-          A = 0.d0
-          temp = 0.d0
-          CALL orthopoly2d_deriv(refEl%gauss_points2D(i, 1), refEl%gauss_points2D(i, 2), &
-               refEl%Ndeg, refEl%Nnodes2D, p, dpxi, dpeta)
-          A(:, 1) = p(:)
-          A(:, 2) = dpxi(:)
-          A(:, 3) = dpeta(:)
-          temp = MATMUL(Uinv, MATMUL(Linv, MATMUL(Pmatrix, A)))
-          refEl%N2D(i, :) = temp(:, 1)
-          refEl%Nxi2D(i, :) = temp(:, 2)
-          refEl%Neta2D(i, :) = temp(:, 3)
+          CALL evaluate_triangle_shapes(refEl,refEl%gauss_points2D(i,1),refEl%gauss_points2D(i,2),values)
+          refEl%N2D(i, :) = values(:, 1)
+          refEl%Nxi2D(i, :) = values(:, 2)
+          refEl%Neta2D(i, :) = values(:, 3)
        END DO
     ELSE
        ALLOCATE (x(1:refEl%NGauss1D), w(1:refEl%NGauss1D))
        CALL gauss_legendre(refEl%NGauss1D, x, w)
        refEl%NGauss2D = refEl%NGauss1D**2
-
-       ALLOCATE (V(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       CALL vandermonde_2d(V, refEl)
-
-       ALLOCATE (L(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       ALLOCATE (U(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       ALLOCATE (Pmatrix(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       L = 0.d0
-       U = 0.d0
-       Pmatrix = 0
-       CALL compute_lup_decomp(TRANSPOSE(V), refEl%Nnodes2D, L, U, Pmatrix)
-
-       ALLOCATE (Linv(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       CALL invert_matrix(L, Linv)
-       ALLOCATE (Uinv(1:refEl%Nnodes2D, 1:refEl%Nnodes2D))
-       CALL invert_matrix(U, Uinv)
 
        ALLOCATE (refEl%gauss_points2D(1:refEl%NGauss2D, 1:2))
        ALLOCATE (refEl%gauss_weights2D(1:refEl%NGauss2D))
@@ -650,38 +592,21 @@ CONTAINS
        ALLOCATE (refEl%Nxi2D(1:refEl%NGauss2D, 1:refEl%Nnodes2D))
        ALLOCATE (refEl%Neta2D(1:refEl%NGauss2D, 1:refEl%Nnodes2D))
 
-       ALLOCATE (p(1:refEl%Nnodes2D), dpxi(1:refEl%Nnodes2D), dpeta(1:refEl%Nnodes2D))
-       ALLOCATE (A(1:refEl%Nnodes2D, 1:3))
-       ALLOCATE (temp(1:refEl%Nnodes2D, 1:3))
        k = 1
        DO i = 1, refEl%NGauss1D
           DO j = 1, refEl%NGauss1D
              refEl%gauss_points2D(k, 1) = (1.d0 + x(i))*(1.d0 - x(j))/2.d0 - 1.d0
              refEl%gauss_points2D(k, 2) = x(j)
              refEl%gauss_weights2D(k) = w(i)*w(j)*(1.d0 - x(j))/2.d0
-             p = 0.d0
-             dpxi = 0.d0
-             dpeta = 0.d0
-             A = 0.d0
-             temp = 0.d0
-             CALL orthopoly2d_deriv(x(i), x(j), refEl%Ndeg, refEl%Nnodes2D, p, dpxi, dpeta)
-             A(:, 1) = p(:)
-             A(:, 2) = dpxi(:)
-             A(:, 3) = dpeta(:)
-             temp = MATMUL(Uinv, MATMUL(Linv, MATMUL(Pmatrix, A)))
-             refEl%N2D(k, :) = temp(:, 1)
-             refEl%Nxi2D(k, :) = temp(:, 2)
-             refEl%Neta2D(k, :) = temp(:, 3)
+             CALL evaluate_triangle_shapes(refEl,x(i),x(j),values)
+             refEl%N2D(k, :) = values(:, 1)
+             refEl%Nxi2D(k, :) = values(:, 2)
+             refEl%Neta2D(k, :) = values(:, 3)
              k = k + 1
           END DO
        END DO
        DEALLOCATE (x, w)
     END IF
-
-    DEALLOCATE (V, L, U, Linv, Uinv)
-    DEALLOCATE (p, dpxi, dpeta, A, temp)
-    DEALLOCATE (Pmatrix)
-
   END SUBROUTINE compute_shape_functions_triangles
 
   !*********************************
@@ -758,7 +683,7 @@ CONTAINS
   END SUBROUTINE compute_shape_functions_quads
 
   FUNCTION permutation_quads(refEl) RESULT(perm)
-    TYPE(Reference_element_type), INTENT(INOUT) :: refEl
+    TYPE(Reference_element_type), INTENT(IN) :: refEl
     INTEGER :: perm(refEl%Nnodes2D)
     SELECT CASE (refEl%Nnodes2D)
     CASE (4)
@@ -1349,6 +1274,23 @@ CONTAINS
 
   END SUBROUTINE vandermonde_1d
 
+  SUBROUTINE prepare_nodal_to_modal(refEl)
+    TYPE(Reference_element_type), INTENT(INOUT) :: refEl
+    REAL*8 :: vand(refEl%Nnodes2D,refEl%Nnodes2D)
+
+    IF (ALLOCATED(refEl%nodal_to_modal)) RETURN
+    SELECT CASE (refEl%elemType)
+    CASE (0)
+       CALL vandermonde_2d(vand,refEl)
+    CASE (1)
+       CALL vandermonde_qua(vand,refEl)
+    CASE DEFAULT
+       ERROR STOP 'Nodal to modal transform requires a triangle or quadrilateral'
+    END SELECT
+    ALLOCATE(refEl%nodal_to_modal(refEl%Nnodes2D,refEl%Nnodes2D))
+    CALL invert_matrix(vand,refEl%nodal_to_modal)
+  END SUBROUTINE prepare_nodal_to_modal
+
   SUBROUTINE vandermonde_2d(V, refEl)
     TYPE(Reference_element_type), INTENT(IN) :: refEl
 
@@ -1387,7 +1329,7 @@ CONTAINS
   ! Vandermonde matrix for quadrilateral elements.
   ! Added 12/09/2018
   SUBROUTINE vandermonde_qua(V, refEl)
-    TYPE(Reference_element_type), INTENT(INOUT) :: refEl
+    TYPE(Reference_element_type), INTENT(IN) :: refEl
     REAL*8, INTENT(out) :: V(refEl%Nnodes2D, refEl%Nnodes2D)
     REAL*8 :: px(refEl%Nnodes1D), py(refEl%Nnodes1D)
     REAL*8 :: aux(refEl%Nnodes2D, refEl%Nnodes2D)
@@ -1965,56 +1907,46 @@ CONTAINS
 
   END SUBROUTINE generate_fekete_nodes
 
-  SUBROUTINE compute_shape_functions_at_interp_points(n_deg1,n_deg2,elemType, shapeFunctions)
+  SUBROUTINE compute_shape_functions_at_interp_points(refEl1,refEl2,shapeFunctions)
+    TYPE(Reference_element_type), INTENT(IN) :: refEl1, refEl2
+    REAL*8, INTENT(OUT) :: shapeFunctions(:,:)
+    REAL*8 :: vand(refEl1%Nnodes2D,refEl1%Nnodes2D), vand_trans(refEl1%Nnodes2D,refEl1%Nnodes2D)
+    REAL*8 :: p(refEl1%Nnodes2D), sf(refEl1%Nnodes2D)
+    INTEGER :: i
 
-    IMPLICIT NONE
-    TYPE(Reference_element_type)                :: refEl1
-    TYPE(Reference_element_type)                :: refEl2
-    INTEGER, INTENT(IN)                         :: n_deg1, n_deg2, elemType
-    REAL*8, INTENT(OUT)                         :: shapeFunctions(:,:)
-    REAL*8, ALLOCATABLE                         :: p(:), sf(:)
-    REAL*8, ALLOCATABLE                         :: Vand(:,:), Vand_trans(:,:)
-    INTEGER                                     :: n_points1, n_points2
-    INTEGER                                     :: i
-
-    CALL create_reference_element(refEl1,2,n_deg1, verbose = 0)
-    CALL create_reference_element(refEl2,2,n_deg2, verbose = 0)
-    n_points1 = refEl1%Nnodes2D
-    n_points2 = refEl2%Nnodes2D
-
-    ALLOCATE(Vand(n_points1,n_points1))
-    ALLOCATE(Vand_trans(n_points1,n_points1))
-    ALLOCATE(sf(n_points1))
-    ALLOCATE(p(n_points1))
-
-
-    IF(elemType .EQ. 0) THEN
-       CALL vandermonde_2d(Vand, refEl1)
-    ELSEIF(elemType .EQ. 1) THEN
-       CALL vandermonde_qua(Vand, refEl1)
-    ELSE
-       WRITE (6, *) "Vandermonde matrix for this element type not coded yet"
-       STOP
-    ENDIF
-
-    Vand_trans = TRANSPOSE(Vand)
-
-    ! Compute shape functions at interpolation points
-
-    DO i = 1, n_points2
-       CALL orthopoly2d(refEl2%coord2d(i, 1), refEl2%coord2d(i, 2), refEl1%Nnodes2D, n_deg1, p)
-       CALL solve_linear_system_sing(Vand_trans, p, sf)
-       shapeFunctions(i, :) = sf
-    ENDDO
-
-    DEALLOCATE(Vand)
-    DEALLOCATE(Vand_trans)
-    DEALLOCATE(sf)
-    DEALLOCATE(p)
-
-    CALL free_reference_element_pol(refEl1)
-    CALL free_reference_element_pol(refEl2)
-
+    SELECT CASE (refEl1%elemType)
+    CASE (0)
+       CALL vandermonde_2d(vand,refEl1)
+    CASE (1)
+       CALL vandermonde_qua(vand,refEl1)
+    CASE DEFAULT
+       ERROR STOP 'Interpolation requires a triangle or quadrilateral'
+    END SELECT
+    vand_trans = TRANSPOSE(vand)
+    DO i=1,refEl2%Nnodes2D
+       CALL orthopoly2d(refEl2%coord2d(i,1),refEl2%coord2d(i,2),refEl1%Nnodes2D,refEl1%Ndeg,p)
+       CALL solve_linear_system_sing(vand_trans,p,sf)
+       shapeFunctions(i,:) = sf
+    END DO
   END SUBROUTINE compute_shape_functions_at_interp_points
+
+  PURE FUNCTION bernstein_basis(b,p) RESULT(basis)
+    REAL*8, INTENT(IN) :: b(:,:)
+    INTEGER, INTENT(IN) :: p
+    REAL*8 :: basis(SIZE(b,1),(p+1)*(p+2)/2),factorial(0:p)
+    INTEGER :: i,j,k,column
+    factorial(0) = 1.d0
+    DO i=1,p
+       factorial(i) = factorial(i-1)*i
+    ENDDO
+    column = 0
+    DO i=0,p
+       DO j=0,p-i
+          k = p-i-j
+          column = column+1
+          basis(:,column) = factorial(p)/(factorial(i)*factorial(j)*factorial(k))*b(:,1)**i*b(:,2)**j*b(:,3)**k
+       ENDDO
+    ENDDO
+  END FUNCTION bernstein_basis
 
 END MODULE reference_element

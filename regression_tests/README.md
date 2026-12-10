@@ -57,6 +57,12 @@ analytical cold step with two Newton iterations, OpenMP agreement and detailed
 diagnostics. That probe has no NeutralGamma golden reference. Other models and
 3D are outside the current harness.
 
+The baseline uses automatic stabilization (`stab=2`), absolute Newton with
+update-based stopping, and the shared heat closure. Bohm momentum diffusion
+applies on all branches during cold bootstrap and follows the free-branch
+weight during continuation. Damping schedules and Bohm angle and energy
+thresholds come from the bundle.
+
 For example, `diverted_case` + `baseline_warm` + `mpi4_omp4` specifies one
 workflow run; the `warm` suite checks it against the diverted golden. The terms
 used in the coverage table mean:
@@ -73,9 +79,9 @@ used in the coverage table mean:
 
 | Selection | Purpose |
 | --- | --- |
-| `routine` | Diverted warm golden and short adaptive/source golden; diagnostics off. Target about 30 seconds on the development machine, excluding builds. |
-| `routine-extended` | Diverted warm, short adaptive/source with detailed diagnostics, short neutral/impurity goldens, and short moving-equilibrium controls/MPI agreement. |
-| `full` | Both real topologies, complete cold bootstraps and transport activation, distinct diverted features, focused parallel comparisons, and full/short moving-equilibrium checks. |
+| `routine` | Diverted production warm golden and one short adaptive/source run with detailed balance diagnostics. |
+| `routine-extended` | Routine checks, short neutral/impurity and moving-equilibrium checks, diffusion recovery, and a coarse aligned remesh. |
+| `full` | Both topologies, complete cold bootstraps and transport activation, distinct diverted features, diffusion recovery and aligned remeshing, parallel comparisons, and full/short moving equilibrium. |
 
 `full` selects its own evidence; it does not run the other profiles first. Its
 cold evidence comprises adaptive three-stage bootstraps for limited and diverted
@@ -88,20 +94,83 @@ compares the two completed bootstrap endpoints.
 
 The shared adaptive bootstrap recipe enables divergence recovery with at most
 2 divergence and 10 oscillation refinements per timestep, sets the oscillation
-trigger `osc_tol=-0.5`, and uses the indicator threshold `thr_ind=1e-5`.
+trigger `osc_tol=-3`, and uses the indicator threshold `thr_ind=1e-5`.
 These harness overrides apply to both static cases and all three stages;
 the final steady stage and the independent fixed bootstrap have adaptivity off.
-Both adaptive diverted workflows, `bootstrap_adaptive` and
-`adaptive_source_short`, override the estimator tolerance to `tol_est=0.02`
-to request smaller mesh sizes. The bootstrap override includes initialization
-and `diffred`; its final steady stage inherits the value with adaptivity off.
-The limited recipe retains its input tolerance.
-The short source/adaptivity probe retains its one-pass setup with divergence
-and oscillation recovery disabled. It requires a valid changed mesh and a retained
-adaptation output; refinement, coarsening and redistribution at the same element
-count are accepted. An unchanged mesh or missing initial output is rejected.
-Changes to this cold-bootstrap recipe require
-convergence evidence and review of refreshed goldens before accepting a baseline.
+Both steady topologies and moving equilibrium use the mixed evaluator with
+`tol_est=5e-3`. The indicator uses physical density, ion temperature and electron
+temperature (`quant_ind=1`, `n_quant_ind=1,7,8`); the estimator also includes
+parallel velocity (`param_est=1,2,7,8`). The cold bootstraps enable positivity
+backtracking. Both cold bootstraps and their warm baselines include Bohm momentum
+diffusion on all branches. Transport, the separate Newton formulation comparison,
+and moving equilibrium use the free-branch weight for momentum diffusion.
+Recycling omits raw plasma diffusion.
+
+The short source/adaptivity probe starts with analytical plasma on the diverted
+coarse mesh. It relocates puff and pump into the elements and performs one
+isotropic remesh with two Newton updates. It checks finite output, a changed
+mesh, a retained adaptation output, and the relocated puff in the balance
+diagnostics.
+
+The two continuation probes start from the diverted bootstrap. `adaptive_aligned`
+performs one BAMG remesh with gradient-length sizing, spacing ratio 0.4 and
+maximum size 0.30 m, then converges on that mesh. It can compare valid differing
+meshes at common physical points. The cross-mesh check gates the conservative
+fields and reports finite gradients for review. `diffusion_recovery` uses an aggressive diffusion
+cut and checks for a timestep halving, a smaller diffusion cut, and a converged
+checkpoint at the recovered target. This functional check uses no separate golden.
+
+Moving equilibrium shares the limited initial state through `bootstrap.json`,
+a dependency descriptor containing the `legacy_case/bootstrap_reference` file
+checksum. Select its containing bundle with `--bootstrap-bundle LIMITED` or
+`defaults.bundles.legacy_case`. The state and mesh are linked directly into each
+run. A different bootstrap is rejected before execution; an identical state can
+be used after publication or relocation of its containing bundle.
+Moving bundle 7.0.1 places `check_neutral_positivity` in `NUMER_LST`, where the
+solver reads it. Use that template format for moving runs.
+
+Run preparation anchors the main puff and density ramps to that state, preserving
+their endpoints and timestamps, and resamples the short curves at their existing
+times. The density-file start is twice the controller's 1000-point nearest-node
+chord measurement in m⁻². Generated controls and their checksums belong to the
+run. Restart workflows use the same original anchor, even when their actual
+restart is a moving checkpoint. The later fixed-field ramp retains its own curve.
+
+`golden refresh moving_equilibrium --bootstrap-bundle LIMITED` records the
+selected dependency with the new references. Its source bundle supplies the
+trajectory and control templates; refresh does not modify those files. Ordinary
+checks use the recorded pin and never reselect a new starting state automatically.
+
+The shared heat closure uses free-streaming fractions of 0.6 for ions and 0.3
+for electrons, 150 keV conductivity caps, and mean-free-path core conduction.
+The bootstraps use these settings from initialization and continuations inherit
+them. The harness checks the saved activation, fractions, caps and core mode on
+the existing outputs. The Fortran `check-heat-flux-limiter` and
+`check-heat-flux-assembly` targets exercise the numerical heat laws directly.
+
+`baseline_warm` restarts each bootstrap on its saved mesh with the same
+Bohm momentum diffusion, so the Newton update checks restart consistency.
+`newton_formulations` starts both formulations from the diverted bootstrap
+and weights momentum diffusion by the free Bohm branch. This change produces
+a measurable correction for the first-update and linear mismatch comparisons.
+The two formulations otherwise share the same inputs and solver controls.
+Run the pair with `check newton_formulations --build`.
+Diverted golden refresh produces `newton_absolute_reference` and
+`newton_incremental_reference` alongside the warm restart reference.
+Each repeat is compared with its own golden. The cross-formulation comparison
+uses the `newton_formulations` tolerances.
+The regression build observes the assembled mixed equations before damping
+through a private instrumented copy of the driver. Its own manifest records the
+observation source and executable hashes. The observer reuses the normal Makefile,
+configured compiler and libraries for the required variants. Ordinary producers
+and other checks use the production executable from the main build manifest.
+The check compares the first complete U/Q/trace changes and final fields,
+verifies the saved formulation, and records both nonlinear residual histories.
+It requires the first linear trial to reduce the mixed mismatch by the factor
+in the `newton_formulations` tolerance profile. This measures the existing
+assembled equations without a second physics assembly. It is separate from
+nonlinear convergence, which retains the native update criterion. The strict
+dense mixed-system/periodic fixture remains the algebra check.
 
 Transport is a separate feature on **both** topologies. Its five stages lower the
 transport diffusion floor through 8, 4, 2, 0.5 and 0.1 m²/s. The diverted case
@@ -110,10 +179,10 @@ two neutral limiters, radiation off, N and N+W impurity radiation, and stored
 magnetic/current fields against its own reference. Limited adds analytical
 initialization and the focused NeutralGamma probe described above.
 
-The separate `moving_equilibrium` bundle supplies a limited restart, one trajectory
-HDF5 containing magnetic/current frames, and explicit control curves. Its checks are:
+The `moving_equilibrium` bundle records its limited-bootstrap dependency and
+supplies the magnetic/current trajectory and control templates. Its checks are:
 
-- `moving_equilibrium`: the unchanged seven-step 80 ms transition to 0.56 s,
+- `moving_equilibrium`: the seven-step 80 ms transition to 0.56 s,
   plus a full discharge from the bootstrap to 0.50 s with prescribed 100 ms
   targets and temporal recovery.
   Recovery must reject a trial, save smaller accepted substeps, and reach the
@@ -139,8 +208,8 @@ HDF5 containing magnetic/current frames, and explicit control curves. Its checks
 - `moving_equilibrium_parallel`: retain the short puff-feedback MPI1/OMP1 versus
   MPI4/OMP1 comparison, without another golden reference.
 
-All other ME workflows use MPI4/OMP4. Newton solution files are disabled
-(`saveNR=false`); accepted timestep files remain available. The 80 ms and short
+All other ME workflows use MPI4/OMP4. With both `saveNR` and `saveNR_debug`
+off, these workflows write accepted timestep files only. The 80 ms and short
 controller recipes retain legacy stepping with temporal reduction/growth and
 prediction explicitly disabled. The 80 ms recipe keeps seven constant steps to
 0.56 s; the canonical data explicitly holds the 0.50 s equilibrium through
@@ -184,8 +253,7 @@ Golden refresh regenerates the complete dependency chain:
 supplied equilibrium frames, so the recovery checkpoint is independent of how
 many halvings were needed. The refresh dependency preflight excludes stale
 outputs scheduled for regeneration: consumers require their producers to have
-run first. The old failed-prefix output is no longer an input or output role.
-The new bundle needs `ramp_target_density`, `recovery_reference`,
+run first. The bundle requires `ramp_target_density`, `recovery_reference`,
 `recovery_restart` and `ramp_reference` roles. The references and recovery
 checkpoint can be generated by golden refresh; the ramp curve must be supplied
 in its source bundle before launching refresh.
@@ -313,14 +381,22 @@ including model, feature switches and build provenance. Intermediate cold stages
 must be valid; the final reference cannot conceal a bad earlier stage.
 
 The numerical limits live in `tolerances.json`. The default converged Newton
-limit is `2e-4`; initialization and short race probes require a finite recorded
-Newton value without that bound. Matching warm states use tighter field limits
-than cross-layout probes. Different-mesh adaptive sampling has separate solution
-and gradient limits. These are regression limits, not a proof of physical
-accuracy, positivity or mesh convergence. Enabled balance diagnostics also check
+limit is `2e-4`. Initialization and short race probes require a finite recorded
+Newton value. The final bootstrap steady stage also enforces its configured
+`tNR` and rejects output retained at the Newton iteration limit. Matching warm
+states use tighter field limits than cross-layout probes. Different-mesh
+adaptive sampling has separate solution and gradient limits. These are
+regression limits, not a proof of physical accuracy, positivity or mesh
+convergence. Enabled balance diagnostics also check
 output presence, finite values, units and terminal/HDF5 agreement; selected
 parallel suites compare diagnostic totals. They do not independently establish
 that every physical source term is correct.
+
+Limited and diverted transport share the same solution limits for each
+workflow. The full continuation compares converged endpoints. The short
+parallel check restarts at the final transport floor and takes one Newton
+update. Its solution limits apply to all equations in `u`, `q` and `u_tilde`.
+The profile's base limits apply to transport coefficients and magnetic data.
 
 ## External bundles and golden references
 
@@ -338,21 +414,25 @@ python -m regression_tests bundle create --case diverted_case \
 python -m regression_tests bundle validate /path/to/candidate-bundle
 ```
 
-Creation copies available declared source files into a self-contained candidate,
+Creation copies available declared source files into a candidate,
 following source symlinks into physical copies. It records roles, hashes and
 sizes, validates the result, and refuses to overwrite an output. A new reference
 need not exist to create a base candidate; a workflow-specific readiness or
 validation request will identify that missing reference. During runs, immutable
 bundle inputs are symlinked into temporary directories; rendered parameter and
 transport files are private run copies. Source bundles are not modified.
+The moving bootstrap is an external pinned dependency rather than a copied state.
 
 A reference change requires a separate reviewed golden action. `golden refresh`
 builds the case's required variants once, runs the ordered producers in
 `golden.json`, collects a candidate and runs validation suites. It records old
 reference comparisons for review when possible; old agreement is not a condition
-for producing a valid new reference. Refresh can be expensive and has no campaign
-resume. Keep a failed workspace for inspection and use a new workspace after a
-correction.
+for producing a valid new reference. Refresh can be expensive. A refresh that
+failed during validation after all producers succeeded may use
+`golden continue WORKSPACE --rerun WORKFLOW` to rebuild and repeat selected
+validation workflows after verifying saved producer and candidate evidence.
+Changed recipes or producer artifacts, or an incomplete producer chain, require
+a new refresh workspace.
 
 ```bash
 python -m regression_tests golden refresh diverted_case \
@@ -400,7 +480,7 @@ to [layout comparisons](tutorials/02-layout-comparison.md), a
 [cross-case profile](tutorials/04-profile.md), and a
 [real case with an input bundle](tutorials/05-real-case-bundle.md).
 
-Production bundles use the [single-file equilibrium format](../src/Models/equilibrium_series.md):
+Production bundles use the [single-file equilibrium format](../docs/inputs/equilibrium.md#single-file-hdf5-format):
 fixed equilibria have one frame; moving equilibria contain the canonical time series.
 Both include psi, Bphi, Br, Bz, Jtor and psiSep on one shared rectangular R,Z grid.
 Reference-bearing inputs need no COCOS declaration. Bundle validation retains support

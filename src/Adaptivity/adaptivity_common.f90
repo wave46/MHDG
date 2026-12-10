@@ -7,18 +7,22 @@
 
 MODULE adaptivity_common_module
   USE, INTRINSIC :: iso_c_binding, ONLY: c_double, c_int, c_size_t
-  USE globals, ONLY: adapt, free_mesh, geom, Mesh, phys, refElPol, switch
+  USE field_repair, ONLY: check_adaptive_field
+  USE adaptivity_mesher_module, ONLY: generate_candidate
+  USE globals, ONLY: adapt, input, evaluator_gradient_length, evaluator_gradient_estimator, free_mesh, geom, Mesh, phys, refElPol, switch
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element, free_reference_element_pol
   USE gmsh, ONLY: gmsh_t
   USE GMSH_io_module, ONLY: load_gmsh_mesh
+  USE solver_status, ONLY: solver_status_t, solve_success, solve_retry
   IMPLICIT NONE
   PRIVATE
 
   PUBLIC :: adaptivity_console_output
   PUBLIC :: calculate_h_map_elements
+  PUBLIC :: vertex_target_widths
   PUBLIC :: combine_h_target_ind_est
-  PUBLIC :: gmsh_create_from_h_target
+  PUBLIC :: gmsh_create_from_widths
   PUBLIC :: load_new_mesh_gmsh
   PUBLIC :: quicksort_int
   PUBLIC :: save_copy_new_mesh
@@ -39,7 +43,13 @@ CONTAINS
    SUBROUTINE adaptivity_console_output()
       CHARACTER(1024) :: buffer
 
-      IF ((adapt%evaluator .EQ. 2)) THEN
+      IF (adapt%evaluator==evaluator_gradient_estimator) THEN
+         buffer = "         GRADIENT-LENGTH + ESTIMATOR SIZING      "
+         IF (adapt%shockcp_adapt>0) buffer = "      GRADIENT-LENGTH + ESTIMATOR + INDICATOR    "
+      ELSEIF (adapt%evaluator==evaluator_gradient_length) THEN
+         buffer = "            GRADIENT-LENGTH SIZING               "
+         IF (adapt%shockcp_adapt>0) buffer = "         GRADIENT-LENGTH + INDICATOR SIZING      "
+      ELSEIF ((adapt%evaluator .EQ. 2)) THEN
          buffer = "            ADAPTIVITY ESTIMATOR                 "
       ELSEIF ((adapt%evaluator .EQ. 1)) THEN
          buffer = "            ADAPTIVITY INDICATOR                 "
@@ -55,35 +65,77 @@ CONTAINS
 
    ENDSUBROUTINE adaptivity_console_output
 
-   SUBROUTINE calculate_h_map_elements(nodes, connectivity, h_map)
-      REAL*8, INTENT(IN)                :: nodes(:,:)
-      INTEGER, INTENT(IN)               :: connectivity(:,:)
-      REAL*8, INTENT(OUT)               :: h_map(SIZE(connectivity,1))
-      INTEGER                           :: i
+   SUBROUTINE calculate_h_map_elements(nodes,connectivity,h_map,shape)
+      REAL*8, INTENT(IN) :: nodes(:,:)
+      INTEGER, INTENT(IN) :: connectivity(:,:)
+      REAL*8, INTENT(OUT) :: h_map(:)
+      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:) ! Sxx, Sxy, Syy at each vertex
+      INTEGER :: cell,corners(3)
+      REAL*8 :: tensor(3)
 
-      DO i = 1, SIZE(connectivity,1)
-         ! Gmsh's isotropic size field represents a desired linear edge length.
-         h_map(i) = triangle_max_edge(nodes, connectivity(i,:))
+      DO cell=1,SIZE(connectivity,1)
+         corners = connectivity(cell,1:3)
+         IF (PRESENT(shape)) THEN
+            tensor = SUM(shape(:,corners),DIM=2)/3.d0
+            h_map(cell) = triangle_max_edge(nodes,corners,tensor)
+         ELSE
+            h_map(cell) = triangle_max_edge(nodes,corners)
+         ENDIF
       ENDDO
    END SUBROUTINE calculate_h_map_elements
 
-   PURE FUNCTION triangle_max_edge(nodes, triangle) RESULT(max_edge)
+   PURE FUNCTION triangle_max_edge(nodes,corners,tensor) RESULT(max_edge)
       REAL*8, INTENT(IN) :: nodes(:,:)
-      INTEGER, INTENT(IN) :: triangle(:)
-      REAL*8 :: max_edge, edge_lengths(3)
+      INTEGER, INTENT(IN) :: corners(3)
+      REAL*8, OPTIONAL, INTENT(IN) :: tensor(3)
+      REAL*8 :: max_edge, length, edge(SIZE(nodes,2))
+      INTEGER :: i,j
 
-      edge_lengths(1) = NORM2(nodes(triangle(1),:) - nodes(triangle(2),:))
-      edge_lengths(2) = NORM2(nodes(triangle(2),:) - nodes(triangle(3),:))
-      edge_lengths(3) = NORM2(nodes(triangle(3),:) - nodes(triangle(1),:))
-      max_edge = MAXVAL(edge_lengths)
+      max_edge = 0.d0
+      DO i=1,3
+         j = MOD(i,3)+1
+         edge = nodes(corners(i),:) - nodes(corners(j),:)
+         IF (PRESENT(tensor)) THEN
+            length = SQRT(tensor(1)*edge(1)**2 + 2.d0*tensor(2)*edge(1)*edge(2) + tensor(3)*edge(2)**2)
+         ELSE
+            length = NORM2(edge)
+         ENDIF
+         max_edge = MAX(max_edge,length)
+      ENDDO
    END FUNCTION triangle_max_edge
 
-   SUBROUTINE average_element_targets_on_nodes(element_targets, connectivity, node_targets)
+   SUBROUTINE vertex_target_widths(element_targets,triangles,width,gradient_width,estimator_targets)
+      REAL*8, INTENT(IN) :: element_targets(:)
+      INTEGER, INTENT(IN) :: triangles(:,:)
+      REAL*8, INTENT(OUT) :: width(:)
+      REAL*8, OPTIONAL, INTENT(IN) :: gradient_width(:), estimator_targets(:)
+      INTEGER :: cell, corners(3)
+
+      IF (PRESENT(gradient_width)) THEN
+         IF (PRESENT(estimator_targets)) THEN
+            CALL averaged_target_widths(estimator_targets,triangles,width)
+            width = MIN(width,gradient_width)
+         ELSE
+            width = gradient_width
+         ENDIF
+         ! A marked triangle caps the width at each of its corners.
+         DO cell=1,SIZE(triangles,1)
+            corners = triangles(cell,1:3)
+            width(corners) = MIN(width(corners),element_targets(cell))
+         END DO
+      ELSE
+         CALL averaged_target_widths(element_targets,triangles,width)
+      ENDIF
+      width = MAX(adapt%mesh_size_min,MIN(width,adapt%mesh_size_max))
+   END SUBROUTINE vertex_target_widths
+
+   SUBROUTINE averaged_target_widths(element_targets, connectivity, node_targets)
       REAL*8, INTENT(IN)  :: element_targets(:)
       INTEGER, INTENT(IN) :: connectivity(:,:)
       REAL*8, INTENT(OUT) :: node_targets(:)
       INTEGER, ALLOCATABLE :: node_counts(:)
       INTEGER              :: i, j, node
+      REAL*8 :: size_quantum
 
       ALLOCATE(node_counts(SIZE(node_targets)))
       node_targets = 0.d0
@@ -100,8 +152,10 @@ CONTAINS
          IF (node_counts(node) .GT. 0) &
             node_targets(node) = node_targets(node)/REAL(node_counts(node), KIND=8)
       ENDDO
+      size_quantum = 2.d-3*adapt%mesh_size_min
+      WHERE (node_targets>0.d0) node_targets = size_quantum*ANINT(node_targets/size_quantum)
       DEALLOCATE(node_counts)
-   END SUBROUTINE average_element_targets_on_nodes
+   END SUBROUTINE averaged_target_widths
 
 
    SUBROUTINE load_new_mesh_gmsh(order)
@@ -118,7 +172,7 @@ CONTAINS
       CALL free_reference_element_pol(refElPol)
       CALL create_reference_element(refElPol,2,order, verbose = 0)
 
-      IF((switch%testcase .GE. 60) .AND. (switch%testcase .LE. 80)) THEN
+      IF((switch%testcase .GE. 60) .AND. (switch%testcase .LT. 80)) THEN
          CALL load_gmsh_mesh("./res/temp",0)
       ELSE
          CALL load_gmsh_mesh("./res/temp",1)
@@ -517,94 +571,171 @@ CONTAINS
   ENDSUBROUTINE unique_stable
 
 
-  SUBROUTINE gmsh_create_from_h_target(h_target_on_elements,vertices_coordinates, connectivity, p_order)
-      TYPE(gmsh_t) :: gmsh_l
-      INTEGER, INTENT(IN) :: p_order
-      REAL*8, DIMENSION(:), INTENT(IN) :: h_target_on_elements ! on the elements
-      REAL*8, DIMENSION(:,:), INTENT(IN) :: vertices_coordinates ! coordinates of the vertices
-      INTEGER, DIMENSION(:,:), INTENT(IN) :: connectivity ! connectivity of the triangles
-      REAL*8, ALLOCATABLE :: data_for_gmsh(:), h_target_on_nodes(:)
-      INTEGER*8           :: number_of_vertices_per_triangle, i, j, start_index
-      INTEGER*4           :: size_view,number_of_triangles,ret
-      REAL*8              :: sf_index, vertex_coordinates(2)
-      REAL*8, PARAMETER   :: minimum_mesh_size = 0.5d-4
-      REAL*8, PARAMETER   :: target_size_quantum = 2.d-3*minimum_mesh_size
-      REAL*8, PARAMETER   :: view_coordinate_quantum = 1.d-11
-      number_of_vertices_per_triangle = 3 
-      number_of_triangles = SIZE(connectivity,1)
+  SUBROUTINE gmsh_create_from_widths(width,vertices_coordinates,connectivity,boundary_faces,p_order,status,shape)
+      REAL*8, INTENT(IN) :: width(:)
+      REAL*8, TARGET, INTENT(IN) :: vertices_coordinates(:,:)
+      INTEGER, INTENT(IN) :: connectivity(:,:),boundary_faces(:,:),p_order
+      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:)
+      TYPE(solver_status_t), INTENT(OUT) :: status
+      TYPE(gmsh_t) :: gm
+      REAL*8 :: origin(2)
+      REAL*8, ALLOCATABLE, TARGET :: local_xy(:,:)
+      REAL*8, POINTER :: coordinates(:,:)
+      LOGICAL :: use_bamg
 
-      ! initalize gmsh
-      CALL gmsh_l%initialize()
+      use_bamg = PRESENT(shape)
+      CALL open_remesh_geometry(gm,use_bamg,vertices_coordinates,width,boundary_faces,origin)
+      coordinates => vertices_coordinates
+      IF (ANY(origin/=0.d0)) THEN
+         ALLOCATE(local_xy(SIZE(vertices_coordinates,1),2))
+         local_xy(:,1) = vertices_coordinates(:,1)-origin(1)
+         local_xy(:,2) = vertices_coordinates(:,2)-origin(2)
+         coordinates => local_xy
+      ENDIF
+      CALL set_meshing_options(gm,use_bamg)
+      CALL set_background_view(gm,vertices_coordinates,connectivity,width,origin,shape)
+      CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status,coordinates,boundary_faces)
+      IF (status%outcome == solve_success) CALL export_adaptive_candidate(gm,origin,p_order,status)
+      CALL gm%finalize()
+  END SUBROUTINE gmsh_create_from_widths
 
-      ! Set verbosity level to 2 (Errors and warnings)
-      CALL gmsh_l%option%setNumber("General.Verbosity", 2.0)
+  SUBROUTINE export_adaptive_candidate(gm,origin,degree,status)
+      TYPE(gmsh_t), INTENT(IN) :: gm
+      REAL*8, INTENT(IN) :: origin(2)
+      INTEGER, INTENT(IN) :: degree
+      TYPE(solver_status_t), INTENT(INOUT) :: status
+      CHARACTER(*), PARAMETER :: pending="./res/temp_field_pending.msh", candidate="./res/temp.msh"
+      INTEGER :: io_status, unit
 
-      !create model
-      CALL gmsh_l%model%add("geo")
-      ! merge
-      CALL gmsh_l%merge(adapt%geometry_path)
+      IF (ANY(origin/=0.d0)) CALL gm%model%mesh%affineTransform( &
+           [1.d0,0.d0,0.d0,origin(1), 0.d0,1.d0,0.d0,origin(2), 0.d0,0.d0,1.d0,0.d0])
+      CALL gm%option%setNumber('Mesh.MshFileVersion',2.2d0)
+      IF (.NOT.input%field_direction_from_element_flux) THEN
+         CALL gm%write(candidate)
+         RETURN
+      ENDIF
 
-      !Set minimal size for mesh elements
-      CALL gmsh_l%option%setNumber("Mesh.MeshSizeMin", minimum_mesh_size)
+      CALL gm%write(pending,io_status)
+      IF (io_status == 0) CALL check_adaptive_field(pending,degree,gm%model%mesh%getElementType('Triangle',degree), &
+           gm%model%mesh%getElementType('Line',degree),adapt%mesh_size_min,adapt%max_elements,status)
+      IF (io_status == 0 .AND. status%outcome == solve_success) CALL RENAME(pending,candidate,io_status)
+      IF (io_status /= 0) status = solver_status_t(solve_retry,io_status,'Could not write the adaptive magnetic mesh candidate')
+      IF (status%outcome == solve_success) RETURN
 
+      OPEN(NEWUNIT=unit,FILE=pending,STATUS='old',IOSTAT=io_status)
+      IF (io_status == 0) CLOSE(unit,STATUS='delete')
+  END SUBROUTINE export_adaptive_candidate
 
-      ALLOCATE(data_for_gmsh((number_of_vertices_per_triangle*(number_of_vertices_per_triangle+1))*number_of_triangles))
-      ALLOCATE(h_target_on_nodes(SIZE(vertices_coordinates,1)))
-      ! Shared view nodes must carry one value for continuous linear interpolation.
-      CALL average_element_targets_on_nodes(h_target_on_elements, connectivity, h_target_on_nodes)
-      ! Solver roundoff must not select a different Gmsh topology.
-      WHERE (h_target_on_nodes .GT. 0.d0)
-         h_target_on_nodes = target_size_quantum*ANINT(h_target_on_nodes/target_size_quantum)
-      END WHERE
+  SUBROUTINE open_remesh_geometry(gm,use_bamg,x,width,faces,origin)
+      TYPE(gmsh_t), INTENT(IN) :: gm
+      LOGICAL, INTENT(IN) :: use_bamg
+      REAL*8, INTENT(IN) :: x(:,:),width(:)
+      INTEGER, INTENT(IN) :: faces(:,:)
+      REAL*8, INTENT(OUT) :: origin(2)
+      INTEGER, ALLOCATABLE :: entities(:,:)
+      INTEGER :: ierr
 
-      ! Prepare data in gmsh format
-      DO i = 1, number_of_triangles
-         start_index = (i-1)*(number_of_vertices_per_triangle*(number_of_vertices_per_triangle+1))
-         DO j = 1, number_of_vertices_per_triangle
-            vertex_coordinates = view_coordinate_quantum*ANINT(&
-               vertices_coordinates(connectivity(i,j),:)/view_coordinate_quantum)
-            data_for_gmsh(start_index+j) = vertex_coordinates(1)
-            data_for_gmsh(start_index+number_of_vertices_per_triangle+j) = vertex_coordinates(2)
-            data_for_gmsh(start_index+2*number_of_vertices_per_triangle+j) = 0.0 ! no Z coordinate
-            data_for_gmsh(start_index+3*number_of_vertices_per_triangle+j) = &
-               h_target_on_nodes(connectivity(i,j))
-         ENDDO
+      CALL gm%initialize(readConfigFiles=.NOT.use_bamg)
+      CALL gm%option%setNumber('General.Verbosity',2.d0)
+      CALL gm%model%add('geo')
+      CALL gm%merge(adapt%geometry_path)
+
+      origin = 0.d0
+      IF (.NOT.use_bamg) RETURN
+      IF (gm%model%geo%getMaxTag(2)<=0) RETURN
+      origin = boundary_metric_origin(x,width,faces)
+      IF (ALL(origin==0.d0)) RETURN
+      ! Include embedded curves and points in the same translation as the wall.
+      CALL gm%model%getEntities(entities)
+      CALL gm%model%geo%translate(entities,-origin(1),-origin(2),0.d0,ierr)
+      IF (ierr==0) THEN
+         CALL gm%model%geo%synchronize()
+      ELSE
+         ! A mixed-kernel model cannot be translated entirely by the built-in kernel.
+         CALL gm%clear()
+         CALL gm%open(adapt%geometry_path)
+         origin = 0.d0
+      ENDIF
+  END SUBROUTINE open_remesh_geometry
+
+  PURE FUNCTION boundary_metric_origin(x,width,faces) RESULT(origin)
+      REAL*8, INTENT(IN) :: x(:,:),width(:)
+      INTEGER, INTENT(IN) :: faces(:,:)
+      REAL*8 :: origin(2),weights(2),total_weight
+      INTEGER :: edge,ends(2)
+
+      ! Minimize squared boundary-coordinate magnitudes in units of local target width.
+      origin = 0.d0
+      total_weight = 0.d0
+      DO edge=1,SIZE(faces,1)
+         ends = faces(edge,[1,SIZE(faces,2)])
+         weights = 1.d0/width(ends)**2
+         origin = origin+MATMUL(weights,x(ends,:))
+         total_weight = total_weight+SUM(weights)
       ENDDO
+      origin = origin/total_weight
+  END FUNCTION boundary_metric_origin
 
-      ! Add h_target as a post-processing view
-      size_view = gmsh_l%view%add("h_target")
-      call gmsh_l%view%addListData(size_view, "ST",number_of_triangles,data_for_gmsh)
-      sf_index = gmsh_l%view%getIndex(size_view)
+  SUBROUTINE set_meshing_options(gm,aligned)
+      TYPE(gmsh_t), INTENT(IN) :: gm
+      LOGICAL, INTENT(IN) :: aligned
+      CALL gm%option%setNumber('General.NumThreads',1.d0)
+      CALL gm%option%setNumber('Mesh.MeshSizeMin',adapt%mesh_size_min)
+      CALL gm%option%setNumber('Mesh.MeshSizeMax',adapt%mesh_size_max)
+      CALL gm%option%setNumber('Mesh.MeshSizeExtendFromBoundary',0.d0)
+      CALL gm%option%setNumber('Mesh.MeshSizeFromPoints',0.d0)
+      CALL gm%option%setNumber('Mesh.MeshSizeFromCurvature',0.d0)
+      CALL gm%option%setNumber('Mesh.MeshSizeFactor',1.d0)
+      IF (aligned) THEN
+         CALL gm%option%setNumber('Mesh.Algorithm',7.d0)
+         CALL gm%option%setNumber('Mesh.AnisoMax',adapt%alignment_max_stretch)
+         CALL gm%option%setNumber('Mesh.SmoothRatio',1.3d0)
+      ELSE
+         CALL gm%option%setNumber('Mesh.Algorithm',5.d0)
+      ENDIF
+  END SUBROUTINE set_meshing_options
 
-      ! Add the view as a field
-      ret = gmsh_l%model%mesh%field%add("PostView")
-      call gmsh_l%model%mesh%field%setNumber(ret, "ViewIndex", sf_index)
+  SUBROUTINE set_background_view(gm,coordinates,triangles,width,origin,shape)
+      TYPE(gmsh_t), INTENT(IN) :: gm
+      REAL*8, INTENT(IN) :: coordinates(:,:),width(:),origin(2)
+      INTEGER, INTENT(IN) :: triangles(:,:)
+      REAL*8, OPTIONAL, INTENT(IN) :: shape(:,:) ! Sxx, Sxy, Syy at each vertex
+      REAL*8, PARAMETER :: coordinate_quantum = 1.d-11
+      REAL*8, ALLOCATABLE :: data(:)
+      REAL*8 :: xy(3,2),metric(3)
+      INTEGER :: ntri,stride,cell,offset,corner,node,view,field
+      CHARACTER(2) :: view_type
 
-      ! Apply the view as the current background mesh size field:
-      call gmsh_l%model%mesh%field%setAsBackgroundMesh(ret)
-
-      ! ignore characteristic length from geometry
-      call gmsh_l%option%setNumber("Mesh.MeshSizeExtendFromBoundary", 0d0)
-      call gmsh_l%option%setNumber("Mesh.MeshSizeFromPoints", 0d0)
-      call gmsh_l%option%setNumber("Mesh.MeshSizeFromCurvature", 0d0)
-      CALL gmsh_l%option%setNumber("Mesh.MeshSizeFactor", 1d0)
-      ! Stabilize adaptive topology and avoid Gmsh's multi-threaded 2D meshing stall.
-      CALL gmsh_l%option%setNumber("General.NumThreads", 1.d0)
-
-      !Changing the algorithm to Delaunay, the default is Frontal-Delaunay (Don't Know if needed)
-      call gmsh_l%option%setNumber("Mesh.Algorithm", 5d0)
-
-      ! Generate the refined mesh
-      call gmsh_l%model%mesh%generate(2)
-      call gmsh_l%model%mesh%setOrder(p_order)
-      call gmsh_l%model%mesh%optimize('HighOrder')
-      CALL gmsh_l%option%setNumber("Mesh.MshFileVersion", 2.2)
-      call gmsh_l%write('./res/temp.msh')
-      CALL gmsh_l%finalize()
-
-      DEALLOCATE(data_for_gmsh, h_target_on_nodes)
-
-   END SUBROUTINE gmsh_create_from_h_target
+      ! Gmsh list data store nine corner coordinates followed by the three vertex values.
+      ! Each value is a scalar length (ST) or a 3-by-3 metric (TT).
+      ntri = SIZE(triangles,1)
+      view_type = MERGE('TT','ST',PRESENT(shape))
+      stride = MERGE(36,12,PRESENT(shape))
+      ALLOCATE(data(stride*ntri))
+      DO cell=1,ntri
+         offset = (cell-1)*stride
+         xy = coordinate_quantum*ANINT(coordinates(triangles(cell,1:3),1:2)/coordinate_quantum)
+         xy(:,1) = xy(:,1)-origin(1)
+         xy(:,2) = xy(:,2)-origin(2)
+         data(offset+1:offset+9) = [xy(:,1),xy(:,2),0.d0,0.d0,0.d0]
+         offset = offset+9
+         IF (PRESENT(shape)) THEN
+            DO corner=1,3
+               node = triangles(cell,corner)
+               metric = shape(:,node)/width(node)**2
+               data(offset+1:offset+9) = [metric(1),metric(2),0.d0,metric(2),metric(3),0.d0,0.d0,0.d0,1.d0]
+               offset = offset+9
+            ENDDO
+         ELSE
+            data(offset+1:offset+3) = width(triangles(cell,1:3))
+         ENDIF
+      ENDDO
+      view = gm%view%add('h_target')
+      CALL gm%view%addListData(view,view_type,ntri,data)
+      field = gm%model%mesh%field%add('PostView')
+      CALL gm%model%mesh%field%setNumber(field,'ViewIndex',DBLE(gm%view%getIndex(view)))
+      CALL gm%model%mesh%field%setAsBackgroundMesh(field)
+  END SUBROUTINE set_background_view
 
    SUBROUTINE save_copy_new_mesh(mesh_name, count_adapt)
       USE in_out, ONLY: copy_file

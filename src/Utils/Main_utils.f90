@@ -6,8 +6,16 @@
 
 MODULE Main_utils
 
+  USE globals, ONLY: uses_gradient_sizing
   USE solver_status, ONLY: solver_status_t, solve_success, solve_retry, finite_solver_values, &
        agree_solver_status, stop_on_solver_failure
+  USE hdg_first_equation_module, ONLY: HDG_precalculatedfirstequation
+  USE hdg_jacobian_module, ONLY: HDG_computeJacobian
+  USE hdg_bc_module, ONLY: HDG_BC
+  USE hdg_mapping_module, ONLY: HDG_mapping
+  USE hdg_assembly_module, ONLY: HDG_assembly
+  USE global_system_solver, ONLY: solve_global_system
+  USE element_solution_module, ONLY: compute_element_solution
   USE adaptivity_indicator_module, ONLY: compute_error_oscillations
   USE input_files, ONLY: resolve_input_filename
   USE in_out
@@ -20,10 +28,11 @@ MODULE Main_utils
   USE initialization
   USE time_stepping, ONLY: next_physical_time, physical_time_is_complete, &
        schedule_half_step, remove_reached_target, ensure_time_history_capacity
-  USE time_stepping, ONLY: update_timestep_growth, reset_timestep_growth
+  USE time_stepping, ONLY: adaptive_diffusion_active, update_timestep_growth, reset_timestep_growth
   USE newton_predictor_module, ONLY: newton_predictor_t
-  USE adaptivity_common_module, ONLY: set_order_mesh
+  USE adaptivity_common_module, ONLY: set_order_mesh, load_new_mesh_gmsh
   USE adaptivity_projection_module, ONLY: mesh_transfer_t
+  USE startup_field_repair, ONLY: prepare_startup_mesh, native_mesh_data
   USE external_heating
 #ifdef WITH_PETSC
    USE solve_petsc, only: matPETSC, InitPETSC, FinalizePETSC
@@ -38,6 +47,11 @@ MODULE Main_utils
   USE flux_surface_transport_data
   USE transport_models_1d
   USE residual_norm_module, ONLY: computeResidual
+#if defined(TEMPERATURE) && !defined(TOR3D)
+  USE physics, ONLY: temperature_exchange_state_is_evaluable
+  USE adaptivity_transfer_limiter_module, ONLY: limit_transferred_state
+#endif
+  USE hdg_residual_module, ONLY: hdg_residual_t,evaluate_hdg_residual,hdg_residual
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
 
   IMPLICIT NONE
@@ -71,6 +85,17 @@ MODULE Main_utils
      FINAL :: release_accepted_mesh
   END TYPE accepted_step_state_t
 
+  ! The step checkpoint lasts one Newton trial. This one spans a whole diffusion stage.
+  TYPE(accepted_step_state_t), ALLOCATABLE, PRIVATE :: diffusion_checkpoint
+  REAL*8, PRIVATE :: diffusion_decrement, converged_diffusion, diffusion_attempt_start_dt
+  TYPE, PRIVATE :: diffusion_progress_t
+     REAL*8 :: elapsed = 0.d0, residual = HUGE(1.d0)
+     INTEGER :: stalled_replays = 0
+  END TYPE diffusion_progress_t
+  TYPE(diffusion_progress_t), PRIVATE :: diffusion_progress
+  INTEGER, PRIVATE :: clean_diffusion_stages = 0
+  LOGICAL, PRIVATE :: diffusion_stage_clean = .TRUE., stage_restart_adapt
+
   INTEGER                      :: Np, Nel, Nfp, Nf, Ndim, Nthreads
   INTEGER                      :: it, ir, ir_check, it0, nts, nu, nut, nb_args, IERR, k, i,is, count_adapt = 0, ir_adapt = 0, checkpoint = 1, divergence_counter_adapt = 0, convergence_counter = 1, order
   INTEGER                      :: divergence_refinements = 0
@@ -83,7 +108,6 @@ MODULE Main_utils
   REAL*8, ALLOCATABLE          :: uiter(:), L2err(:)
   REAL*8, POINTER              :: uiter_best(:) => NULL(), qiter_best(:) => NULL()
   CHARACTER(LEN=1024)          :: mesh_name, mesh_input_name, save_name
-  CHARACTER ( len = 255 )      :: gmsh_filename
   CHARACTER ( len = 255 )      :: h5_filename
   CHARACTER ( len = 50 )       :: count_adapt_char
   REAL*8                       :: cputtot, runttot
@@ -91,14 +115,14 @@ MODULE Main_utils
   INTEGER                      :: clock_rate,clock_start, clock_end
   REAL*8                       :: time_start, time_finish
   REAL*8, ALLOCATABLE          :: oscillations(:)
-  REAL*8                       :: max_osc = -100., min_osc = -100.
+  REAL*8                       :: max_osc = -100.
   INTEGER,ALLOCATABLE          :: vector_nodes_unique(:,:)
   INTEGER                      :: N_n_vertex, n_osc
   INTEGER*8                    :: file_id
   TYPE(Mesh_type)              :: Mesh_prec
   LOGICAL                      :: restart_adapt
 #ifdef PARALL
-  TYPE(Mesh_type)              :: Mesh_glob
+  TYPE(Mesh_type), TARGET      :: Mesh_glob
   REAL*8, POINTER              :: X_glob(:,:) => NULL(), B_glob(:,:) => NULL()
   REAL*8, POINTER              :: u_glob(:) => NULL(), q_glob(:) => NULL(), magnetic_flux_glob(:) => NULL(), u_tilde_glob(:) => NULL()
   INTEGER, POINTER             :: T_glob(:,:) => NULL(), Tb_glob(:,:) => NULL(), F_glob(:,:) => NULL(), N_glob(:,:) => NULL(), flipface_glob(:,:) => NULL(), Tlin_glob(:,:) => NULL(), &
@@ -173,6 +197,8 @@ CONTAINS
     ALLOCATE(sol%q, SOURCE=this%q)
     ALLOCATE(sol%u_tilde, SOURCE=this%trace)
     sol%u0 = this%u0
+    time%bdf_start_step = this%clock%bdf_start_step
+    CALL transport_model_1d%reset_profile_history()
   END SUBROUTINE restore_accepted_plasma
 
   SUBROUTINE capture_accepted_mesh(this)
@@ -202,20 +228,22 @@ CONTAINS
   SUBROUTINE advance_time_step(result, finished)
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, INTENT(OUT) :: finished
-    REAL*8 :: failed_endpoint, previous_proposal
+    REAL*8 :: trial_start, failed_endpoint, previous_proposal
     INTEGER :: rejections, status
     LOGICAL :: grew, clean_step
     CHARACTER(LEN=160) :: message
 
     rejections = 0
     DO
+       trial_start = time%t
        CALL solve_time_step_trial(result, finished, failed_endpoint)
        IF (finished) RETURN
-       IF (time%legacy_input) RETURN
+       IF (time%legacy_input .AND. time%mode /= 'adaptive') RETURN
        IF (result%status%outcome == solve_success) THEN
           CALL remove_reached_target()
           previous_proposal = time%dt_next
-          clean_step = rejections == 0 .AND. .NOT. result%mesh_changed .AND. .NOT. result%predictor_fallback
+          clean_step = rejections == 0 .AND. .NOT. result%mesh_changed .AND. .NOT. result%predictor_fallback .AND. &
+               .NOT. result%iteration_limit_reached
           IF (adapt%adaptivity .AND. adapt%time_adapt) THEN
              IF (MOD(it,adapt%freq_t_adapt) == 0) clean_step = .FALSE.
           ENDIF
@@ -229,19 +257,35 @@ CONTAINS
        IF (result%status%outcome /= solve_retry .OR. .NOT. time%dt_reduce_on_failure) RETURN
 
        rejections = rejections+1
-       CALL schedule_half_step(failed_endpoint, status, message)
-       IF (status /= 0) THEN
-          IF (MPIvar%glob_id == 0) WRITE(6,*) 'Cannot retry timestep: ', TRIM(message), &
-               '; last nonlinear failure: ', TRIM(result%status%message)
-          result%status%message = message
-          RETURN
+       IF (adaptive_diffusion_active()) diffusion_stage_clean = .FALSE.
+       IF (diffusion_backoff_needed()) THEN
+          IF (MPIvar%glob_id == 0) THEN
+             IF (time%dt_next <= time%dt_min) THEN
+                WRITE(6,*) 'Diffusion attempt failed at the minimum starting timestep: ', TRIM(result%status%message)
+             ELSE
+                WRITE(6,*) 'Diffusion progress stalled for two replays: ', TRIM(result%status%message)
+             ENDIF
+          ENDIF
+          IF (retry_diffusion_stage(message)) THEN
+             rejections = 0
+             CYCLE
+          ENDIF
+       ELSE
+          CALL schedule_half_step(failed_endpoint, status, message)
+          IF (status == 0) THEN
+             CALL print_timestep_retry(trial_start, failed_endpoint, rejections, result%status%message)
+             CYCLE
+          ENDIF
        ENDIF
-       CALL print_timestep_retry(failed_endpoint, rejections, result%status%message)
+       IF (MPIvar%glob_id == 0) WRITE(6,*) 'Cannot retry timestep: ', TRIM(message), &
+            '; last nonlinear failure: ', TRIM(result%status%message)
+       result%status%message = message
+       RETURN
     ENDDO
   END SUBROUTINE advance_time_step
 
-  SUBROUTINE print_timestep_retry(failed_endpoint, rejection, reason)
-    REAL*8, INTENT(IN) :: failed_endpoint
+  SUBROUTINE print_timestep_retry(trial_start, failed_endpoint, rejection, reason)
+    REAL*8, INTENT(IN) :: trial_start, failed_endpoint
     INTEGER, INTENT(IN) :: rejection
     CHARACTER(LEN=*), INTENT(IN) :: reason
     REAL*8 :: accepted_time, failed_time, retry_time
@@ -250,13 +294,14 @@ CONTAINS
     accepted_time = time%t*simpar%refval_time
     failed_time = failed_endpoint*simpar%refval_time
     retry_time = accepted_time+(failed_time-accepted_time)/2.d0
+    IF (adaptive_diffusion_active()) retry_time = (time%t+time%dt_next)*simpar%refval_time
     WRITE(6,'(/,A)') '***************************************************************'
     WRITE(6,'(A,I0,2A)') 'TIMESTEP REJECTED (', rejection, '): ', TRIM(reason)
     WRITE(6,'(A,ES16.8,A)') '  Restored accepted time: ', accepted_time, ' s'
     WRITE(6,'(A,ES16.8,A)') '  Failed endpoint:        ', failed_time, ' s'
     WRITE(6,'(A,ES16.8,A)') '  Retry endpoint:         ', retry_time, ' s'
     WRITE(6,'(A,ES16.8,A,ES16.8,A)') '  Timestep:               ', &
-         failed_time-accepted_time, ' -> ', retry_time-accepted_time, ' s'
+         (failed_endpoint-trial_start)*simpar%refval_time, ' -> ', retry_time-accepted_time, ' s'
     WRITE(6,'(A,/)') '***************************************************************'
   END SUBROUTINE print_timestep_retry
 
@@ -265,12 +310,11 @@ CONTAINS
     LOGICAL, INTENT(OUT) :: finished
     REAL*8, INTENT(OUT) :: attempted_endpoint
     TYPE(accepted_step_state_t) :: accepted
-    LOGICAL :: accepted_restart_adapt
+    LOGICAL :: accepted_restart_adapt, use_checkpoint
 
-    IF (.NOT. time%legacy_input) THEN
-       CALL accepted%capture()
-       accepted_restart_adapt = restart_adapt
-    ENDIF
+    accepted_restart_adapt = restart_adapt
+    use_checkpoint = .NOT. time%legacy_input .OR. time%mode == 'adaptive'
+    IF (use_checkpoint) CALL accepted%capture()
     CALL prepare_time_step(finished)
     attempted_endpoint = time%t_target
     IF (finished) RETURN
@@ -291,14 +335,21 @@ CONTAINS
        WRITE(6,'(" *",20X,"Time iteration   = ",I5,16X," *")') time%it
        WRITE(6,'(" *",60("*"),"**")')
     ENDIF
-    IF (time%legacy_input) THEN
+    IF (.NOT. use_checkpoint) THEN
        CALL solve_nonlinear_system(result)
     ELSE
        CALL solve_predicted_nonlinear_system(result,accepted)
        result%mesh_changed = ALLOCATED(accepted%original_mesh)
        IF (result%status%outcome == solve_retry) THEN
-          CALL rollback_time_step(accepted)
-          restart_adapt = accepted_restart_adapt
+          IF (ALLOCATED(diffusion_checkpoint) .AND. time%dt_reduce_on_failure) THEN
+             CALL record_diffusion_attempt(accepted)
+             CALL restore_diffusion_checkpoint()
+             ! Replay from the checkpoint with a smaller first step, even after growth.
+             time%dt_next = diffusion_attempt_start_dt
+          ELSE
+             CALL rollback_time_step(accepted)
+             restart_adapt = accepted_restart_adapt
+          ENDIF
           CALL predictor_history%clear()
        ELSEIF (time%newton_predictor .AND. result%status%outcome == solve_success) THEN
           IF (result%mesh_changed .OR. result%predictor_fallback) THEN
@@ -509,7 +560,9 @@ CONTAINS
     IF (mesh_changed) THEN
        CALL rebuild_mesh_solver_state(time%it)
     ELSE
-       IF (magnetic_field_is_time_dependent()) CALL load_magnetic_field_Jtor(time%it)
+       IF (.NOT.time%legacy_input) THEN
+          IF (magnetic_field_is_time_dependent()) CALL load_magnetic_field_Jtor(time%it)
+       ENDIF
        IF (switch%external_heating) CALL load_external_heating(physical_time=time%t*simpar%refval_time)
     ENDIF
     time%t_target = endpoint_time
@@ -561,37 +614,124 @@ CONTAINS
     TYPE(newton_result_t), INTENT(IN) :: result
 
     IF (result%status%outcome == solve_success) RETURN
-    IF (result%iteration_limit_reached .AND. time%legacy_input .AND. &
-        (switch%steady .OR. switch%psdtime .OR. (nb_args == 1 .AND. .NOT. switch%ME))) THEN
+    IF (result%iteration_limit_reached .AND. bootstrap_output_allowed()) THEN
        IF (MPIvar%glob_id == 0) WRITE(6,*) &
             'Warning: Newton iteration limit reached; retaining finite initialization/steady-state output. Residual: ', errNR
+       CALL warn_inadmissible_bootstrap_output()
     ELSE
        CALL stop_on_solver_failure(result%status, 'Newton solve')
     ENDIF
   END SUBROUTINE handle_newton_result
 
+  LOGICAL FUNCTION bootstrap_output_allowed() RESULT(allowed)
+    allowed = time%legacy_input .AND. time%mode /= 'adaptive' .AND. &
+         (switch%steady .OR. switch%psdtime .OR. (nb_args == 1 .AND. .NOT. switch%ME))
+  END FUNCTION bootstrap_output_allowed
+
+  LOGICAL FUNCTION newton_candidate_is_acceptable(admissible) RESULT(acceptable)
+    LOGICAL, INTENT(IN) :: admissible
+#ifdef PARALL
+    INTEGER :: ierr_valid
+#endif
+
+    IF (admissible) THEN
+       acceptable = .TRUE.
+       RETURN
+    ENDIF
+    ! Legacy runs may retain capped output, but a converged checkpoint must pass the neutral check.
+    acceptable = bootstrap_output_allowed()
+    IF (.NOT.acceptable .OR. checked_neutral_component()==0) RETURN
+    acceptable = local_neutrals_are_admissible(sol%u)
+#ifdef PARALL
+    CALL MPI_ALLREDUCE(MPI_IN_PLACE,acceptable,1,MPI_LOGICAL,MPI_LAND,MPI_COMM_WORLD,ierr_valid)
+#endif
+  END FUNCTION newton_candidate_is_acceptable
+
+  SUBROUTINE warn_inadmissible_bootstrap_output()
+    IF (.NOT. physical_iterate_valid .AND. MPIvar%glob_id == 0) WRITE(6,*) &
+         'Warning: bootstrap output contains inadmissible raw state values; retained for continuation.'
+  END SUBROUTINE warn_inadmissible_bootstrap_output
+
   SUBROUTINE solve_nonlinear_system(result, accepted, predicted)
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(newton_result_t), INTENT(OUT) :: result
     LOGICAL, OPTIONAL, INTENT(IN) :: predicted
-    LOGICAL :: use_prediction
+    LOGICAL :: use_prediction, species_rejected, linear_failed, restart_refinement, refine_failed_trial, first_update_pending
+    INTEGER :: next_ir
+    TYPE(hdg_residual_t) :: residual
 
     result = newton_result_t()
+#ifndef TOR3D
+    CALL hdg_residual%begin_solve()
+#endif
     use_prediction = .FALSE.
     IF (PRESENT(predicted)) use_prediction = predicted
+    ! A rejected prediction retries from the accepted fields on the same mesh first.
+    refine_failed_trial = adaptive_diffusion_active() .AND. .NOT.use_prediction
     IF (.NOT. use_prediction) CALL update_uiter()
+    first_update_pending = .TRUE.
     errNR = HUGE(1.d0)
     ir = 1
     DO WHILE (ir <= numer%nrp)
        result%iterations = result%iterations+1
-       CALL compute_newton_update(result%status,accepted)
-       IF (result%status%outcome /= solve_success) RETURN
+       CALL update_dumpnr()
+       CALL assemble_newton_system(result%status,residual)
+       IF (result%status%outcome /= solve_success) THEN
+          IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
+          RETURN
+       ENDIF
+#ifndef TOR3D
+       IF(hdg_residual%converged(errNR))THEN
+          physical_iterate_valid=physical_solution_is_admissible(sol%u)
+          IF(newton_candidate_is_acceptable(physical_iterate_valid))THEN
+             CALL save_accepted_newton_solution()
+             RETURN
+          ENDIF
+       ENDIF
+#endif
+       restart_refinement = adapt%adaptivity .AND. restart_adapt
+       CALL compute_newton_update(result%status,residual,accepted,species_rejected,linear_failed)
+       IF (result%status%outcome /= solve_success) THEN
+          IF (species_rejected) THEN
+             IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
+          ELSEIF (linear_failed .AND. .NOT.use_prediction .AND. result%status%outcome == solve_retry) THEN
+             IF (recover_newton_divergence(accepted,result%status,recovery_reason='NR linear solve recovery')) CYCLE
+          ELSEIF (refine_failed_trial .AND. result%status%outcome == solve_retry .AND. .NOT.restart_refinement) THEN
+             IF (recover_newton_divergence(accepted,result%status)) CYCLE
+          ENDIF
+          RETURN
+       ENDIF
+#if defined(TEMPERATURE) && !defined(TOR3D)
+       ! A small update must not accept an unevaluable Gauss state or save it
+       ! over a recovery checkpoint before the next assembly can reject it.
+       CALL check_temperature_exchange_domain(result%status)
+       IF (result%status%outcome /= solve_success) THEN
+          IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
+          RETURN
+       ENDIF
+#endif
+       IF (restart_refinement) THEN
+          ! Projection supplies the initial state for NR 1 on the new mesh.
+          CALL record_newton_iterate(0)
+          CALL update_newton_reference()
+          errNR = HUGE(1.d0)
+          ir = 1
+          CYCLE
+       ENDIF
        CALL check_newton_convergence(result%status)
-       IF (result%iterations == 1) result%first_error = errNR
-       IF (result%status%outcome /= solve_success) RETURN
+       IF (first_update_pending) THEN
+          result%first_error = errNR
+          first_update_pending = .FALSE.
+       ENDIF
+       IF (result%status%outcome /= solve_success) THEN
+          IF (refine_failed_trial .AND. result%status%outcome == solve_retry) THEN
+             IF (recover_newton_divergence(accepted,result%status)) CYCLE
+          ENDIF
+          RETURN
+       ENDIF
 
-       IF (errNR < numer%tNR .AND. physical_iterate_valid) THEN
-          CALL save_converged_newton_solution()
+       IF (accept_newton_update(result)) THEN
+          CALL save_accepted_newton_solution()
           RETURN
        ENDIF
        IF (newton_refinement_required(errNR,physical_iterate_valid,ir)) THEN
@@ -599,7 +739,9 @@ CONTAINS
              result%status = solver_status_t(solve_retry,0,'Predicted Newton solve requires divergence recovery')
              RETURN
           ENDIF
-          IF (recover_newton_divergence(accepted)) CYCLE
+          IF (recover_newton_divergence(accepted,result%status)) CYCLE
+          IF (result%status%outcome /= solve_success) RETURN
+          IF (ir >= numer%nrp .AND. errNR <= numer%div) EXIT
           result%status = solver_status_t(solve_retry, 0, 'Newton divergence or admissibility recovery exhausted')
           RETURN
        ENDIF
@@ -607,6 +749,7 @@ CONTAINS
           result%status = solver_status_t(solve_retry,0,'Predicted Newton solve requires mesh refinement')
           RETURN
        ENDIF
+       next_ir = next_newton_iteration()
        CALL update_newton_checkpoint_and_refine(result%status,accepted)
        IF (result%status%outcome /= solve_success) RETURN
 
@@ -615,18 +758,31 @@ CONTAINS
           WRITE(6,*) ' '
           WRITE(6,*) ' '
        ENDIF
-       ir = ir+1
+       ir = next_ir
     ENDDO
     result%iteration_limit_reached = .TRUE.
     result%status = solver_status_t(solve_retry, 0, 'Newton iteration limit reached')
   END SUBROUTINE solve_nonlinear_system
 
-  SUBROUTINE compute_newton_update(status, accepted)
+  LOGICAL FUNCTION recover_newton_domain_failure(status,predicted,accepted) RESULT(recovered)
+    TYPE(solver_status_t), INTENT(INOUT) :: status
+    LOGICAL, INTENT(IN) :: predicted
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
-    TYPE(solver_status_t), INTENT(OUT) :: status
 
-    ! update nonconstant dumping factor
-    CALL update_dumpnr()
+    recovered = .FALSE.
+    IF (status%outcome /= solve_retry) RETURN
+    physical_iterate_valid = .FALSE.
+    ! If the extrapolated initial guess fails, retry this timestep from
+    ! the previous accepted solution before attempting mesh refinement.
+    IF (predicted) RETURN
+    IF (MPIvar%glob_id == 0) WRITE(6,*) 'Newton source-domain rejection: ',TRIM(status%message)
+    recovered = recover_newton_divergence(accepted,status)
+  END FUNCTION recover_newton_domain_failure
+
+  SUBROUTINE assemble_newton_system(status,residual)
+    TYPE(solver_status_t), INTENT(OUT) :: status
+    TYPE(hdg_residual_t), INTENT(OUT) :: residual
+    status=solver_status_t()
 
     IF (MPIvar%glob_id .EQ. 0) THEN
        WRITE (6, *) "***** NR iteration: ", ir, "*****"
@@ -638,32 +794,180 @@ CONTAINS
         CALL update_reduced_transport_profiles()
     ENDIF
 
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    CALL check_temperature_exchange_domain(status)
+    IF (status%outcome /= solve_success) RETURN
+#endif
     ! Compute Jacobian
     CALL HDG_computeJacobian()
     ! Set boundary conditions
     CALL hdg_BC()
-    ! Compute elemental mapping
-    CALL hdg_Mapping()
-    ! Assembly the global matrix
-    CALL hdg_Assembly()
-    ! Solve linear system
+#ifndef TOR3D
+    IF(TRIM(numer%newton_formulation)=='incremental')THEN
+      CALL evaluate_hdg_residual(residual)
+      CALL hdg_residual%evaluate(residual)
+    ELSE
+      CALL hdg_residual%evaluate()
+    ENDIF
+    CALL hdg_residual%report()
+#endif
+  END SUBROUTINE assemble_newton_system
+
+  SUBROUTINE compute_newton_update(status, residual, accepted, species_rejected, linear_failed)
+    LOGICAL, INTENT(OUT) :: species_rejected, linear_failed
+    TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
+    TYPE(solver_status_t), INTENT(OUT) :: status
+    TYPE(hdg_residual_t), INTENT(IN) :: residual
+    REAL*8, ALLOCATABLE :: previous_u(:), previous_q(:), previous_trace(:)
+
+    species_rejected=.FALSE.
+    previous_u=sol%u;previous_q=sol%q;previous_trace=sol%u_tilde
+#ifndef TOR3D
+    IF(TRIM(numer%newton_formulation)=='incremental')THEN
+      ! Only the elimination RHS changes; physical matrices remain intact.
+      CALL hdg_Mapping(element_conservation_residual=residual%u, &
+           element_gradient_residual=residual%q)
+      CALL hdg_Assembly(element_trace_residual=residual%trace)
+      ! Prescribed traces have no unknown columns and receive zero increments.
+      sol%u_tilde=0.d0
+    ELSE
+#endif
+      CALL hdg_Mapping()
+      CALL hdg_Assembly()
+#ifndef TOR3D
+    ENDIF
+#endif
+
+    ! Obtain the complete condensed Newton trial before relaxing any field.
 #ifdef WITH_PETSC
     CALL solve_global_system(status, ir)
 #else
     CALL solve_global_system(status)
 #endif
+    linear_failed = status%outcome /= solve_success
+    IF (.NOT.linear_failed) CALL compute_element_solution()
+#ifndef TOR3D
+    IF(status%outcome==solve_success.AND.TRIM(numer%newton_formulation)=='incremental')THEN
+      sol%u=previous_u+sol%u
+      sol%q=previous_q+sol%q
+      sol%u_tilde=previous_trace+sol%u_tilde
+    ENDIF
+#endif
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    IF (status%outcome==solve_success .AND. numer%newton_positivity_backtracking) THEN
+       CALL limit_species_trial(previous_u,sol%u,numer%dumpnr,status)
+       species_rejected=status%outcome/=solve_success
+    ENDIF
+#endif
+    CALL finish_newton_update(status, previous_u, previous_q, previous_trace, numer%dumpnr)
     IF (status%outcome /= solve_success) RETURN
-    ! Compute element-by-element solution
-    CALL compute_element_solution()
-    CALL check_newton_values(status)
-    IF (status%outcome /= solve_success) RETURN
+#ifdef PARALL
+    ! The full trial trace was exchanged before local reconstruction. Refresh
+    ! ghost traces from their owner again after relaxing the complete state.
+    IF (numer%dumpnr /= 1.d0) CALL exchangeSol()
+#endif
     IF (adapt%adaptivity .AND. restart_adapt) THEN
-       CALL adaptivity(accepted=accepted)
-       DEALLOCATE(uiter)
-       ALLOCATE(uiter(SIZE(sol%u)))
-       uiter = 0.
+       CALL adaptivity(accepted=accepted,status=status)
     ENDIF
   END SUBROUTINE compute_newton_update
+
+#if defined(TEMPERATURE) && !defined(TOR3D)
+  SUBROUTINE limit_species_trial(previous, full, alpha, status)
+    REAL*8, INTENT(IN) :: previous(:), full(:)
+    REAL*8, INTENT(INOUT) :: alpha
+    TYPE(solver_status_t), INTENT(OUT) :: status
+    REAL*8 :: nodal(Mesh%Nnodesperelem,phys%neq), gauss(refElPol%Ngauss2d,phys%neq)
+    REAL*8 :: scheduled, floor
+    INTEGER :: elem, g, offset, element_dofs, neutral
+
+    scheduled=alpha
+    floor=MIN(scheduled,numer%newton_backtrack_min)
+    element_dofs=SIZE(nodal)
+    neutral=checked_neutral_component()
+    DO
+       status=solver_status_t()
+       DO elem=1,Mesh%Nelems
+          offset=(elem-1)*element_dofs
+          nodal=TRANSPOSE(RESHAPE((1.d0-alpha)*previous(offset+1:offset+element_dofs)+ &
+               alpha*full(offset+1:offset+element_dofs),[phys%neq,Mesh%Nnodesperelem]))
+          gauss=MATMUL(refElPol%N2D,nodal)
+          DO g=1,SIZE(gauss,1)
+             IF (.NOT.finite_solver_values(gauss(g,1:4)) .OR. gauss(g,1)<=0.d0 .OR. gauss(g,4)<=0.d0 .OR. &
+                 gauss(g,1)*gauss(g,3)<=0.5d0*gauss(g,2)**2) THEN
+                status=solver_status_t(solve_retry,0,'Plasma positivity failed at volume quadrature points')
+                EXIT
+             ENDIF
+          ENDDO
+          IF (status%outcome/=solve_success) EXIT
+#ifdef PARALL
+          IF (Mesh%ghostElems(elem)/=0) CYCLE
+#endif
+          IF (neutral==0) CYCLE
+          IF (nonnegative_neutral_samples(nodal(:,neutral),gauss(:,neutral))) CYCLE
+          status=solver_status_t(solve_retry,0,'Neutral density failed positivity at solution nodes or volume quadrature')
+          EXIT
+       ENDDO
+       CALL agree_solver_status(status)
+       IF (status%outcome==solve_success) THEN
+          IF (alpha<scheduled .AND. MPIvar%glob_id==0) WRITE(*,'(A,2(1X,ES12.5))') &
+               'Newton positivity backtracking, scheduled and accepted damping:',scheduled,alpha
+          RETURN
+       ENDIF
+       IF (alpha<=floor) THEN
+          IF (MPIvar%glob_id==0) WRITE(*,'(A,1X,ES12.5)') 'Newton positivity backtracking exhausted at damping',alpha
+          RETURN
+       ENDIF
+       alpha=MAX(floor,0.5d0*alpha)
+    ENDDO
+  END SUBROUTINE limit_species_trial
+
+  SUBROUTINE check_temperature_exchange_domain(status)
+    TYPE(solver_status_t), INTENT(OUT) :: status
+    REAL*8 :: nodal(Mesh%Nnodesperelem,phys%neq), gauss(refElPol%Ngauss2d,phys%neq)
+    INTEGER :: element, point, offset, element_size
+
+    status = solver_status_t()
+    element_size = Mesh%Nnodesperelem*phys%neq
+    ! Match the source evaluation, including local ghost elements assembled
+    ! by HDG_computeJacobian. This is a domain check, not a reduced MPI norm.
+    DO element = 1,Mesh%Nelems
+      offset = (element-1)*element_size
+      nodal = TRANSPOSE(RESHAPE(sol%u(offset+1:offset+element_size),[phys%neq,Mesh%Nnodesperelem]))
+      gauss = MATMUL(refElPol%N2D,nodal)
+      DO point = 1,refElPol%Ngauss2d
+        IF (.NOT.temperature_exchange_state_is_evaluable(gauss(point,:))) THEN
+          status = solver_status_t(solve_retry,0, &
+               'Temperature exchange requires positive density and total thermal energy at volume Gauss points')
+          EXIT
+        ENDIF
+      ENDDO
+      IF (status%outcome /= solve_success) EXIT
+    ENDDO
+    CALL agree_solver_status(status)
+  END SUBROUTINE check_temperature_exchange_domain
+#endif
+
+  SUBROUTINE finish_newton_update(status, previous_u, previous_q, previous_trace, relaxation)
+    TYPE(solver_status_t), INTENT(INOUT) :: status
+    REAL*8, INTENT(IN) :: previous_u(:), previous_q(:), previous_trace(:), relaxation
+
+    IF (status%outcome == solve_success) CALL check_newton_values(status)
+    IF (status%outcome == solve_success) THEN
+       IF (relaxation /= 1.d0) THEN
+          sol%u = (1.d0-relaxation)*previous_u + relaxation*sol%u
+          sol%q = (1.d0-relaxation)*previous_q + relaxation*sol%q
+          sol%u_tilde = (1.d0-relaxation)*previous_trace + relaxation*sol%u_tilde
+       ENDIF
+       CALL check_newton_values(status)
+    ENDIF
+    ! A failed linear solve or nonfinite reconstructed trial is never accepted
+    ! partially, on any rank. This also protects retries on the current mesh.
+    IF (status%outcome /= solve_success) THEN
+       sol%u = previous_u
+       sol%q = previous_q
+       sol%u_tilde = previous_trace
+    ENDIF
+  END SUBROUTINE finish_newton_update
 
   SUBROUTINE check_newton_values(status)
     TYPE(solver_status_t), INTENT(OUT) :: status
@@ -675,28 +979,27 @@ CONTAINS
     CALL agree_solver_status(status)
   END SUBROUTINE check_newton_values
 
+  SUBROUTINE record_newton_iterate(checkpoint_iteration)
+    INTEGER, INTENT(IN) :: checkpoint_iteration
+
+    physical_iterate_valid = physical_solution_is_admissible(sol%u)
+    IF (.NOT. physical_iterate_valid .AND. MPIvar%glob_id .EQ. 0) &
+         WRITE(*,*) 'NR iterate is not physically admissible; recovery checkpoint retained.'
+    IF (adapt%adaptivity) THEN
+       CALL compute_error_oscillations(oscillations, max_osc, n_osc, checkpoint_iteration, ir_check, Mesh_prec, &
+            checkpoint_allowed=physical_iterate_valid)
+    ENDIF
+    IF (switch%saveNR .OR. switch%saveNR_debug) THEN
+       CALL setSolName(save_name, mesh_name, ir, .FALSE., .TRUE.)
+       CALL HDF5_save_solution(save_name, keep_existing=switch%saveNR_debug)
+    END IF
+  END SUBROUTINE record_newton_iterate
+
   SUBROUTINE check_newton_convergence(status)
     TYPE(solver_status_t), INTENT(OUT) :: status
 
     status = solver_status_t()
-    ! Compute error on oscillations, print max value of oscillation and save solution as check-point if oscillations are lower than threshold
-    physical_iterate_valid = .TRUE.
-    IF (adapt%adaptivity .AND. adapt%div_adapt) THEN
-       physical_iterate_valid = physical_solution_is_admissible(sol%u)
-       IF (.NOT. physical_iterate_valid .AND. MPIvar%glob_id .EQ. 0) &
-            WRITE(*,*) 'NR iterate is not physically admissible; recovery checkpoint retained.'
-    ENDIF
-    IF (adapt%adaptivity) THEN
-       CALL compute_error_oscillations(oscillations, min_osc, max_osc, n_osc, ir, ir_check, Mesh_prec, &
-            checkpoint_allowed=physical_iterate_valid)
-    ENDIF
-    ! Save solution
-    IF (switch%saveNR) THEN
-       CALL setSolName(save_name, mesh_name, ir, .FALSE., .TRUE.)
-       CALL HDF5_save_solution(save_name)
-    END IF
-
-    ! Check convergence of Newton-Raphson
+    CALL record_newton_iterate(ir)
     errNR = computeResidual(sol%u, uiter, 1.)
     errNR = errNR/numer%dumpnr
 
@@ -716,8 +1019,27 @@ CONTAINS
     CALL agree_solver_status(status)
   END SUBROUTINE check_newton_convergence
 
-  SUBROUTINE save_converged_newton_solution()
-    ! The converged iterate is the completed solution checkpoint.
+  LOGICAL FUNCTION accept_newton_update(result) RESULT(accepted)
+    TYPE(newton_result_t), INTENT(INOUT) :: result
+
+    accepted = .FALSE.
+    IF (TRIM(numer%newton_convergence)=='update' .AND. errNR < numer%tNR) &
+         accepted = newton_candidate_is_acceptable(physical_iterate_valid)
+    IF (accepted .OR. .NOT.adaptive_diffusion_active() .OR. ir /= numer%nrp) RETURN
+
+    ! The caller has checked the update for finiteness and source-domain failures.
+    ! An inexact pseudo-step may advance at the cap; independent recovery triggers take priority.
+    accepted = physical_iterate_valid .AND. errNR <= numer%div .AND. .NOT.oscillation_refinement_requested()
+    IF (accepted) THEN
+       result%iteration_limit_reached = .TRUE.
+       IF (MPIvar%glob_id == 0) WRITE(6,'(A,I0,A,ES12.5)') &
+            'Newton iteration limit ', ir, ': accepting diffusion pseudo-step with update error ', errNR
+    ENDIF
+  END FUNCTION accept_newton_update
+
+  SUBROUTINE save_accepted_newton_solution()
+    ! Use the completed iterate as the projection checkpoint.
+    CALL warn_inadmissible_bootstrap_output()
     WRITE(*,*) "Solution saved as checkpoint."
     CALL update_uconv_qconv(sol%u, sol%q)
     errNR_adapt = 1e10
@@ -725,10 +1047,14 @@ CONTAINS
     ir_check = 1
     CALL free_mesh_loc(Mesh_prec)
     CALL deep_copy_mesh_struct(Mesh, Mesh_prec)
-  END SUBROUTINE save_converged_newton_solution
+  END SUBROUTINE save_accepted_newton_solution
 
-  LOGICAL FUNCTION recover_newton_divergence(accepted) RESULT(recovered)
+  LOGICAL FUNCTION recover_newton_divergence(accepted,status,recovery_reason) RESULT(recovered)
+    CHARACTER(*), OPTIONAL, INTENT(IN) :: recovery_reason
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
+    TYPE(solver_status_t), INTENT(INOUT) :: status
+    TYPE(solver_status_t) :: adaptation_status
+    CHARACTER(40) :: reason
     IF (.NOT. physical_iterate_valid .AND. MPIvar%glob_id .EQ. 0) THEN
        IF (errNR .LT. numer%tNR) THEN
           WRITE(*,*) 'NR residual converged, but solution is physically inadmissible; requesting refinement.'
@@ -739,24 +1065,29 @@ CONTAINS
     recovered = prepare_divergence_refinement()
     IF (recovered) THEN
        IF (MPIvar%glob_id .EQ. 0) THEN
-          IF (.NOT. physical_iterate_valid .AND. errNR .LE. numer%div) THEN
-             WRITE(*,*) 'NR physical admissibility recovery: refining from best admissible iterate; retry ', &
-                  divergence_refinements, ' of ', adapt%max_divergence_refinements
+          IF (PRESENT(recovery_reason)) THEN
+             reason = recovery_reason
+             WRITE(*,'(A,I0,2A,I0,A)') 'Linear solve rejected at NR',ir,': ', &
+                  TRIM(status%message)//' (backend ',status%backend_code,')'
+          ELSEIF (.NOT. physical_iterate_valid .AND. errNR .LE. numer%div) THEN
+             reason = 'NR physical admissibility recovery'
           ELSE
-             WRITE(*,*) 'NR divergence: refining from best physically admissible iterate; retry ', &
-                  divergence_refinements, ' of ', adapt%max_divergence_refinements
+             reason = 'NR divergence'
           ENDIF
+          WRITE(*,'(3A,I0,A,I0,A)') TRIM(reason)//': refining from ', TRIM(newton_checkpoint_name(ir_adapt)), &
+               ' (retry ', divergence_refinements, ' of ', adapt%max_divergence_refinements, ')'
        ENDIF
        ! Reload this attempt's equilibrium, without advancing the
        ! physical timestep or updating the puff/feedback controller.
-       CALL adaptivity(preserve_history=.TRUE.,accepted=accepted)
-       CALL update_uconv_qconv(sol%u, sol%q)
-       IF (SIZE(uiter) .NE. SIZE(sol%u)) THEN
-          DEALLOCATE(uiter)
-          ALLOCATE(uiter(SIZE(sol%u)))
+       CALL adaptivity(preserve_history=.TRUE.,accepted=accepted,status=adaptation_status)
+       IF (adaptation_status%outcome /= solve_success) THEN
+          status = adaptation_status
+          recovered = .FALSE.
+          RETURN
        ENDIF
-       uiter = sol%u
-       ir_check = 0
+       CALL update_uconv_qconv(sol%u, sol%q)
+       CALL update_newton_reference()
+       errNR = HUGE(1.d0)
        CALL free_mesh_loc(Mesh_prec)
        CALL deep_copy_mesh_struct(Mesh, Mesh_prec)
        ir = 1
@@ -775,6 +1106,16 @@ CONTAINS
     ENDIF
   END FUNCTION recover_newton_divergence
 
+  FUNCTION newton_checkpoint_name(iteration) RESULT(name)
+    INTEGER, INTENT(IN) :: iteration
+    CHARACTER(32) :: name
+    IF (iteration == 0) THEN
+       name = 'initial state on this mesh'
+    ELSE
+       WRITE(name,'(A,I0.4)') 'NR', iteration
+    ENDIF
+  END FUNCTION newton_checkpoint_name
+
   SUBROUTINE update_newton_checkpoint_and_refine(status, accepted)
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     TYPE(solver_status_t), INTENT(OUT) :: status
@@ -783,9 +1124,8 @@ CONTAINS
     uiter = sol%u
     !! ADAPTIVITY
     IF(update_best_newton_checkpoint(errNR,ir,physical_iterate_valid)) THEN
-       ! if the NR is the lowest reached so far, then save it as best check-point
        IF (MPIvar%glob_id .EQ. 0) THEN
-          WRITE(*,*) "Solution saved as last checkpoint."
+          WRITE(*,'(A,I0.4)') 'Best Newton recovery checkpoint updated to NR', ir
        ENDIF
 
        divergence_counter_adapt = 0
@@ -793,14 +1133,10 @@ CONTAINS
        divergence_counter_adapt = divergence_counter_adapt + 1
     ENDIF
 
-    IF (MPIvar%glob_id .EQ. 0) THEN
-       WRITE(*,*) "ir_check: ", ir_check
-    ENDIF
-
     ! Call adaptivity if one of the following conditions is respected
     IF (newton_mesh_refinement_requested()) THEN
 
-       IF (adapt%osc_adapt .AND. max_osc .GT. adapt%osc_tol) THEN
+       IF (oscillation_refinement_requested()) THEN
           IF (.NOT. prepare_oscillation_refinement()) THEN
              IF (MPIvar%glob_id .EQ. 0) THEN
                 WRITE(*,*) 'Oscillation refinement stopped: per-timestep refinement limit reached: ', &
@@ -813,11 +1149,13 @@ CONTAINS
              status = solver_status_t(solve_retry, 0, 'Oscillation refinement budget exhausted')
              RETURN
           ENDIF
-          IF (MPIvar%glob_id .EQ. 0) WRITE(*,*) 'Oscillation refinement: retry ', &
-               oscillation_refinements, ' of ', adapt%max_oscillation_refinements
+          IF (MPIvar%glob_id .EQ. 0) WRITE(*,'(3A,I0,A,I0,A)') 'Oscillation recovery: refining from ', &
+               TRIM(newton_checkpoint_name(ir_check)), ' (retry ', oscillation_refinements, &
+               ' of ', adapt%max_oscillation_refinements, ')'
        ENDIF
 
-       CALL adaptivity(preserve_history=adapt%osc_adapt .AND. max_osc .GT. adapt%osc_tol,accepted=accepted)
+       CALL adaptivity(preserve_history=oscillation_refinement_requested(),accepted=accepted,status=status)
+       IF (status%outcome /= solve_success) RETURN
 
        IF((adapt%NR_adapt) .AND. (MOD(ir,adapt%freq_NR_adapt) .EQ. 0)) THEN
           ! Update check-point solution to the one projected on the new mesh
@@ -829,14 +1167,9 @@ CONTAINS
           sol%q_conv = sol%q
        ENDIF
 
-       ! update uiter to new mapped solution
-       CALL update_uiter()
-
-       IF(ir_check .NE. numer%nrp) THEN
-          ir = ir_check
-       ELSE
-          ir = 0
-       ENDIF
+       ! Compare the next Newton trial with the projected Newton checkpoint.
+       ! The separately projected u0 remains the time-discretization history.
+       CALL update_newton_reference()
 
        CALL free_mesh_loc(Mesh_prec)
        CALL deep_copy_mesh_struct(Mesh, Mesh_prec)
@@ -844,10 +1177,19 @@ CONTAINS
     ENDIF
   END SUBROUTINE update_newton_checkpoint_and_refine
 
+  LOGICAL FUNCTION oscillation_refinement_requested() RESULT(requested)
+    requested = adapt%adaptivity .AND. adapt%osc_adapt .AND. max_osc > adapt%osc_tol
+  END FUNCTION oscillation_refinement_requested
+
+  INTEGER FUNCTION next_newton_iteration() RESULT(next_ir)
+    ! Only a purely scheduled NR refinement continues the current Newton sequence.
+    next_ir = ir + 1
+    IF (oscillation_refinement_requested()) next_ir = 1
+  END FUNCTION next_newton_iteration
+
   LOGICAL FUNCTION newton_mesh_refinement_requested() RESULT(requested)
-    requested = adapt%adaptivity .AND. ( &
-         (adapt%osc_adapt .AND. max_osc > adapt%osc_tol) .OR. &
-         (adapt%NR_adapt .AND. MOD(ir,adapt%freq_NR_adapt) == 0))
+    requested = oscillation_refinement_requested() .OR. &
+         (adapt%adaptivity .AND. adapt%NR_adapt .AND. MOD(ir,adapt%freq_NR_adapt) == 0)
   END FUNCTION newton_mesh_refinement_requested
 
   SUBROUTINE exit_if_restart_complete()
@@ -878,6 +1220,13 @@ CONTAINS
 
     IF (time%legacy_input) THEN
        finished = it > nts
+       IF (.NOT.finished .AND. adaptive_diffusion_active()) THEN
+          time%dt = time%dt_next
+          ! A new target and each rollback to its checkpoint start at stage iteration zero.
+          IF (ALLOCATED(diffusion_checkpoint) .AND. time%it == 0) diffusion_attempt_start_dt = time%dt
+          time%t_target = time%t + time%dt
+          IF (time%t_target <= time%t) ERROR STOP 'Pseudo-timestep cannot advance the clock'
+       ENDIF
        RETURN
     ENDIF
 
@@ -942,7 +1291,8 @@ CONTAINS
   END SUBROUTINE update_heating_for_step
 
 #ifdef PARALL
-  SUBROUTINE domain_decomposition()
+  SUBROUTINE domain_decomposition(write_partitions)
+    LOGICAL, OPTIONAL, INTENT(IN) :: write_partitions
     IF(MPIvar%glob_size .GT. 1) THEN
        ! split the mesh
        
@@ -952,6 +1302,10 @@ CONTAINS
       CALL split_mesh(MPIvar%glob_size, 3 , .FALSE.)
       CALL mesh_preprocess(ierr)
 
+      ! The repaired mesh is saved with the solution. Keep the input partitions intact.
+      IF (PRESENT(write_partitions)) THEN
+         IF (.NOT.write_partitions) RETURN
+      ENDIF
       WRITE (nid, *) MPIvar%glob_id + 1
       WRITE (npr, *) MPIvar%glob_size
       h5_filename = TRIM(ADJUSTL(mesh_name)) // '_' // TRIM(ADJUSTL(nid)) // '_' // TRIM(ADJUSTL(npr)) // '.h5'
@@ -1073,27 +1427,154 @@ CONTAINS
          rho_pinch_model_max=transport_model_input%rho_pinch_model_max, rho_pinch_edge_width=transport_model_input%rho_pinch_edge_width, &
          rho_blend_width=transport_model_input%rho_blend_width, diff_n_min_phys=transport_model_input%diff_n_min_phys, &
          diff_u_min_phys=transport_model_input%diff_u_min_phys, diff_e_min_phys=transport_model_input%diff_e_min_phys, &
-         diff_ee_min_phys=transport_model_input%diff_ee_min_phys)
+         diff_ee_min_phys=transport_model_input%diff_ee_min_phys, &
+         transport_1d_relaxation=transport_model_input%transport_1d_relaxation, &
+         band_equations=transport_model_input%band_equations, band_diff_phys=transport_model_input%band_diff_phys, &
+         band_center=transport_model_input%band_center, band_width=transport_model_input%band_width, &
+         band_transition_width=transport_model_input%band_transition_width, &
+         diffusion_coordinate=transport_model_input%diffusion_coordinate, &
+         far_sol_min_phys=transport_model_input%far_sol_min_phys, &
+         far_sol_start=transport_model_input%far_sol_start, far_sol_width=transport_model_input%far_sol_width, &
+         far_sol_pfr_scale=transport_model_input%far_sol_pfr_scale)
     CALL fs_transport%build_profiles(transport_model_1d%config%transport_region_policy)
     CALL transport_model_1d%update_from_flux_surfaces(fs_transport)
+    IF (MPIvar%glob_id == 0 .AND. transport_model_1d%config%transport_1d_relaxation < 1.d0) &
+         WRITE(6,'(A,F8.5,A,ES12.4)') 'Transport profile relaxation: alpha=', &
+         transport_model_1d%config%transport_1d_relaxation, '; max relative coefficient defect=', &
+         MAXVAL(transport_model_1d%profile_relative_defect)
   END SUBROUTINE update_reduced_transport_profiles
 
-  SUBROUTINE adaptivity(preserve_history, accepted)
-#ifdef WITH_PASTIX
-    USE solve_pastix, only: terminate_mat_PASTIX
+  SUBROUTINE check_startup_mesh()
+    USE adaptivity_field, ONLY: clear_repair_field
+    TYPE(native_mesh_data) :: grid
+    TYPE(solver_status_t) :: status
+    TYPE(Mesh_type), POINTER :: donor
+    REAL*8 :: length_scale
+    INTEGER :: counts(3)
+    REAL*8, ALLOCATABLE :: donor_xy(:,:)
+    INTEGER, ALLOCATABLE :: donor_cells(:,:)
+    REAL*8, POINTER :: donor_u(:),donor_q(:)
+
+    ! The original full mesh is still available after initial partitioning.
+    donor => Mesh
+    length_scale = phys%lscale
+#ifdef PARALL
+    IF (MPIvar%glob_size > 1) THEN
+       donor => Mesh_glob
+       length_scale = 1.d0  ! domain_decomposition keeps this copy in metres
+    ENDIF
 #endif
+    counts = 0
+    IF (MPIvar%glob_id == 0) THEN
+       CALL prepare_startup_mesh(donor%X*length_scale,donor%T,donor%Tb,donor%boundaryFlag,grid,status)
+       IF (ALLOCATED(grid%xy)) counts = [SIZE(grid%xy,1),SIZE(grid%cells,1),SIZE(grid%flags)]
+       IF (.NOT.adapt%adaptivity) CALL clear_repair_field()
+    ENDIF
+#ifdef PARALL
+    CALL agree_solver_status(status)
+    CALL MPI_BCAST(counts,3,MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+#endif
+    CALL stop_on_solver_failure(status,'Startup magnetic check')
+    IF (counts(1) == 0) RETURN
+
+    IF (nb_args == 2) THEN
+       donor_cells = donor%T
+       donor_xy = donor%X*length_scale
+#ifdef PARALL
+       CALL gather_solution(Mesh,Mesh%Nnodesperelem,u_in=sol%u,q_in=sol%q,u_glob=donor_u,q_glob=donor_q)
+#else
+       ALLOCATE(donor_u,source=sol%u)
+       ALLOCATE(donor_q,source=sol%q)
+#endif
+    ENDIF
+    CALL install_startup_mesh(grid,counts)
+    IF (nb_args == 2) THEN
+       CALL transfer_startup_solution(donor_cells,donor_xy,donor_u,donor_q,grid%parents)
+       DEALLOCATE(donor_u,donor_q)
+    ENDIF
+    CALL initialize_magnetic_field()
+    CALL load_magnetic_field_Jtor()
+  END SUBROUTINE
+
+  SUBROUTINE install_startup_mesh(grid,counts)
+    TYPE(native_mesh_data), INTENT(INOUT) :: grid
+    INTEGER, INTENT(IN) :: counts(3)
+#ifdef PARALL
+    IF (MPIvar%glob_id /= 0) THEN
+       ALLOCATE(grid%xy(counts(1),2),grid%cells(counts(2),refElPol%Nnodes2D), &
+            grid%boundaries(counts(3),refElPol%Nfacenodes),grid%flags(counts(3)),grid%parents(counts(2)))
+    ENDIF
+    CALL MPI_BCAST(grid%xy,SIZE(grid%xy),MPI_REAL8,0,MPI_COMM_WORLD,ierr)
+    CALL MPI_BCAST(grid%cells,SIZE(grid%cells),MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+    CALL MPI_BCAST(grid%boundaries,SIZE(grid%boundaries),MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+    CALL MPI_BCAST(grid%parents,SIZE(grid%parents),MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+    CALL MPI_BCAST(grid%flags,SIZE(grid%flags),MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+#endif
+    CALL free_before_adaptivity()
+    CALL free_mesh()
+    Mesh%Nnodes = counts(1)
+    Mesh%Nelems = counts(2)
+    Mesh%Nextfaces = counts(3)
+    ALLOCATE(Mesh%X,source=grid%xy/phys%lscale)
+    ALLOCATE(Mesh%T,source=grid%cells)
+    ALLOCATE(Mesh%Tb,source=grid%boundaries)
+    ALLOCATE(Mesh%boundaryFlag,source=grid%flags)
+    Mesh%xmin = MINVAL(Mesh%X(:,1))
+    Mesh%xmax = MAXVAL(Mesh%X(:,1))
+    Mesh%ymin = MINVAL(Mesh%X(:,2))
+    Mesh%ymax = MAXVAL(Mesh%X(:,2))
+    CALL mesh_preprocess_serial(ierr)
+    IF (ierr == 0) ERROR STOP 'Invalid repaired startup mesh connectivity'
+#ifdef PARALL
+    CALL domain_decomposition(write_partitions=.FALSE.)
+#endif
+    DEALLOCATE(mkelms)
+    ALLOCATE(mkelms(Mesh%Nelems),source=.FALSE.)
+  END SUBROUTINE
+
+  SUBROUTINE transfer_startup_solution(donor_cells,donor_xy,donor_u,donor_q,parents)
+    INTEGER, INTENT(IN) :: donor_cells(:,:),parents(:)
+    REAL*8, INTENT(IN) :: donor_xy(:,:)
+    REAL*8, POINTER, INTENT(IN) :: donor_u(:),donor_q(:)
+    TYPE(mesh_transfer_t) :: transfer
+    TYPE(solver_status_t) :: status
+#ifdef PARALL
+    CALL transfer%build(donor_cells,donor_xy,Mesh%T,Mesh%X*phys%lscale,parents(Mesh%loc2glob_el))
+#else
+    CALL transfer%build(donor_cells,donor_xy,Mesh%T,Mesh%X*phys%lscale,parents)
+#endif
+    CALL transfer%apply_to_pointers(donor_u,sol%u,donor_q,sol%q)
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    IF (adapt%limit_transfer) THEN
+       CALL limit_transferred_state(sol%u,sol%q,status)
+       CALL stop_on_solver_failure(status,'Startup solution transfer')
+    ENDIF
+#endif
+    DEALLOCATE(sol%u_tilde,sol%u_tilde0)
+    ALLOCATE(sol%u_tilde(phys%neq*Mesh%Nfaces*Mesh%Nnodesperface))
+    CALL extractFaceSolution()
+    ALLOCATE(sol%u_tilde0,source=sol%u_tilde)
+  END SUBROUTINE
+
+  SUBROUTINE adaptivity(preserve_history, accepted, status)
+    USE field_repair, ONLY: field_repair_exhausted
 #ifdef WITH_PETSC
-    USE solve_petsc, only: terminate_PETSC, FinalizePETSC
-#endif
-#ifdef WITH_PSBLAS
-    USE solve_psblas, only: terminate_PSBLAS
+    USE solve_petsc, only: FinalizePETSC
 #endif
     TYPE(accepted_step_state_t), OPTIONAL, INTENT(INOUT) :: accepted
     LOGICAL, OPTIONAL, INTENT(IN) :: preserve_history
+    TYPE(solver_status_t), OPTIONAL, INTENT(OUT) :: status
+    TYPE(solver_status_t) :: adaptation_status
     TYPE(mesh_transfer_t) :: transfer
     INTEGER :: field_frame
+    LOGICAL :: keep_donor
 
+    IF (PRESENT(status)) status = solver_status_t()
     IF (PRESENT(accepted)) CALL accepted%capture_mesh()
+    IF (ALLOCATED(diffusion_checkpoint)) THEN
+       CALL diffusion_checkpoint%capture_mesh()
+       diffusion_stage_clean = .FALSE.
+    ENDIF
     CALL reset_timestep_growth()
     CALL predictor_history%clear()
     field_frame = time%it
@@ -1104,7 +1585,7 @@ CONTAINS
        CALL system_CLOCK(timing%cks1, timing%clock_rate1)
     END IF
 
-    IF(restart_adapt .AND. time%legacy_input) THEN
+    IF(restart_adapt .AND. time%legacy_input .AND. time%mode /= 'adaptive') THEN
        time%t = time%t + time%dt
        time%it = time%it + 1
        time%ik = time%ik + 1
@@ -1125,8 +1606,39 @@ CONTAINS
     Mesh_prec%X = Mesh_prec%X*phys%lscale
 
     ! Free elmat, mat, magnetic field, Jtor, puff (to save some memory for the adaptivity)
-    CALL free_before_adaptivity()
-    CALL adaptively_refine_mesh(mesh_name,count_adapt,order)
+    ! Keep derived state available when a candidate can be rejected.
+    keep_donor = input%field_direction_from_element_flux .OR. adapt%max_elements>0 .OR. adapt%align_mesh .OR. uses_gradient_sizing(adapt%evaluator)
+    IF (.NOT.keep_donor) CALL free_before_adaptivity()
+    CALL adaptively_refine_mesh(mesh_name,count_adapt,order,adaptation_status)
+    IF (adaptation_status%outcome /= solve_success) THEN
+       Mesh%X = Mesh%X/phys%lscale
+       Mesh_prec%X = Mesh_prec%X/phys%lscale
+       count_adapt = count_adapt-1
+       IF (restart_adapt .AND. time%legacy_input .AND. time%mode /= 'adaptive') THEN
+          time%t = time%t-time%dt
+          time%it = time%it-1
+          time%ik = time%ik-1
+          sol%Nt = sol%Nt-1
+       ENDIF
+       IF (utils%timing) THEN
+          CALL cpu_TIME(timing%tpe1)
+          CALL system_CLOCK(timing%cke1, timing%clock_rate1)
+          timing%runtadapt = timing%runtadapt + (timing%cke1-timing%cks1)/REAL(timing%clock_rate1)
+          timing%cputadapt = timing%cputadapt + timing%tpe1-timing%tps1
+       ENDIF
+       IF (MPIvar%glob_id == 0) WRITE(*,*) TRIM(adaptation_status%message), &
+            '; timestep=', time%it, ' Newton iteration=', ir
+       IF (PRESENT(status)) THEN
+          status = adaptation_status
+       ELSE
+          IF (adaptation_status%backend_code==field_repair_exhausted) RETURN
+          ! Between-step callers have already committed their output/history.
+          CALL stop_on_solver_failure(adaptation_status,'Periodic mesh adaptation')
+       ENDIF
+       RETURN
+    ENDIF
+    IF (keep_donor) CALL free_before_adaptivity()
+    CALL load_new_mesh_gmsh(order)
 
 
 #ifdef PARALL
@@ -1177,32 +1689,36 @@ CONTAINS
 #endif
     ENDIF
 
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    IF (adapt%limit_transfer) THEN
+       CALL limit_transferred_state(sol%u,sol%q,adaptation_status)
+       IF (adaptation_status%outcome /= solve_success) THEN
+          IF (PRESENT(status)) THEN
+             status = adaptation_status
+          ELSE
+             CALL stop_on_solver_failure(adaptation_status,'Adaptive transfer')
+          ENDIF
+          RETURN
+       ENDIF
+    ENDIF
+#endif
+
     ! Extract new trace solution
     CALL update_solution_arrays()
+    ir_check = 0  ! The projected checkpoint is the initial state on this mesh.
 
     ! Rescale back to adimensional values
     Mesh%X = Mesh%X/phys%lscale
     Mesh_prec%X = Mesh_prec%X/phys%lscale
 
-    ! restart to first ever iteration
-    matK%start = .TRUE.
-
-    IF (lssolver%sollib .EQ. 1) THEN
-#ifdef WITH_PASTIX
-       CALL terminate_mat_PASTIX()
-       ! MPI finalization
-#endif
-    ELSEIF (lssolver%sollib .EQ. 2) THEN
-#ifdef WITH_PSBLAS
-       CALL terminate_PSBLAS()
-#endif
-    ELSEIF (lssolver%sollib .EQ. 3) THEN
+    ! The failed linear solve may already have released its backend.
+    CALL discard_trial_linear_system()
 #ifdef WITH_PETSC
-       CALL terminate_PETSC()
+    IF (lssolver%sollib == 3) THEN
        CALL FinalizePETSC()
        CALL InitPETSC()
-#endif
     ENDIF
+#endif
 
     CALL rebuild_mesh_solver_state(field_frame)
 
@@ -1210,12 +1726,13 @@ CONTAINS
     errNR_adapt = 1e10
     CALL seed_divergence_checkpoint()
     IF(restart_adapt) THEN
-       IF (time%legacy_input) THEN
+       IF (time%legacy_input .AND. time%mode /= 'adaptive') THEN
           time%t = time%t - time%dt
           time%it = time%it - 1
           time%ik = time%ik - 1
           sol%Nt = sol%Nt - 1
        ENDIF
+       time%bdf_start_step = time%ik-1
        restart_adapt = .FALSE.
     ENDIF
 
@@ -1260,6 +1777,9 @@ CONTAINS
 
     ! Re-Compute first equation (definition of the gradient)
     CALL HDG_precalculatedfirstequation()
+#ifndef TOR3D
+    CALL hdg_residual%invalidate_mesh()
+#endif
 
   END SUBROUTINE rebuild_mesh_solver_state
 
@@ -1276,15 +1796,6 @@ CONTAINS
 
     NULLIFY(phys%B, phys%magnetic_flux, phys%Bperturb, phys%magnetic_psi, phys%Jtor, phys%omega, phys%q_cyl)
     NULLIFY(phys%external_heating_ions, phys%external_heating_electrons)
-    IF (ALLOCATED(phys%diff_nn_Vol)) DEALLOCATE(phys%diff_nn_Vol)
-    IF (ALLOCATED(phys%diff_nn_Fac)) DEALLOCATE(phys%diff_nn_Fac)
-    IF (ALLOCATED(phys%diff_nn_Bou)) DEALLOCATE(phys%diff_nn_Bou)
-    IF (ALLOCATED(phys%v_nn_Vol)) DEALLOCATE(phys%v_nn_Vol)
-    IF (ALLOCATED(phys%v_nn_Fac)) DEALLOCATE(phys%v_nn_Fac)
-    IF (ALLOCATED(phys%v_nn_Bou)) DEALLOCATE(phys%v_nn_Bou)
-    IF (ALLOCATED(Mesh%Xg)) DEALLOCATE(Mesh%Xg)
-    IF (ALLOCATED(Mesh%Xgf)) DEALLOCATE(Mesh%Xgf)
-    IF (ALLOCATED(Mesh%Xgb)) DEALLOCATE(Mesh%Xgb)
     CALL free_el_mat()
     CALL free_mat()
   ENDSUBROUTINE free_before_adaptivity
@@ -1315,8 +1826,8 @@ CONTAINS
 
     IF (MPIvar%glob_id .EQ. 0) THEN
        WRITE (6, '(" * ", 60("-"), "*")')
-       WRITE (6, '(" * Time (adimensional) = ", E12.5, 27X, " *")') time%t
-       WRITE (6, '(" * Dt (adimensional)        = ", E12.5, 27X, " *")') time%dt
+       WRITE (6, '(" * Time [s] = ", ES16.8, 32X, " *")') time%t*simpar%refval_time
+       WRITE (6, '(" * Dt   [s] = ", ES16.8, 32X, " *")') time%dt*simpar%refval_time
        WRITE (6, '(" * ", 45("^"), 14X, " *")')
        WRITE (6, '(" * ", 10("_"), "      Minimum   ", 4X, "     Maximum   ", 14X, " *")')
        DO ieq = 1, phys%npv
@@ -1345,6 +1856,7 @@ CONTAINS
     INTEGER, INTENT(IN)                  :: it
     LOGICAL, INTENT(IN)                  :: convNR, convT
     CHARACTER(LEN=20)                 :: Num
+    CHARACTER(LEN=48)                 :: debug_suffix
     INTEGER                             :: l, i, output_step
 
     ! At the beginning, the save name is the mesh name..
@@ -1388,6 +1900,10 @@ CONTAINS
 #endif
     ! Complete the save name: if not converged the NR, I put NR + the iteration number
     IF (.NOT. convNR) THEN
+       IF (switch%saveNR_debug) THEN
+          WRITE(debug_suffix,'(A,I0.4,A,I0.4)') '_', time%it, '_REF', count_adapt
+          save_name = TRIM(save_name)//TRIM(debug_suffix)
+       ENDIF
        WRITE (Num, "(I0.4)") it
        save_name = TRIM(save_name)//"_NR"//TRIM(Num)
     END IF
@@ -1400,9 +1916,6 @@ CONTAINS
        save_name = TRIM(save_name)//"_"//TRIM(Num)
     END IF
 
-    IF (switch%decoup) THEN
-       save_name = TRIM(ADJUSTL(save_name))//'_UNCP'
-    ENDIF
 
     ! Add "Sol_"
 #ifdef TOR3D
@@ -1515,6 +2028,11 @@ CONTAINS
     uiter = sol%u0(:, 1)
   ENDSUBROUTINE update_uiter
 
+  SUBROUTINE update_newton_reference()
+    ! Allocatable assignment also resizes the reference after remeshing.
+    uiter = sol%u
+  END SUBROUTINE update_newton_reference
+
   SUBROUTINE update_uiter_qiter_best(uiter_best, qiter_best, u, q)
     REAL*8, POINTER, INTENT(INOUT) :: uiter_best(:), qiter_best(:)
     REAL*8, INTENT(IN)           :: u(:), q(:)
@@ -1535,11 +2053,49 @@ CONTAINS
     qiter_best = q
   ENDSUBROUTINE update_uiter_qiter_best
 
-  LOGICAL FUNCTION physical_solution_is_admissible(u) RESULT(valid)
-    REAL*8, INTENT(IN) :: u(:)
-    INTEGER :: point, element, offset, nodes_per_element
+  INTEGER FUNCTION checked_neutral_component() RESULT(component)
+    component = 0
+    IF (numer%check_neutral_positivity .AND. phys%idx_rhon_eq>0 .AND. phys%idx_rhon_eq<=phys%neq) &
+         component = phys%idx_rhon_eq
+  END FUNCTION checked_neutral_component
+
+  LOGICAL FUNCTION nonnegative_neutral_samples(nodal,volume) RESULT(valid)
+    REAL*8, INTENT(IN) :: nodal(:),volume(:)
+    valid = finite_solver_values(nodal) .AND. finite_solver_values(volume)
+    IF (valid) valid = ALL(nodal>=0.d0) .AND. ALL(volume>=0.d0)
+  END FUNCTION nonnegative_neutral_samples
+
+  LOGICAL FUNCTION local_neutrals_are_admissible(u) RESULT(valid)
+    REAL*8, CONTIGUOUS, TARGET, INTENT(IN) :: u(:)
+    REAL*8, POINTER :: volume_shape(:,:), state(:,:,:), nodal(:)
+    INTEGER :: neutral, nodes, cells, cell
+
+    valid = .TRUE.
+    neutral = checked_neutral_component()
+    IF (neutral==0) RETURN
+#ifdef TOR3D
+    volume_shape => refElTor%N3D
+#else
+    volume_shape => refElPol%N2D
+#endif
+    nodes = SIZE(volume_shape,2)
+    cells = SIZE(u)/(phys%neq*nodes)
+    state(1:phys%neq,1:nodes,1:cells) => u
+    DO cell=1,cells
 #ifdef PARALL
-    INTEGER :: ierr_valid
+       IF (Mesh%ghostElems(MOD(cell-1,Mesh%Nelems)+1)/=0) CYCLE
+#endif
+       nodal => state(neutral,:,cell)
+       valid = nonnegative_neutral_samples(nodal,MATMUL(volume_shape,nodal))
+       IF (.NOT.valid) RETURN
+    ENDDO
+  END FUNCTION local_neutrals_are_admissible
+
+  LOGICAL FUNCTION physical_solution_is_admissible(u) RESULT(valid)
+    REAL*8, CONTIGUOUS, INTENT(IN) :: u(:)
+    INTEGER :: point, offset, nodes_per_element
+#ifdef PARALL
+    INTEGER :: element, ierr_valid
 #endif
 #ifdef TEMPERATURE
     REAL*8 :: kinetic, thermal, roundoff
@@ -1580,15 +2136,8 @@ CONTAINS
           ENDIF
        ENDIF
 #endif
-#ifdef NEUTRAL
-       IF (adapt%check_neutral_positivity .AND. phys%idx_rhon_eq .GT. 0 .AND. phys%idx_rhon_eq .LE. phys%neq) THEN
-          IF (.NOT. (u(offset+phys%idx_rhon_eq) .GE. 0.d0)) THEN
-             valid = .FALSE.
-             EXIT
-          ENDIF
-       ENDIF
-#endif
     ENDDO
+    IF (valid) valid = local_neutrals_are_admissible(u)
 #ifdef PARALL
     ! Physical admissibility is local, unlike the already global NR error.
     CALL MPI_ALLREDUCE(MPI_IN_PLACE,valid,1,MPI_LOGICAL,MPI_LAND,MPI_COMM_WORLD,ierr_valid)
@@ -1596,15 +2145,24 @@ CONTAINS
   END FUNCTION physical_solution_is_admissible
 
   SUBROUTINE seed_divergence_checkpoint()
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    TYPE(solver_status_t) :: status
+#endif
     IF (.NOT. (adapt%adaptivity .AND. adapt%div_adapt)) RETURN
     divergence_checkpoint_available = physical_solution_is_admissible(sol%u)
+#if defined(TEMPERATURE) && !defined(TOR3D)
+    IF (divergence_checkpoint_available .AND. phys%neq >= 4) THEN
+       CALL check_temperature_exchange_domain(status)
+       divergence_checkpoint_available = status%outcome == solve_success
+    ENDIF
+#endif
     physical_iterate_valid = divergence_checkpoint_available
     errNR_adapt = HUGE(1.d0)
     ir_adapt = 0
     IF (divergence_checkpoint_available) THEN
        CALL update_uiter_qiter_best(uiter_best,qiter_best,sol%u,sol%q)
     ELSEIF (MPIvar%glob_id .EQ. 0) THEN
-       WRITE(*,*) 'Recovery checkpoint unavailable: initial/projected state is not physically admissible.'
+       WRITE(*,*) 'Recovery checkpoint unavailable: initial/projected state is inadmissible or its source is unevaluable.'
     ENDIF
   END SUBROUTINE seed_divergence_checkpoint
 
@@ -1663,6 +2221,7 @@ CONTAINS
     ! Time history and feedback state stay intact for the same timestep.
     sol%u = uiter_best
     sol%q = qiter_best
+    CALL transport_model_1d%reset_profile_history()
     CALL update_uconv_qconv(sol%u, sol%q)
     prepared = .TRUE.
   END FUNCTION prepare_divergence_refinement
@@ -1714,6 +2273,7 @@ CONTAINS
     ALLOCATE (sol%q_conv(SIZE(sol%q)))
     sol%u0 = 0.
     sol%u0(:, 1) = sol%u
+    time%bdf_start_step = time%ik
     uiter = sol%u
     uiter_best = sol%u
     qiter_best = sol%q
@@ -1730,6 +2290,7 @@ CONTAINS
     ENDIF
     sol%u0 = 0.
     sol%u0(:, 1) = u
+    time%bdf_start_step = time%ik
   ENDSUBROUTINE update_u0
 
   SUBROUTINE update_uconv_qconv(u_conv, q_conv)
@@ -1747,7 +2308,8 @@ CONTAINS
   ENDSUBROUTINE update_uconv_qconv
 
   SUBROUTINE update_dumpnr()
-    numer%dumpnr = numer%dumpnr_min+(numer%dumpnr_max-numer%dumpnr_min)/2.*(1+TANH((ir-numer%dumpnr_n0)/numer%dumpnr_width))
+    numer%dumpnr = numer%dumpnr_min+(numer%dumpnr_max-numer%dumpnr_min)/2.* &
+         (1+TANH((ir-numer%dumpnr_n0)/numer%dumpnr_width))
   ENDSUBROUTINE update_dumpnr
 
    SUBROUTINE update_delta_te(te,rho_poloidal)
@@ -1816,7 +2378,7 @@ ENDSUBROUTINE update_delta_te
        ! Load the mesh file from gmsh input or h5
        
       mesh_flip = 1
-      IF((switch%testcase .GE. 60) .AND. (switch%testcase .LE. 80)) mesh_flip = 0
+      IF((switch%testcase .GE. 60) .AND. (switch%testcase .LT. 80)) mesh_flip = 0
       CALL resolve_input_filename(mesh_input_name, '.msh', mesh_filename, ierr)
       IF (ierr /= 0) THEN
          IF (MPIvar%glob_id == 0) WRITE(*,*) 'Mesh input file not found: ', TRIM(mesh_filename)
@@ -1844,9 +2406,8 @@ ENDSUBROUTINE update_delta_te
       IF ((switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80)) THEN
          Mesh%X(:,1) = Mesh%X(:,1) - geom%R0
       END IF
-      IF (adapt%shockcp_adapt .GT. 0) THEN
-         gmsh_filename = mesh_filename
-         CALL copy_file(gmsh_filename,"./res/temp.msh")
+      IF (adapt%shockcp_adapt .GT. 0 .AND. MPIvar%glob_id == 0) THEN
+         CALL copy_file(mesh_filename,"./res/temp.msh")
       ENDIF
        
     ENDIF
@@ -1913,7 +2474,7 @@ ENDSUBROUTINE update_delta_te
     REAL*8, ALLOCATABLE :: previous_history(:,:)
     LOGICAL :: retain_history
 
-    retain_history = .NOT. time%legacy_input .OR. switch%ME
+    retain_history = .NOT. time%legacy_input .OR. switch%ME .OR. time%mode == 'adaptive'
     IF (PRESENT(preserve_history)) retain_history = retain_history .OR. preserve_history
 
     IF(retain_history .OR. .NOT. ((adapt%NR_adapt) .AND. (MOD(ir,adapt%freq_NR_adapt) .EQ. 0))) THEN
@@ -1956,6 +2517,7 @@ ENDSUBROUTINE update_delta_te
 
     n_history = 1
     IF (retain_history) n_history = SIZE(previous_history,2)
+    IF (.NOT. retain_history) time%bdf_start_step = time%ik-1
     DO history_id = 1, n_history
 #ifdef PARALL
        CALL gather_solution(Mesh_in=Mesh_prec, Nnodesperelem=Mesh_prec%Nnodesperelem, &
@@ -1969,30 +2531,136 @@ ENDSUBROUTINE update_delta_te
     ENDDO
   END SUBROUTINE project_saved_history
 
-  SUBROUTINE reduce_diffusion()
+  SUBROUTINE begin_diffusion_stage()
+    ! Called only after steady convergence and after shifting the BDF history.
+    IF (ALLOCATED(diffusion_checkpoint)) THEN
+       DEALLOCATE(diffusion_checkpoint)
+       IF (diffusion_stage_clean) THEN
+          clean_diffusion_stages = clean_diffusion_stages+1
+       ELSE
+          clean_diffusion_stages = 0
+       ENDIF
+       IF (clean_diffusion_stages >= 2) THEN
+          diffusion_decrement = MIN(1.d0-switch%diffred,1.25d0*diffusion_decrement)
+          clean_diffusion_stages = 0
+       ENDIF
+    ELSE
+       diffusion_decrement = 1.d0-switch%diffred
+    ENDIF
+    ALLOCATE(diffusion_checkpoint)
+    CALL diffusion_checkpoint%capture()
+    converged_diffusion = phys%diff_n
+    stage_restart_adapt = restart_adapt
+    diffusion_stage_clean = .TRUE.
+    CALL reduce_diffusion(1.d0-diffusion_decrement)
+  END SUBROUTINE begin_diffusion_stage
+
+  SUBROUTINE record_diffusion_attempt(accepted)
+    TYPE(accepted_step_state_t), INTENT(IN) :: accepted
+    REAL*8, PARAMETER :: gain = 0.05d0
+    REAL*8 :: elapsed, residual
+    INTEGER :: first, steps
+    LOGICAL :: time_gain, residual_gain
+
+    ! Only completed steps of this attempt have a time residual. The failed
+    ! trial and any residuals left over from a longer replay are outside this slice.
+    first = diffusion_checkpoint%steps + 1
+    steps = accepted%steps - diffusion_checkpoint%steps
+    IF (steps > 0) THEN
+       elapsed = accepted%clock%t - diffusion_checkpoint%clock%t
+       residual = MINVAL(sol%tres(first:accepted%steps))
+       time_gain = elapsed >= (1.d0+gain)*diffusion_progress%elapsed
+       residual_gain = residual <= (1.d0-gain)*diffusion_progress%residual
+       ! Update each reference on a significant gain so smaller gains can accumulate.
+       IF (time_gain) diffusion_progress%elapsed = elapsed
+       IF (residual_gain) diffusion_progress%residual = residual
+       IF (MPIvar%glob_id == 0) WRITE(6,'(A,ES13.5,A,ES13.5,A,I0,A,ES13.5,A,ES13.5)') &
+            'Diffusion attempt: D = ', phys%diff_n*simpar%refval_diffusion, ', starting dt [s] = ', &
+            diffusion_attempt_start_dt*simpar%refval_time, ', accepted steps = ', steps, &
+            ', advance [s] = ', elapsed*simpar%refval_time, ', best time residual = ', residual
+       IF (time_gain .OR. residual_gain) THEN
+          diffusion_progress%stalled_replays = 0
+          RETURN
+       ENDIF
+    ENDIF
+    IF (diffusion_progress%elapsed > 0.d0) &
+         diffusion_progress%stalled_replays = diffusion_progress%stalled_replays+1
+  END SUBROUTINE record_diffusion_attempt
+
+  LOGICAL FUNCTION diffusion_backoff_needed() RESULT(backoff)
+    backoff = .FALSE.
+    IF (.NOT.adaptive_diffusion_active()) RETURN
+    backoff = time%dt_next <= time%dt_min
+    IF (backoff .OR. .NOT.ALLOCATED(diffusion_checkpoint)) RETURN
+    backoff = diffusion_progress%stalled_replays >= 2 .AND. diffusion_decrement > switch%diffred_min_decrement
+  END FUNCTION diffusion_backoff_needed
+
+  SUBROUTINE restore_diffusion_checkpoint()
+    CALL rollback_time_step(diffusion_checkpoint)
+    CALL reset_timestep_growth()
+    restart_adapt = stage_restart_adapt
+  END SUBROUTINE restore_diffusion_checkpoint
+
+  LOGICAL FUNCTION retry_diffusion_stage(message) RESULT(retry)
+    CHARACTER(LEN=*), INTENT(OUT) :: message
+    REAL*8 :: smaller
+
+    retry = .FALSE.
+    IF (.NOT.ALLOCATED(diffusion_checkpoint)) THEN
+       message = 'Initial diffusion has no converged stage to retry from'
+       RETURN
+    ENDIF
+    IF (diffusion_decrement <= switch%diffred_min_decrement) THEN
+       WRITE(message,'(A,ES16.8,A)') 'Minimum diffusion decrement failed; last converged D = ', &
+            converged_diffusion*simpar%refval_diffusion, ' m^2/s'
+       RETURN
+    ENDIF
+    smaller = MAX(switch%diffred_min_decrement,0.5d0*diffusion_decrement)
+    ! Both targets are relative to the same converged diffusion.
+    CALL reduce_diffusion((1.d0-smaller)/(1.d0-diffusion_decrement))
+    ! The failed attempt already restored the fields and clock. The new target
+    ! also gets the timestep proposal saved at the previous converged diffusion.
+    time%dt_next = diffusion_checkpoint%clock%dt_next
+    diffusion_decrement = smaller
+    clean_diffusion_stages = 0
+    diffusion_stage_clean = .TRUE.
+    IF (MPIvar%glob_id == 0) WRITE(6,'(A,ES12.4,A,ES12.4,A)') &
+         'Retrying from converged diffusion with decrement ', smaller, ', pseudo-timestep ', &
+         time%dt_next*simpar%refval_time, ' s'
+    retry = .TRUE.
+    message = ''
+  END FUNCTION retry_diffusion_stage
+
+  SUBROUTINE reduce_diffusion(factor)
+    REAL*8, OPTIONAL, INTENT(IN) :: factor
+    REAL*8 :: multiplier
+    diffusion_progress = diffusion_progress_t()
+    ! Rates from the previous diffusion cannot predict a step at the new target.
+    CALL predictor_history%clear()
+    multiplier = switch%diffred
+    IF (PRESENT(factor)) multiplier = factor
     ! Update the diffusion, the elemental matrices and the solution
     IF (MPIvar%glob_id .EQ. 0) THEN
        WRITE (6, *) "************************************************"
-       WRITE (6, *) "Reducing diffusion: ", phys%diff_n*switch%diffred*simpar%refval_diffusion
+       WRITE (6, *) "Reducing diffusion: ", phys%diff_n*multiplier*simpar%refval_diffusion
 
 #ifdef KEQUATION
-       WRITE (6, *) "K diffusion min: ", phys%diff_k_min*switch%diffred*simpar%refval_diffusion
+       WRITE (6, *) "K diffusion min: ", phys%diff_k_min*multiplier*simpar%refval_diffusion
 #endif
        WRITE (6, *) "************************************************"
     END IF
-    phys%diff_n = phys%diff_n*switch%diffred
-    phys%diff_u = phys%diff_u*switch%diffred
+    phys%diff_n = phys%diff_n*multiplier
+    phys%diff_u = phys%diff_u*multiplier
 #ifdef TEMPERATURE
-    phys%diff_e = phys%diff_e*switch%diffred
-    phys%diff_ee = phys%diff_ee*switch%diffred
+    phys%diff_e = phys%diff_e*multiplier
+    phys%diff_ee = phys%diff_ee*multiplier
 #endif
 #ifdef VORTICITY
-    phys%diff_vort = phys%diff_vort*switch%diffred
-    phys%diff_pot = phys%diff_pot*switch%diffred
+    phys%diff_vort = phys%diff_vort*multiplier
+    phys%diff_pot = phys%diff_pot*multiplier
 #endif
 #ifdef KEQUATION
-    phys%diff_k_min = phys%diff_k_min*switch%diffred
-    phys%diff_k_max = phys%diff_k_max!*switch%diffred
+    phys%diff_k_min = phys%diff_k_min*multiplier
 #endif
   ENDSUBROUTINE reduce_diffusion
 

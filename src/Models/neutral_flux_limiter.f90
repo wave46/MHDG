@@ -8,7 +8,7 @@ MODULE neutral_flux_limiter
 
   TYPE, PUBLIC :: neutral_flux_limiter_config_t
      INTEGER :: tn_source = neutral_tn_source_invalid
-     REAL*8 :: fixed_tn = 0.d0
+     REAL*8 :: configured_tn = 0.d0
      REAL*8 :: mref = 0.d0
      REAL*8 :: epsilon = 0.d0
      REAL*8 :: fs_fraction = 1.d0

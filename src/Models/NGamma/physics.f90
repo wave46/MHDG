@@ -130,6 +130,28 @@ CONTAINS
 #endif
   END SUBROUTINE cons2phys
 
+  ! At one point, up is cons2phys(u). Columns follow the variable numbering
+  ! of u and up; rows are spatial derivatives in the units supplied by q.
+  PURE SUBROUTINE cons2phys_gradients(u,up,q,grad)
+    REAL*8, INTENT(IN) :: u(:), up(:), q(:,:)
+    REAL*8, INTENT(OUT) :: grad(:,:)
+    REAL*8 :: density, grad_density(SIZE(q,1))
+
+    grad(:,1) = q(:,1)
+    IF (switch%logrho) grad(:,1) = up(1)*q(:,1)
+    density = up(1)
+    grad_density = grad(:,1)
+    IF (switch%thresh/=0) THEN
+       IF (density<=numer%thr) grad_density = 0.d0
+       density = MAX(density,numer%thr)
+    END IF
+    grad(:,2) = (q(:,2)-up(2)*grad_density)/density
+    grad(:,3) = grad(:,2)/SQRT(phys%a)
+#ifdef NEUTRAL
+    grad(:,4) = MERGE(SIGN(1.d0,u(3))*q(:,3),0.d0,u(3)/=0.d0)
+#endif
+  END SUBROUTINE cons2phys_gradients
+
   ! ******************************
   ! Split diffusion terms
   ! ******************************
@@ -242,14 +264,14 @@ CONTAINS
     !*****************************
     ! No non-diagonal terms defined for this model
 
-    !    call computeIperDiffusion(xy, u, iperdiff)
+    !    call computeIperDiffusion(xy, iperdiff)
     !    d_iso(1, 1, :) = d_iso(1, 1, :)*iperdiff
     !    d_iso(2, 2, :) = d_iso(2, 2, :)*iperdiff
     !#ifdef NEUTRAL
     !    d_iso(3, 3, :) = d_iso(3, 3, :)*iperdiff
     !#endif
 
-    CALL computeIperDiffusion(xy, u, iperdiff)
+    CALL computeIperDiffusion(xy, iperdiff)
     d_iso(1, 1, :) = d_iso(1, 1, :) + iperdiff
     d_iso(2, 2, :) = d_iso(2, 2, :) + iperdiff
 
@@ -267,13 +289,12 @@ CONTAINS
   !*******************************************
   ! Compute local diffusion in points
   !*******************************************
-  SUBROUTINE computeIperDiffusion(X, u, ipdiff)
-    REAL*8, INTENT(IN)  :: X(:, :), u(:,:)
+  SUBROUTINE computeIperDiffusion(X, ipdiff)
+    REAL*8, INTENT(IN)  :: X(:, :)
     REAL*8, INTENT(OUT) :: ipdiff(:)
-    REAL*8              :: xcorn, ycorn,d,dref,maxamp
+    REAL*8              :: xcorn, ycorn
     REAL*8              :: rad(SIZE(X, 1))
-    REAL*8              :: h,rhog
-    INTEGER             :: g, opt
+    REAL*8              :: h
 
     ipdiff = 0.
 
@@ -304,24 +325,6 @@ CONTAINS
        ipdiff = 1 + numer%dc_coe*EXP(-(2*rad/h)**2)
     END IF
 
-    maxamp = 4.
-    opt = 2
-    IF (switch%limrho .EQ. 2 .AND. MINVAL(u(:,1)) .LT. numer%minrho) THEN
-       DO g = 1,SIZE(u,1)
-          rhog = u(g,1)
-          IF (rhog<0.) rhog=0.
-          IF (rhog<numer%minrho) THEN
-             d = numer%minrho-rhog ! 0 < d < minrho
-             IF (opt.EQ.1) THEN
-                dref = maxamp * d/numer%minrho  ! 0 < dref < maxamp
-                !			            ipdiff(g) = exp(dref) ! 1 < ipdiff(g) < exp(maxamp)
-                ipdiff(g) = ipdiff(g) + EXP(dref) - 1 ! 0 < ipdiff(g) < exp(maxamp)-1
-             ELSE IF (opt==2) THEN
-                ipdiff(g) = ipdiff(g) +  1./((1.-d/numer%minrho)*2+1./50.) - 1.
-             ENDIF
-          ENDIF
-       END DO
-    ENDIF
   END SUBROUTINE computeIperDiffusion
 
   ! ******************************
@@ -508,42 +511,6 @@ CONTAINS
 #endif
   END SUBROUTINE computeTauGaussPoints
 
-  SUBROUTINE computeTauGaussPoints_matrix(up, uc, b, n, xy, isext, iel, tau)
-    REAL*8, INTENT(in)  :: up(:), uc(:), b(:), n(:), xy(:), isext
-    REAL*8, INTENT(out) :: tau(:, :)
-    INTEGER, INTENT(in) :: iel
-    REAL*8              :: bn, bnorm
-    REAL*8              :: U1, U2, U3, U4
-    REAL*8              :: x, y
-
-    x = xy(1)
-    y = xy(2)
-
-    U1 = uc(1)
-    U2 = uc(2)
-    U3 = uc(3)
-    U4 = uc(4)
-
-    bn = dot_PRODUCT(b, n)
-    bnorm = NORM2(b)
-    !************************************
-    !
-    ! *****     CONVECTIVE PART  ********
-    !
-    !************************************
-    tau(1, 1) = ABS((uc(2)*bn)/uc(1))
-    tau(2, 2) = ABS((uc(2)*bn)/uc(1))
-    tau(3, 3) = ABS((uc(2)*bn)/uc(1))
-    tau(4, 4) = ABS((uc(2)*bn)/uc(1))
-
-    !************************************
-    !
-    ! *****     DIFFUSIVE PART  ********
-    !
-    !************************************
-    tau(1, 1) = tau(1, 1) + phys%diff_n
-    tau(2, 2) = tau(2, 2) + phys%diff_u
-  END SUBROUTINE computeTauGaussPoints_matrix
 
 
 END MODULE physics

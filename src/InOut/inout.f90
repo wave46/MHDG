@@ -15,6 +15,7 @@ MODULE in_out
   USE build_provenance, ONLY: solver_git_commit, solver_git_dirty, solver_build_id
   USE balance_diagnostics, ONLY: balance_diag, balance_diagnostics_mode_name
   USE GLOBALS
+  USE density_diagnostics_module, ONLY: density_diagnostics_available, save_density_diagnostics
   USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position
   USE MPI_OMP
   USE printutils
@@ -502,7 +503,7 @@ CONTAINS
   !**********************************************************************
   ! Save solution in HDF5 file format
   !**********************************************************************
-  SUBROUTINE HDF5_save_solution(fname)
+  SUBROUTINE HDF5_save_solution(fname, keep_existing)
 
 #ifdef PARALL
     USE communications, ONLY: gather_mesh, gather_solution, gather_additional, &
@@ -511,7 +512,8 @@ CONTAINS
     IMPLICIT NONE
 
     CHARACTER(LEN=*)        :: fname
-    CHARACTER(len=1000)     :: fname_complete
+    LOGICAL, OPTIONAL, INTENT(IN) :: keep_existing
+    CHARACTER(:), ALLOCATABLE :: fname_complete
     INTEGER(HID_T)          :: file_id, group_id1
     INTEGER                 :: ierr
 
@@ -534,6 +536,9 @@ CONTAINS
 
 #endif
 
+    ! Output may follow a remesh/rollback before the next transport update.
+    IF (switch%transport_1d) CALL transport_model_1d%prepare_diffusion_shapes()
+
 #ifdef TOR3D
     IF (MPIvar%glob_size .GT. 1) THEN
        WRITE (nip, *) MPIvar%ipol
@@ -549,7 +554,7 @@ CONTAINS
 
 #ifndef PARALL
     ! Create file
-    CALL HDF5_create(fname_complete, file_id, ierr)
+    CALL create_solution_file(fname_complete, file_id, ierr, keep_existing)
 
     ! Save simulation parameters
     CALL save_simulation_parameters()
@@ -653,20 +658,8 @@ CONTAINS
     CALL HDF5_integer_saving(group_id1,Mesh%Nnodes_toroidal,'Nnodes_toroidal')
     CALL HDF5_array1D_saving(group_id1,Mesh%toroidal,SIZE(Mesh%toroidal), 'toroidal')
 #endif
-    IF(ALLOCATED(Mesh%flag_elems_rho)) THEN
-       CALL HDF5_array1D_saving_int(group_id1,Mesh%flag_elems_rho,SIZE(Mesh%flag_elems_rho), 'flag_elems_rho')
-    ENDIF
     IF(ALLOCATED(Mesh%flag_elems_sc)) THEN
        CALL HDF5_array1D_saving_int(group_id1,Mesh%flag_elems_sc,SIZE(Mesh%flag_elems_sc), 'flag_elems_sc')
-    ENDIF
-    IF(ALLOCATED(Mesh%minrho_elems)) THEN
-       CALL HDF5_array1D_saving(group_id1,Mesh%minrho_elems,SIZE(Mesh%minrho_elems), 'minrho_elems')
-    ENDIF
-    IF(ALLOCATED(Mesh%sour_elems)) THEN
-       CALL HDF5_array1D_saving(group_id1,Mesh%sour_elems,SIZE(Mesh%sour_elems), 'sour_elems')
-    ENDIF
-    IF(ALLOCATED(Mesh%diff_elems)) THEN
-       CALL HDF5_array1D_saving(group_id1,Mesh%diff_elems,SIZE(Mesh%diff_elems), 'diff_elems')
     ENDIF
     IF(ALLOCATED(Mesh%scdiff_nodes)) THEN
        CALL HDF5_array2D_saving(group_id1,Mesh%scdiff_nodes,SIZE(Mesh%scdiff_nodes,1),SIZE(Mesh%scdiff_nodes,2), 'scdiff_nodes')
@@ -719,7 +712,7 @@ CONTAINS
     ! save to file
     IF (MPIvar%glob_id .EQ. 0) THEN
 
-       CALL HDF5_create(fname_complete, file_id, ierr)
+       CALL create_solution_file(fname_complete, file_id, ierr, keep_existing)
 
        IF (switch%steady .OR. switch%psdtime) THEN
           CALL HDF5_integer_saving(file_id,0,'it')
@@ -886,6 +879,7 @@ CONTAINS
       LOGICAL :: diagnostics_enabled
 
       diagnostics_enabled = balance_diag%has_values()
+      diagnostics_enabled = diagnostics_enabled .OR. (utils%line_integrated_density_diagnostics .AND. density_diagnostics_available)
 #if defined(NEUTRAL) && defined(TEMPERATURE)
       diagnostics_enabled = diagnostics_enabled .OR. &
            &switch%neutral_flux_limiter_save_2d
@@ -895,6 +889,7 @@ CONTAINS
       CALL HDF5_group_create('diagnostics', parent_id, diagnostics_id, &
            &ierr_local)
       CALL balance_diag%write_hdf5(diagnostics_id)
+      CALL save_density_diagnostics(diagnostics_id)
 #if defined(NEUTRAL) && defined(TEMPERATURE)
       IF (switch%neutral_flux_limiter_save_2d) THEN
          CALL save_neutral_flux_limiter_diagnostics(diagnostics_id, u_values, &
@@ -1043,6 +1038,7 @@ CONTAINS
 
       CALL HDF5_logical_saving(magnetic_group_id, input%compute_from_flux, &
            'compute_from_flux')
+      CALL HDF5_logical_saving(magnetic_group_id, input%field_direction_from_element_flux, 'field_direction_from_element_flux')
       CALL HDF5_logical_saving(magnetic_group_id, poloidal_field_fit%is_valid, &
            'field_fit_valid')
       CALL HDF5_real_saving(magnetic_group_id, poloidal_field_fit%alpha, &
@@ -1215,6 +1211,8 @@ CONTAINS
               &'impurity_concentrations')
       ENDIF
       CALL HDF5_logical_saving(group_id2, phys%apply_trim, 'apply_trim')
+      CALL HDF5_logical_saving(group_id2, phys%recycle_plasma_diffusion, 'recycle_plasma_diffusion')
+      CALL HDF5_logical_saving(group_id2, phys%bohm_momentum_always_include_diffusion, 'bohm_momentum_always_include_diffusion')
       CALL HDF5_real_saving(group_id2, phys%Zeff, 'Zeff')
       CALL HDF5_real_saving(group_id2, phys%Pohmic, 'ohmic_coeff')
       CALL HDF5_real_saving(group_id2, phys%Re_pump, 'recycling_pump')
@@ -1258,6 +1256,7 @@ CONTAINS
          CALL HDF5_real_saving(group_id2, phys%c_fli, 'c_fli')
          CALL HDF5_real_saving(group_id2, phys%c_fle, 'c_fle')
       ENDIF
+      CALL HDF5_string_saving(group_id2, phys%core_heat_conduction_mode, 'core_heat_conduction_mode')
       CALL HDF5_real_saving(group_id2, phys%T_fluxlim_maxi, 'T_fluxlim_maxi')
       CALL HDF5_real_saving(group_id2, phys%T_fluxlim_maxe, 'T_fluxlim_maxe')
       IF (switch%import_diffusion_1D) THEN 
@@ -1272,7 +1271,21 @@ CONTAINS
 
       ! Record the convergence/recovery policy; restart inputs select the new run's policy.
       CALL HDF5_group_create('adaptivity', group_id1, group_id2, ierr)
-      CALL HDF5_logical_saving(group_id2, adapt%check_neutral_positivity, 'check_neutral_positivity')
+      CALL HDF5_logical_saving(group_id2, numer%check_neutral_positivity, 'check_neutral_positivity')
+      CALL HDF5_logical_saving(group_id2, adapt%align_mesh, 'align_mesh')
+      CALL HDF5_real_saving(group_id2, adapt%alignment_max_stretch, 'alignment_max_stretch')
+      CALL HDF5_integer_saving(group_id2, adapt%evaluator, 'evaluator')
+      CALL HDF5_integer_saving(group_id2, adapt%max_boundary_repairs, 'max_boundary_repairs')
+      CALL HDF5_real_saving(group_id2, adapt%mesh_size_min, 'mesh_size_min')
+      CALL HDF5_real_saving(group_id2, adapt%mesh_size_max, 'mesh_size_max')
+      CALL HDF5_real_saving(group_id2, adapt%gradient_spacing_ratio, 'gradient_spacing_ratio')
+      IF (ALLOCATED(adapt%gradient_fields)) CALL HDF5_array1D_saving_int(group_id2,adapt%gradient_fields, &
+           SIZE(adapt%gradient_fields),'gradient_fields')
+      CALL HDF5_logical_saving(group_id2, adapt%velocity_local_sound, 'velocity_local_sound')
+      CALL HDF5_logical_saving(group_id2, adapt%limit_transfer, 'limit_transfer')
+      CALL HDF5_logical_saving(group_id2, adapt%repair_initial_mesh, 'repair_initial_mesh')
+      CALL HDF5_real_saving(group_id2, adapt%projection_recovery_distance_ratio, &
+           'projection_recovery_distance_ratio')
       CALL HDF5_group_close(group_id2, ierr)
 
       ! Create switches parameters group
@@ -1288,16 +1301,13 @@ CONTAINS
       CALL HDF5_logical_saving(group_id2, switch%ripple, 'Ripple')
       CALL HDF5_logical_saving(group_id2, switch%psdtime, 'psdtime')
       CALL HDF5_real_saving(group_id2, switch%diffred, 'diffred')
-      CALL HDF5_real_saving(group_id2, switch%diffmin, 'diffmin')
       CALL HDF5_integer_saving(group_id2, switch%shockcp, 'shockcp')
-      CALL HDF5_integer_saving(group_id2, switch%limrho, 'limrho')
       CALL HDF5_integer_saving(group_id2, switch%difcor, 'difcor')
       CALL HDF5_integer_saving(group_id2, switch%thresh, 'thresh')
       CALL HDF5_logical_saving(group_id2, switch%filter, 'filter')
-      CALL HDF5_logical_saving(group_id2, switch%decoup, 'decoup')
       CALL HDF5_logical_saving(group_id2, switch%ckeramp, 'ckeramp')
       CALL HDF5_logical_saving(group_id2, switch%saveNR, 'saveNR')
-      CALL HDF5_logical_saving(group_id2, switch%saveTau, 'saveTau')
+      IF (switch%saveNR_debug) CALL HDF5_logical_saving(group_id2, switch%saveNR_debug, 'saveNR_debug')
       CALL HDF5_logical_saving(group_id2, switch%fixdPotLim, 'fixdPotLim')
       CALL HDF5_logical_saving(group_id2, switch%dirivortcore, 'dirivortcore')
       CALL HDF5_logical_saving(group_id2, switch%dirivortlim, 'dirivortlim')
@@ -1319,18 +1329,24 @@ CONTAINS
       CALL HDF5_group_create('numerics', group_id1, group_id2, ierr)
       CALL HDF5_integer_saving(group_id2, numer%nrp, 'Max_number_of_NR_iterations')
       CALL HDF5_real_saving(group_id2, numer%tnr, 'NR_convergence_criterium')
+      CALL HDF5_string_saving(group_id2, TRIM(numer%newton_formulation), 'newton_formulation')
+      CALL HDF5_string_saving(group_id2, TRIM(numer%newton_convergence), 'newton_convergence')
+      CALL HDF5_real_saving(group_id2, numer%residual_atol, 'residual_atol')
+      CALL HDF5_real_saving(group_id2, numer%residual_rtol, 'residual_rtol')
+      CALL HDF5_array1d_saving(group_id2, numer%residual_scales, SIZE(numer%residual_scales), 'residual_scales')
       CALL HDF5_real_saving(group_id2, numer%ttm, 'Time_convergence_criterium')
       CALL HDF5_real_saving(group_id2, numer%div, 'Divergence_criterium')
       CALL HDF5_array1d_saving(group_id2, numer%tau, SIZE(numer%tau), 'Stabilization_parameter')
       CALL HDF5_real_saving(group_id2, numer%sc_coe, 'Shock_capturing_parameter')
       CALL HDF5_real_saving(group_id2, numer%sc_sen, 'Shock_capturing_sensibility')
-      CALL HDF5_real_saving(group_id2, numer%minrho, 'Value_of_rho_to_start_applying_limiting')
-      CALL HDF5_real_saving(group_id2, numer%so_coe, 'Source_coefficient_for_limiting_rho')
-      CALL HDF5_real_saving(group_id2, numer%df_coe, 'Diffusion_coefficient_for_limiting_rho')
       CALL HDF5_real_saving(group_id2, numer%dc_coe, 'Diffusion_coefficient_in_corners')
       CALL HDF5_real_saving(group_id2, numer%thr, 'Threshold_to_limit_rho')
       CALL HDF5_real_saving(group_id2, numer%thrpre, 'Threshold_to_limit_pressure')
       CALL HDF5_integer_saving(group_id2, numer%stab, 'Stabilization_type')
+      IF (numer%newton_positivity_backtracking) THEN
+         CALL HDF5_logical_saving(group_id2,.TRUE.,'newton_positivity_backtracking')
+         CALL HDF5_real_saving(group_id2,numer%newton_backtrack_min,'newton_backtrack_min')
+      ENDIF
       CALL HDF5_real_saving(group_id2, numer%dumpnr, 'dumping_factor_for_Newton_Raphson')
       CALL HDF5_integer_saving(group_id2, numer%ntor, 'Number_of_elements_in_the_toroidal_direction')
       CALL HDF5_integer_saving(group_id2, numer%ptor, 'Polynomial_degree_in_the_toroidal_direction')
@@ -1352,8 +1368,9 @@ CONTAINS
       CALL HDF5_real_saving(group_id2, time%t, 'Current_time')
       CALL HDF5_logical_saving(group_id2, .NOT. switch%steady .AND. .NOT. switch%psdtime, 'Physical_time_evolution')
       CALL HDF5_real_saving(group_id2, time%t*simpar%refval_time, 'Current_time_seconds')
+      IF (.NOT.time%legacy_input .OR. time%mode == 'adaptive') &
+           CALL HDF5_string_saving(group_id2, time%mode, 'Time_mode')
       IF (.NOT. time%legacy_input) THEN
-         CALL HDF5_string_saving(group_id2, time%mode, 'Time_mode')
          CALL save_equilibrium_position(group_id2)
          CALL save_time_step_state(group_id2)
       ENDIF
@@ -1383,6 +1400,42 @@ CONTAINS
     ENDSUBROUTINE save_simulation_parameters
 
   ENDSUBROUTINE HDF5_save_solution
+
+  SUBROUTINE create_solution_file(filename, file_id, ierr, keep_existing)
+    CHARACTER(:), ALLOCATABLE, INTENT(INOUT) :: filename
+    INTEGER(HID_T), INTENT(OUT) :: file_id
+    INTEGER, INTENT(OUT) :: ierr
+    LOGICAL, OPTIONAL, INTENT(IN) :: keep_existing
+    CHARACTER(:), ALLOCATABLE :: stem
+    CHARACTER(20) :: suffix
+    INTEGER :: repeat
+    LOGICAL :: exclusive, exists
+
+    exclusive = .FALSE.
+    IF (PRESENT(keep_existing)) exclusive = keep_existing
+    IF (.NOT. exclusive) THEN
+       CALL HDF5_create(filename, file_id, ierr)
+       RETURN
+    ENDIF
+
+    ! A timestep retry or predictor fallback can repeat the same step, mesh and NR.
+    stem = filename(:LEN(filename)-3) ! strip .h5
+    CALL H5open_f(ierr)
+    DO repeat = 0, HUGE(repeat)-1
+       IF (repeat > 0) THEN
+          WRITE(suffix,'(A,I0.4)') '_repeat', repeat
+          filename = stem//TRIM(suffix)//'.h5'
+       ENDIF
+       INQUIRE(FILE=filename, EXIST=exists)
+       IF (exists) CYCLE
+       CALL H5Fcreate_f(filename, H5F_ACC_EXCL_F, file_id, ierr)
+       IF (ierr == 0) RETURN
+       INQUIRE(FILE=filename, EXIST=exists)
+       IF (.NOT. exists) EXIT
+    ENDDO
+    WRITE(*,'(2A)') 'Could not create NR debug snapshot ', filename
+    ERROR STOP 1
+  END SUBROUTINE create_solution_file
 
   SUBROUTINE HDF5_load_mesh_from_solution(fname)
     !*************************************
@@ -1996,7 +2049,9 @@ CONTAINS
        CALL H5Lexists_f(group_id, 'time/Proposed_time_step_seconds', exists, ierr)
        IF (.NOT. exists) RETURN ! Old checkpoints retain the configured dt0 proposal.
        CALL read_checkpoint_real(group_id, 'time/Proposed_time_step_seconds', proposed_dt)
-       IF (.NOT. ieee_is_finite(proposed_dt) .OR. proposed_dt <= 0.d0) &
+       IF (.NOT. ieee_is_finite(proposed_dt)) &
+            CALL abort_on_checkpoint_error(-1, 'Saved proposed timestep must be finite and positive')
+       IF (proposed_dt <= 0.d0) &
             CALL abort_on_checkpoint_error(-1, 'Saved proposed timestep must be finite and positive')
        time%dt_next = proposed_dt/simpar%refval_time
        IF (time%dt_max > 0.d0) time%dt_next = MIN(time%dt_next,time%dt_max)
@@ -2271,8 +2326,15 @@ CONTAINS
     CALL H5Lexists_f(group_id, 'time/Current_time_step', exists, ierr)
     IF (exists) THEN
        CALL read_checkpoint_real(group_id, 'time/Current_time_step', saved_dt)
-       IF (.NOT. ieee_is_finite(saved_dt) .OR. saved_dt < 0.d0 .OR. (step > 0 .AND. saved_dt == 0.d0)) &
+       IF (.NOT. ieee_is_finite(saved_dt)) &
             CALL abort_on_checkpoint_error(-1, 'Checkpoint accepted timestep must be finite and positive')
+       IF (step > 0) THEN
+          IF (saved_dt <= 0.d0) &
+               CALL abort_on_checkpoint_error(-1, 'Checkpoint accepted timestep must be finite and positive')
+       ELSE
+          IF (saved_dt < 0.d0) &
+               CALL abort_on_checkpoint_error(-1, 'Checkpoint accepted timestep must be finite and positive')
+       ENDIF
        time%dt = saved_dt*saved_scale/simpar%refval_time
     ENDIF
     sol%Nt = step
@@ -2526,50 +2588,30 @@ CONTAINS
   ENDSUBROUTINE HDF5_save_vector_int
 
 
-  ! Define subroutine copy_file
   SUBROUTINE copy_file(source_file, destination_file)
+    USE iso_fortran_env, ONLY: int64
+    CHARACTER(*), INTENT(IN) :: source_file, destination_file
+    CHARACTER(1000) :: buffer
+    INTEGER(int64) :: bytes_left
+    INTEGER :: source_unit, destination_unit, chunk_size
 
-    USE GMSH_io_module, ONLY: get_unit
-
-    CHARACTER ( len = * ), INTENT(IN) :: source_file
-    CHARACTER ( len = * ), INTENT(IN) :: destination_file
-    CHARACTER ( len = 255 ) :: temp_source_file
-    CHARACTER ( len = 255 ) :: temp_destination_file
-    CHARACTER ( len = 255 ) :: buffer
-    INTEGER :: unit_in, unit_out
-    INTEGER :: ios
-
-    temp_source_file = TRIM(ADJUSTL(source_file))
-    temp_destination_file = TRIM(ADJUSTL(destination_file))
-
-    CALL get_unit ( unit_in )
-    ! Open the source file for reading
-    OPEN(unit=unit_in, file=source_file, status='old', action='read', iostat=ios)
-    IF (ios /= 0) THEN
-       PRINT *, "Error opening source file:", source_file
-       STOP
+    OPEN(NEWUNIT=source_unit, FILE=source_file, STATUS='old', ACTION='read', ACCESS='stream', FORM='unformatted')
+    INQUIRE(FILE=destination_file, NUMBER=destination_unit)
+    IF (destination_unit == source_unit) THEN
+       CLOSE(source_unit)
        RETURN
     END IF
 
-    CALL get_unit ( unit_out )
-    ! Open the destination file for writing
-    OPEN(unit=unit_out, file=destination_file, status='replace', action='write', iostat=ios)
-    IF (ios /= 0) THEN
-       PRINT *, "Error opening destination file:", destination_file
-       CLOSE(unit_in)
-       RETURN
-    END IF
-
-    ! Copy data from source to destination
-    DO
-       READ (unit_in, '(a)', iostat = ios ) buffer
-       IF (ios /= 0) EXIT ! Exit loop when end of file is reached
-       WRITE(unit_out, '(a)') buffer(1:100)
+    OPEN(NEWUNIT=destination_unit, FILE=destination_file, STATUS='replace', ACTION='write', ACCESS='stream', FORM='unformatted')
+    INQUIRE(UNIT=source_unit, SIZE=bytes_left)
+    DO WHILE (bytes_left > 0)
+       chunk_size = INT(MIN(bytes_left, INT(LEN(buffer), int64)))
+       READ(source_unit) buffer(:chunk_size)
+       WRITE(destination_unit) buffer(:chunk_size)
+       bytes_left = bytes_left - chunk_size
     END DO
-
-    ! Close the files
-    CLOSE(unit_in)
-    CLOSE(unit_out)
+    CLOSE(source_unit)
+    CLOSE(destination_unit)
   ENDSUBROUTINE copy_file
 
 END MODULE in_out

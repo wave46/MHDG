@@ -158,6 +158,9 @@
         },
         "require_refinement": {
           "type": "boolean"
+        },
+        "require_diffusion_recovery": {
+          "type": "boolean"
         }
       }
     },
@@ -337,7 +340,8 @@
         "newton_check": {
           "enum": [
             "bounded",
-            "finite_only"
+            "finite_only",
+            "solver_tolerance"
           ]
         },
         "parameter_namelists": {

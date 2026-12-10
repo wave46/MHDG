@@ -7,8 +7,12 @@
 !*****************************************
 MODULE physics
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_quiet_nan, ieee_value
+  USE solver_status, ONLY: finite_solver_values
+  USE adimensionalization_module, ONLY: ion_mass_si, electron_mass_si, coulomb_logarithm
   USE globals
+  USE magnetic_geometry_state, ONLY: magnetic_equilibrium
   USE magnetic_field
+  USE smooth_transition, ONLY: smoothstep01, smoothstep01_derivative
   USE impurity_radiation_model, ONLY: init_impurity_radiation_model, &
        &adimensionalize_impurity_radiation_model, compute_impurity_cooling
   USE neutral_flux_limiter, ONLY: neutral_flux_limiter_config_t, &
@@ -16,13 +20,25 @@ MODULE physics
        &apply_neutral_perpendicular_operator, evaluate_neutral_flux_limiter, &
        &neutral_tn_source_ti, neutral_tn_source_fixed
   IMPLICIT NONE
+  PRIVATE :: abs_gradient
+  PRIVATE :: magnetic_equilibrium
+  PRIVATE :: smoothstep01, smoothstep01_derivative
+  PRIVATE :: exchange_collision_temperature, temperature_exchange_coefficient
+  PRIVATE :: finite_solver_values, ion_mass_si, electron_mass_si, coulomb_logarithm
 
   REAL*8, PARAMETER :: eirene_rate_te_min_phys = 1.d-1
+  REAL*8, PARAMETER, PRIVATE :: exchange_mass_ratio = electron_mass_si/ion_mass_si
+  ! Physical electron-temperature endpoints [eV] of the Ohmic source safeguard.
+  REAL*8, PARAMETER :: ohmic_te_off_phys = 0.1d0, ohmic_te_full_phys = 1.d0
+  ! Initialized once after the run's reference scales are established.
+  REAL*8, SAVE, PRIVATE :: ohmic_energy_per_density_off, ohmic_energy_per_density_full
+  REAL*8, SAVE, PRIVATE :: ohmic_transition_width, ohmic_temperature_factor
   REAL*8, PARAMETER :: eirene_rate_te_max_phys = 2.d4
   REAL*8, PARAMETER :: eirene_rate_ti_min_phys = 1.d-1
   REAL*8, PARAMETER :: eirene_rate_ti_max_phys = 3.d3
   REAL*8, PARAMETER :: eirene_rate_ne_min_phys = 1.d14
   REAL*8, PARAMETER :: eirene_rate_ne_max_phys = 1.d22
+  REAL*8, PARAMETER, PRIVATE :: physical_floor = 1.d-20 ! floor in cons2phys
   REAL*8, PARAMETER :: neutral_state_tol_default = 1.d-20
   REAL*8, PARAMETER :: neutral_te_floor_phys = 1.d-10
   REAL*8, PARAMETER :: neutral_ti_floor_phys = 1.d-10
@@ -40,6 +56,36 @@ MODULE physics
   REAL*8, PARAMETER :: neutral_manuelcx_coeffs(5) = (/-6.837d-4, 8.004d-3, -3.581d-2, 4.518d-1, -3.259d1/)
   REAL*8, PARAMETER :: boltzmann_constant_si = 1.38064852d-23
   REAL*8, PARAMETER :: elementary_charge_si = 1.60217662d-19
+
+  ! Capped specific-energy factor E_s**epn*F_s in solver units.
+  TYPE :: heat_conductivity
+    ! density_degree is the homogeneity degree under uniform scaling of U.
+    REAL*8 :: value = 0.d0, state_derivative(4) = 0.d0, density_degree = 0.d0
+  END TYPE heat_conductivity
+
+  ! H = kappa*grad_parallel(T); the physical conductive heat flux is -H.
+  TYPE :: conductive_heat_flux_result
+    TYPE(heat_conductivity) :: conductivity
+    REAL*8 :: diffusive_flux = 0.d0, limiter = 1.d0
+    REAL*8 :: state_derivative(4) = 0.d0, gradient_derivative(3,4) = 0.d0, affine = 0.d0
+  END TYPE conductive_heat_flux_result
+
+  TYPE :: parallel_heat_conduction_flux
+    TYPE(conductive_heat_flux_result) :: ion_heat_flux, electron_heat_flux
+    REAL*8, PRIVATE :: state(4), gradient(3,4), field_direction(3)
+    REAL*8, PRIVATE :: energy(2), energy_derivative(4,2), length_m, epsilon
+    LOGICAL, PRIVATE :: use_core_correction, use_free_streaming_saturation
+    LOGICAL, PRIVATE :: has_flux_inputs = .FALSE.
+  CONTAINS
+    PROCEDURE :: init
+    PROCEDURE :: evaluate_fluxes
+    PROCEDURE :: evaluate_conductivities
+    PROCEDURE, PRIVATE :: compute_classical_conductivities
+    PROCEDURE, PRIVATE :: apply_core_correction
+    PROCEDURE, PRIVATE :: apply_conductivity_ceiling
+    PROCEDURE, PRIVATE :: compute_conductive_fluxes
+    PROCEDURE, PRIVATE :: apply_free_streaming_saturation
+  END TYPE parallel_heat_conduction_flux
 
   TYPE neutral_runtime_constants_t
     REAL*8 :: rate_scale
@@ -74,6 +120,63 @@ MODULE physics
 
   TYPE(neutral_runtime_constants_t), SAVE :: neutral_rt
   TYPE(neutral_flux_limiter_config_t), SAVE :: neutral_limiter_config
+
+  PRIVATE :: evaluate_automatic_stabilization
+  PRIVATE :: evaluate_fluxes
+  PRIVATE :: evaluate_conductivities
+  PRIVATE :: init
+  PRIVATE :: compute_classical_conductivities
+  PRIVATE :: apply_core_correction
+  PRIVATE :: apply_conductivity_ceiling
+  PRIVATE :: compute_conductive_fluxes
+  PRIVATE :: apply_free_streaming_saturation
+  INTERFACE
+    MODULE SUBROUTINE evaluate_automatic_stabilization(up,uc,b,normal,length_factor,diff_iso,tau,dtau_du,topology_region,rho)
+      REAL*8, INTENT(IN) :: up(:),uc(:),b(:),normal(:),length_factor,diff_iso(:,:)
+      REAL*8, INTENT(OUT) :: tau(:,:)
+      REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)
+      INTEGER, OPTIONAL, INTENT(IN) :: topology_region
+      REAL*8, OPTIONAL, INTENT(IN) :: rho
+    END SUBROUTINE evaluate_automatic_stabilization
+
+
+    MODULE SUBROUTINE init(this,U,topology_region,rho,Q,b)
+      CLASS(parallel_heat_conduction_flux), INTENT(INOUT) :: this
+      REAL*8, INTENT(IN) :: U(:)
+      INTEGER, OPTIONAL, INTENT(IN) :: topology_region
+      REAL*8, OPTIONAL, INTENT(IN) :: rho,Q(:,:),b(:)
+    END SUBROUTINE init
+
+    MODULE SUBROUTINE evaluate_fluxes(this)
+      CLASS(parallel_heat_conduction_flux), INTENT(INOUT) :: this
+    END SUBROUTINE evaluate_fluxes
+
+    MODULE SUBROUTINE evaluate_conductivities(this)
+      CLASS(parallel_heat_conduction_flux), INTENT(INOUT) :: this
+    END SUBROUTINE evaluate_conductivities
+
+    MODULE SUBROUTINE compute_classical_conductivities(this)
+      CLASS(parallel_heat_conduction_flux), INTENT(INOUT) :: this
+    END SUBROUTINE compute_classical_conductivities
+
+    MODULE SUBROUTINE apply_core_correction(this)
+      CLASS(parallel_heat_conduction_flux), INTENT(INOUT) :: this
+    END SUBROUTINE apply_core_correction
+
+    MODULE SUBROUTINE apply_conductivity_ceiling(this)
+      CLASS(parallel_heat_conduction_flux), INTENT(INOUT) :: this
+    END SUBROUTINE apply_conductivity_ceiling
+
+    MODULE SUBROUTINE compute_conductive_fluxes(this)
+      CLASS(parallel_heat_conduction_flux), INTENT(INOUT) :: this
+    END SUBROUTINE compute_conductive_fluxes
+
+    MODULE SUBROUTINE apply_free_streaming_saturation(this)
+      CLASS(parallel_heat_conduction_flux), INTENT(INOUT) :: this
+    END SUBROUTINE apply_free_streaming_saturation
+
+  END INTERFACE
+
 
 CONTAINS
 
@@ -154,7 +257,7 @@ CONTAINS
     phys%phyVarNam(6) = "pe"  ! pressure of electrons
     phys%phyVarNam(7) = "Ti"  ! temperature of ions
     phys%phyVarNam(8) = "Te"  ! temperature of electrons
-    phys%phyVarNam(9) = "Csi" ! sound speed
+    phys%phyVarNam(pv_sound_speed) = "Csi" ! sound speed
     phys%phyVarNam(10)= "M"   ! Mach
     IF (phys%idx_rhon_pv > 0) phys%phyVarNam(phys%idx_rhon_pv) = "rhon" ! neutral density
     IF (phys%idx_un_pv > 0) phys%phyVarNam(phys%idx_un_pv) = "un" ! neutral parallel velocity
@@ -187,7 +290,7 @@ CONTAINS
     simpar%physvar_refval(6) = simpar%refval_specpress
     simpar%physvar_refval(7) = simpar%refval_temperature
     simpar%physvar_refval(8) = simpar%refval_temperature
-    simpar%physvar_refval(9) = simpar%refval_speed
+    simpar%physvar_refval(pv_sound_speed) = simpar%refval_speed
     simpar%physvar_refval(10) = 1.
     IF (phys%idx_rhon_pv > 0) simpar%physvar_refval(phys%idx_rhon_pv) = simpar%refval_neutral
     IF (phys%idx_un_pv > 0) simpar%physvar_refval(phys%idx_un_pv) = simpar%refval_speed
@@ -424,16 +527,27 @@ CONTAINS
     CALL adimensionalize_impurity_radiation_model()
   END IF
 
+  CALL initialize_ohmic_runtime_constants()
   CALL initialize_neutral_rate_runtime_constants()
   CALL adimensionalize_neutral_rate_coefficients()
   CALL initialize_neutral_flux_limiter_config()
 
   ENDSUBROUTINE initPhys
 
+  SUBROUTINE initialize_ohmic_runtime_constants()
+    ! U4/U1 = (3*Mref/2)*Te, with Te in solver temperature units.
+    ohmic_energy_per_density_off = (3.d0*phys%Mref/2.d0)* &
+         (ohmic_te_off_phys/simpar%refval_temperature)
+    ohmic_energy_per_density_full = (3.d0*phys%Mref/2.d0)* &
+         (ohmic_te_full_phys/simpar%refval_temperature)
+    ohmic_transition_width = ohmic_energy_per_density_full-ohmic_energy_per_density_off
+    ohmic_temperature_factor = (3.d0*phys%Mref/2.d0)**1.5d0
+  END SUBROUTINE initialize_ohmic_runtime_constants
+
   SUBROUTINE initialize_neutral_flux_limiter_config()
     neutral_limiter_config%tn_source = &
          &phys%neutral_flux_limiter_tn_source_id
-    neutral_limiter_config%fixed_tn = phys%neutral_flux_limiter_tn
+    neutral_limiter_config%configured_tn = phys%neutral_flux_limiter_tn
     neutral_limiter_config%mref = phys%Mref
     neutral_limiter_config%epsilon = phys%neutral_flux_limiter_eps
     neutral_limiter_config%fs_fraction = &
@@ -616,7 +730,7 @@ CONTAINS
       &ua(:,phys%idx_rhon_eq) = ABS(up(:,phys%idx_rhon_pv))
 #ifdef NEUTRALGAMMA
     IF (phys%idx_gamman_eq > 0 .AND. phys%idx_un_pv > 0 .AND. phys%idx_rhon_pv > 0) THEN
-      ua(:,phys%idx_gamman_eq) = ABS(MAX(up(:,phys%idx_rhon_pv), 1.d-7))*up(:,phys%idx_un_pv)
+      ua(:,phys%idx_gamman_eq) = ua(:,phys%idx_rhon_eq)*up(:,phys%idx_un_pv)
     END IF
 #endif
 #ifdef KEQUATION
@@ -626,6 +740,12 @@ CONTAINS
 #endif
 
   ENDSUBROUTINE phys2cons
+
+  ! Thermal part of n_e E_i in solver units, for a positive density argument.
+  ELEMENTAL REAL*8 FUNCTION ion_internal_energy_density(density, parallel_flux, ion_energy_density)
+    REAL*8, INTENT(IN) :: density, parallel_flux, ion_energy_density
+    ion_internal_energy_density = ion_energy_density - 0.5d0*parallel_flux**2/density
+  END FUNCTION ion_internal_energy_density
 
   !*******************************************
   ! Convert conservative variable to physical
@@ -637,7 +757,7 @@ CONTAINS
     REAL*8,  DIMENSION(SIZE(ua,1))       :: U1
     REAL*8,  DIMENSION(SIZE(ua,1))       :: Unn
 
-    U1 = max(ua(:,1),1e-20)
+    U1 = max(ua(:,1),physical_floor)
     Unn = 0.d0
 #ifdef NEUTRAL
     IF (phys%idx_rhon_eq > 0) Unn = ABS(ua(:,phys%idx_rhon_eq))
@@ -647,18 +767,18 @@ CONTAINS
     up(:, 2) = ua(:, 2)/U1                                            ! u parallel
     up(:, 3) = ua(:, 3)/U1                                            ! total energy of ions
     up(:, 4) = ua(:, 4)/U1                                            ! total energy of electrons
-    up(:, 5) = (2./(3.*phys%Mref)*(ua(:, 3) - 0.5*ua(:, 2)**2/U1)) ! pressure of ions
+    up(:, 5) = (2./(3.*phys%Mref)*ion_internal_energy_density(U1, ua(:, 2), ua(:, 3))) ! pressure of ions
     up(:, 6) = (2./(3.*phys%Mref)*ua(:, 4))                              ! pressure of electrons
-    up(:, 7) = max(up(:, 5)/U1,1e-20)                                           ! temperature of ions
-    up(:, 8) = max(up(:, 6)/U1,1e-20)                                         ! temperature of electrons
-    up(:, 9) = SQRT(max((up(:, 5) + up(:, 6))/U1*phys%Mref,1e-20))                        ! sound speed
-    up(:, 10) = up(:, 2)/up(:, 9)                                           ! Mach
+    up(:, 7) = max(up(:, 5)/U1,physical_floor)                                           ! temperature of ions
+    up(:, 8) = max(up(:, 6)/U1,physical_floor)                                         ! temperature of electrons
+    up(:, pv_sound_speed) = SQRT(max((up(:, 5) + up(:, 6))/U1*phys%Mref,physical_floor))                        ! sound speed
+    up(:, 10) = up(:, 2)/up(:, pv_sound_speed)                                           ! Mach
 #ifdef NEUTRAL
     IF (phys%idx_rhon_eq > 0 .AND. phys%idx_rhon_pv > 0) &
       &up(:,phys%idx_rhon_pv) = ABS(ua(:,phys%idx_rhon_eq)) ! neutral density
 #ifdef NEUTRALGAMMA
     IF (phys%idx_gamman_eq > 0 .AND. phys%idx_un_pv > 0) THEN
-      up(:,phys%idx_un_pv) = ua(:,phys%idx_gamman_eq)/ABS(MAX(Unn, 1.d-7))
+      up(:,phys%idx_un_pv) = ua(:,phys%idx_gamman_eq)/Unn
     END IF
 #endif
 #ifdef KEQUATION
@@ -669,6 +789,50 @@ CONTAINS
 
 
   ENDSUBROUTINE cons2phys
+
+  ! At one point, up is cons2phys(u). Columns follow the variable numbering
+  ! of u and up; rows are spatial derivatives in the units supplied by q.
+  PURE SUBROUTINE cons2phys_gradients(u,up,q,grad)
+    REAL*8, INTENT(IN) :: u(:), up(:), q(:,:)
+    REAL*8, INTENT(OUT) :: grad(:,:)
+    REAL*8 :: density, velocity, pressure_factor, cs, cs_squared
+    INTEGER :: field
+
+    density = up(1)
+    velocity = up(2)
+    pressure_factor = 2.d0/(3.d0*phys%Mref)
+    grad(:,1) = MERGE(q(:,1),0.d0,u(1)>physical_floor)
+    DO field=2,4
+       grad(:,field) = (q(:,field)-up(field)*grad(:,1))/density
+    END DO
+
+    ! Temperatures are the two partial pressures divided by density.
+    grad(:,5) = pressure_factor*(q(:,3)-velocity*q(:,2)+0.5d0*velocity**2*grad(:,1))
+    grad(:,6) = pressure_factor*q(:,4)
+    DO field=7,8
+       grad(:,field) = 0.d0
+       IF (up(field)>physical_floor) grad(:,field) = (grad(:,field-2)-up(field)*grad(:,1))/density
+    END DO
+
+    cs = up(pv_sound_speed)
+    cs_squared = (up(5)+up(6))/density*phys%Mref
+    grad(:,pv_sound_speed) = 0.d0
+    IF (cs_squared>physical_floor) grad(:,pv_sound_speed) = &
+         (phys%Mref*(grad(:,5)+grad(:,6))-cs_squared*grad(:,1))/(2.d0*cs*density)
+    grad(:,10) = (grad(:,2)-up(10)*grad(:,pv_sound_speed))/cs
+
+    ! Optional fields use the active model layout. At the cusp of ABS take zero slope.
+    IF (phys%idx_rhon_pv>0) grad(:,phys%idx_rhon_pv) = abs_gradient(u(phys%idx_rhon_eq),q(:,phys%idx_rhon_eq))
+    IF (phys%idx_un_pv>0) grad(:,phys%idx_un_pv) = &
+         (q(:,phys%idx_gamman_eq)-up(phys%idx_un_pv)*grad(:,phys%idx_rhon_pv))/up(phys%idx_rhon_pv)
+    IF (phys%idx_k_pv>0) grad(:,phys%idx_k_pv) = abs_gradient(u(phys%idx_k_eq),q(:,phys%idx_k_eq))
+  END SUBROUTINE cons2phys_gradients
+
+  PURE FUNCTION abs_gradient(value,gradient) RESULT(slope)
+    REAL*8, INTENT(IN) :: value,gradient(:)
+    REAL*8 :: slope(SIZE(gradient))
+    slope = MERGE(SIGN(1.d0,value)*gradient,0.d0,value/=0.d0)
+  END FUNCTION abs_gradient
 
     ! ******************************
     ! Split diffusion terms
@@ -813,8 +977,9 @@ CONTAINS
     SELECT CASE (neutral_limiter_config%tn_source)
     CASE (neutral_tn_source_ti)
       CALL compute_limited_Ti(U, Tn)
+      Tn = MAX(Tn, neutral_limiter_config%configured_tn)
     CASE (neutral_tn_source_fixed)
-      Tn = neutral_limiter_config%fixed_tn
+      Tn = neutral_limiter_config%configured_tn
     CASE DEFAULT
       Tn = 0.d0
     END SELECT
@@ -874,6 +1039,7 @@ CONTAINS
 #endif
 #endif
 
+#ifdef NEUTRAL
   SUBROUTINE compute_neutral_transport_prefactor(U, coeff)
     REAL*8, INTENT(IN)  :: U(:)
     REAL*8, INTENT(OUT) :: coeff
@@ -1016,6 +1182,7 @@ CONTAINS
     phi = result%phi
   END SUBROUTINE compute_neutral_flux_limiter_phi
 #endif
+#endif
 
 
   !*****************************************
@@ -1038,76 +1205,41 @@ CONTAINS
     inn = phys%idx_rhon_eq
     ign = phys%idx_gamman_eq
     ik = phys%idx_k_eq
-    IF (switch%decoup) THEN
-      A(1, 2) = 1.
 
-      A(2, 1) = (-U(2)**2/U(1)**2 + phys%Mref)
-      A(2, 2) = 2.*U(2)/U(1)
+    A(1, 2) = 1.
 
-      A(3, 1) = -5./3.*U(2)*U(3)/U(1)**2 + 2./3.*U(2)**3/U(1)**3
-      A(3, 2) = 5./3.*U(3)/U(1) - U(2)**2/U(1)**2
-      A(3, 3) = 5./3.*U(2)/U(1)
+    A(2, 1) = -2./3.*U(2)**2/U(1)**2
+    A(2, 2) = 4./3.*U(2)/U(1)
+    A(2, 3) = 2./3.
+    A(2, 4) = 2./3.
 
-      A(4, 1) = -5./3.*U(4)*U(2)/U(1)**2
-      A(4, 2) = 5./3.*U(4)/U(1)
-      A(4, 4) = 5./3.*U(2)/U(1)
+    A(3, 1) = -5./3.*U(2)*U(3)/U(1)**2 + 2./3.*U(2)**3/U(1)**3
+    A(3, 2) = 5./3.*U(3)/U(1) - U(2)**2/U(1)**2
+    A(3, 3) = 5./3.*U(2)/U(1)
+
+    A(4, 1) = -5./3.*U(4)*U(2)/U(1)**2
+    A(4, 2) = 5./3.*U(4)/U(1)
+    A(4, 4) = 5./3.*U(2)/U(1)
 #ifdef KEQUATION
-      IF (ik > 0) THEN
-        A(ik, 1) = -U(ik)*U(2)/U(1)**2
-        A(ik, 2) = U(ik)/U(1)
-        A(ik, ik) = U(2)/U(1)
-      END IF
-#endif
-#ifdef NEUTRALGAMMA
-      IF (inn > 0 .AND. ign > 0) THEN
-        Unn = MAX(1.d-7,U(inn))
-        A(inn, ign) = 1.d0
-        A(ign, 1) = 2.d0/3.d0*Unn*(-U(3)/U(1)**2 + U(2)**2/U(1)**3)
-        A(ign, 2) = -2.d0/3.d0*Unn*U(2)/U(1)**2
-        A(ign, 3) = 2.d0/3.d0*Unn/U(1)
-        A(ign, inn) = -U(ign)**2/Unn**2 + 2.d0/3.d0*(U(3)/U(1) - 0.5d0*U(2)**2/U(1)**2)
-        A(ign, ign) = 2.d0*U(ign)/Unn
-      END IF
-#endif
-    ELSE
-
-      A(1, 2) = 1.
-
-      A(2, 1) = -2./3.*U(2)**2/U(1)**2
-      A(2, 2) = 4./3.*U(2)/U(1)
-      A(2, 3) = 2./3.
-      A(2, 4) = 2./3.
-
-      A(3, 1) = -5./3.*U(2)*U(3)/U(1)**2 + 2./3.*U(2)**3/U(1)**3
-      A(3, 2) = 5./3.*U(3)/U(1) - U(2)**2/U(1)**2
-      A(3, 3) = 5./3.*U(2)/U(1)
-
-      A(4, 1) = -5./3.*U(4)*U(2)/U(1)**2
-      A(4, 2) = 5./3.*U(4)/U(1)
-      A(4, 4) = 5./3.*U(2)/U(1)
-#ifdef KEQUATION
-      IF (ik > 0) THEN
-        A(ik, 1) = -U(ik)*U(2)/U(1)**2
-        A(ik, 2) = U(ik)/U(1)
-      !IF (U(6) >= 0.) THEN
-        A(ik, ik) = U(2)/U(1)
-      !ENDIF
-      END IF
+    IF (ik > 0) THEN
+      A(ik, 1) = -U(ik)*U(2)/U(1)**2
+      A(ik, 2) = U(ik)/U(1)
+      A(ik, ik) = U(2)/U(1)
+    END IF
 #endif
 #ifdef NEUTRAL
 #ifdef NEUTRALGAMMA
-      IF (inn > 0 .AND. ign > 0) THEN
-        Unn = MAX(1.d-7,U(inn))
-        A(inn, ign) = 1.d0
-        A(ign, 1) = 2.d0/3.d0*Unn*(-U(3)/U(1)**2 + U(2)**2/U(1)**3)
-        A(ign, 2) = -2.d0/3.d0*Unn*U(2)/U(1)**2
-        A(ign, 3) = 2.d0/3.d0*Unn/U(1)
-        A(ign, inn) = -U(ign)**2/Unn**2 + 2.d0/3.d0*(U(3)/U(1) - 0.5d0*U(2)**2/U(1)**2)
-        A(ign, ign) = 2.d0*U(ign)/Unn
-      END IF
-#endif
-#endif
+    IF (inn > 0 .AND. ign > 0) THEN
+      Unn = U(inn)
+      A(inn, ign) = 1.d0
+      A(ign, 1) = 2.d0/3.d0*Unn*(-U(3)/U(1)**2 + U(2)**2/U(1)**3)
+      A(ign, 2) = -2.d0/3.d0*Unn*U(2)/U(1)**2
+      A(ign, 3) = 2.d0/3.d0*Unn/U(1)
+      A(ign, inn) = -U(ign)**2/Unn**2 + 2.d0/3.d0*(U(3)/U(1) - 0.5d0*U(2)**2/U(1)**2)
+      A(ign, ign) = 2.d0*U(ign)/Unn
     END IF
+#endif
+#endif
   ENDSUBROUTINE jacobianMatrices
 
   !*****************************************
@@ -1124,73 +1256,40 @@ CONTAINS
     inn = phys%idx_rhon_eq
     ign = phys%idx_gamman_eq
     ik = phys%idx_k_eq
-    IF (switch%decoup) THEN
-      An(1, 2) = 1.
+    An(1, 2) = 1.
 
-      An(2, 1) = (-U(2)**2/U(1)**2 + phys%Mref)
-      An(2, 2) = 2.*U(2)/U(1)
+    An(2, 1) = -2./3.*U(2)**2/U(1)**2
+    An(2, 2) = 4./3.*U(2)/U(1)
+    An(2, 3) = 2./3.
+    An(2, 4) = 2./3.
 
-      An(3, 1) = -5./3.*U(2)*U(3)/U(1)**2 + 2./3.*U(2)**3/U(1)**3
-      An(3, 2) = 5./3.*U(3)/U(1) - U(2)**2/U(1)**2
-      An(3, 3) = 5./3.*U(2)/U(1)
+    An(3, 1) = -5./3.*U(2)*U(3)/U(1)**2 + 2./3.*U(2)**3/U(1)**3
+    An(3, 2) = 5./3.*U(3)/U(1) - U(2)**2/U(1)**2
+    An(3, 3) = 5./3.*U(2)/U(1)
 
-      An(4, 1) = -5./3.*U(4)*U(2)/U(1)**2
-      An(4, 2) = 5./3.*U(4)/U(1)
-      An(4, 4) = 5./3.*U(2)/U(1)
+    An(4, 1) = -5./3.*U(4)*U(2)/U(1)**2
+    An(4, 2) = 5./3.*U(4)/U(1)
+    An(4, 4) = 5./3.*U(2)/U(1)
 #ifdef KEQUATION
-      IF (ik > 0) THEN
-        An(ik, 1) = -U(ik)*U(2)/U(1)**2
-        An(ik, 2) = U(ik)/U(1)
-        An(ik, ik) = U(2)/U(1)
-      END IF
-#endif
-#ifdef NEUTRALGAMMA
-      IF (inn > 0 .AND. ign > 0) THEN
-        Unn = MAX(1.d-7,U(inn))
-        An(inn, ign) = 1.d0
-        An(ign, 1) = 2.d0/3.d0*Unn*(-U(3)/U(1)**2 + U(2)**2/U(1)**3)
-        An(ign, 2) = -2.d0/3.d0*Unn*U(2)/U(1)**2
-        An(ign, 3) = 2.d0/3.d0*Unn/U(1)
-        An(ign, inn) = -U(ign)**2/Unn**2 + 2.d0/3.d0*(U(3)/U(1) - 0.5d0*U(2)**2/U(1)**2)
-        An(ign, ign) = 2.d0*U(ign)/Unn
-      END IF
-#endif
-    ELSE
-      An(1, 2) = 1.
-
-      An(2, 1) = -2./3.*U(2)**2/U(1)**2
-      An(2, 2) = 4./3.*U(2)/U(1)
-      An(2, 3) = 2./3.
-      An(2, 4) = 2./3.
-
-      An(3, 1) = -5./3.*U(2)*U(3)/U(1)**2 + 2./3.*U(2)**3/U(1)**3
-      An(3, 2) = 5./3.*U(3)/U(1) - U(2)**2/U(1)**2
-      An(3, 3) = 5./3.*U(2)/U(1)
-
-      An(4, 1) = -5./3.*U(4)*U(2)/U(1)**2
-      An(4, 2) = 5./3.*U(4)/U(1)
-      An(4, 4) = 5./3.*U(2)/U(1)
-#ifdef KEQUATION
-      IF (ik > 0) THEN
-        An(ik, 1) = -U(ik)*U(2)/U(1)**2
-        An(ik, 2) = U(ik)/U(1)
-        An(ik, ik) = U(2)/U(1)
-      END IF
+    IF (ik > 0) THEN
+      An(ik, 1) = -U(ik)*U(2)/U(1)**2
+      An(ik, 2) = U(ik)/U(1)
+      An(ik, ik) = U(2)/U(1)
+    END IF
 #endif
 #ifdef NEUTRAL
 #ifdef NEUTRALGAMMA
-      IF (inn > 0 .AND. ign > 0) THEN
-        Unn = MAX(1.d-7,U(inn))
-        An(inn, ign) = 1.d0
-        An(ign, 1) = 2.d0/3.d0*Unn*(-U(3)/U(1)**2 + U(2)**2/U(1)**3)
-        An(ign, 2) = -2.d0/3.d0*Unn*U(2)/U(1)**2
-        An(ign, 3) = 2.d0/3.d0*Unn/U(1)
-        An(ign, inn) = -U(ign)**2/Unn**2 + 2.d0/3.d0*(U(3)/U(1) - 0.5d0*U(2)**2/U(1)**2)
-        An(ign, ign) = 2.d0*U(ign)/Unn
-      END IF
+    IF (inn > 0 .AND. ign > 0) THEN
+      Unn = U(inn)
+      An(inn, ign) = 1.d0
+      An(ign, 1) = 2.d0/3.d0*Unn*(-U(3)/U(1)**2 + U(2)**2/U(1)**3)
+      An(ign, 2) = -2.d0/3.d0*Unn*U(2)/U(1)**2
+      An(ign, 3) = 2.d0/3.d0*Unn/U(1)
+      An(ign, inn) = -U(ign)**2/Unn**2 + 2.d0/3.d0*(U(3)/U(1) - 0.5d0*U(2)**2/U(1)**2)
+      An(ign, ign) = 2.d0*U(ign)/Unn
+    END IF
 #endif
 #endif
-    ENDIF
     An = bn*An
   ENDSUBROUTINE jacobianMatricesFace
 
@@ -1310,15 +1409,13 @@ CONTAINS
   !*****************************************
   ! Set the perpendicular diffusion
   !****************************************
-#ifndef KEQUATION
-  SUBROUTINE setLocalDiff(xy, u, d_iso, d_ani)
-#else
   SUBROUTINE setLocalDiff(xy, u, d_iso, d_ani, q_cyl)
-#endif
     real*8, intent(in)  		:: xy(:, :)
     real*8, intent(in)  		:: u(:,:)
 #ifdef KEQUATION
     real*8, intent(in)  		:: q_cyl(:)
+#else
+    real*8, intent(in), optional :: q_cyl(:)
 #endif
     real*8, intent(out)		 :: d_iso(:, :, :), d_ani(:, :, :)
     real*8		              :: iperdiff(size(xy, 1))
@@ -1353,23 +1450,6 @@ CONTAINS
     d_iso(3, 3, :) = phys%diff_e
     d_iso(4, 4, :) = phys%diff_ee
     IF ((switch%ME .EQV. .TRUE.) ) THEN
-       IF (switch%testcase .EQ. 85) THEN !Iter core-edge with evolving equilibria plus diffusion decrease
-          d_iso(1, 1, :) = phys%diff_n - (phys%diff_n - 0.5*simpar%refval_time/simpar%refval_length**2)/14.65*(phys%I_p - 0.35)
-          d_iso(2, 2, :) = phys%diff_u - (phys%diff_u - 0.5*simpar%refval_time/simpar%refval_length**2)/14.65*(phys%I_p - 0.35)
-          d_iso(3, 3, :) = phys%diff_e - (phys%diff_e - 0.5*simpar%refval_time/simpar%refval_length**2)/14.65*(phys%I_p - 0.35)
-          d_iso(4, 4, :) = phys%diff_ee - (phys%diff_ee - 0.5*simpar%refval_time/simpar%refval_length**2)/14.65*(phys%I_p - 0.35)
-       ELSE IF (switch%testcase .EQ. 86) THEN
-          d_iso(1,1,:) = MAX(switch%diffmin,phys%diff_n - 2.18*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.)))
-          d_iso(2,2,:) = MAX(switch%diffmin,phys%diff_u - 2.18*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.)))
-          d_iso(3,3,:) = MAX(switch%diffmin,phys%diff_e - 2.18*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.)))
-          d_iso(4,4,:) = MAX(switch%diffmin,phys%diff_ee - 2.18*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.)))
-       ELSE IF (switch%testcase .EQ. 87) THEN
-          d_iso(1,1,:) = phys%diff_n - 0.5*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.))
-          d_iso(2,2,:) = phys%diff_u - 0.5*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.))
-          d_iso(3,3,:) = phys%diff_e - 0.5*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.))
-          d_iso(4,4,:) = phys%diff_ee - 0.5*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.))
-       ENDIF
-
        IF (switch%diff_reverse_Ip) THEN
          d_iso(1,1,:) = phys%diff_n*phys%I_0/phys%I_p
          d_iso(2,2,:) = phys%diff_u*phys%I_0/phys%I_p
@@ -1441,32 +1521,11 @@ CONTAINS
     !WRITE(6,*) d_iso(1,1,:)*simpar%refval_length**2/simpar%refval_time
 #endif
     !Dnn = sum(Dnn)/size(u,1)
-#else
-    inn = phys%idx_rhon_eq
-    d_iso(inn,inn,:) = 0.
 #endif
     d_ani(1, 1, :) = d_iso(1,1,:)
     d_ani(2, 2, :) = d_iso(2,2,:)
     d_ani(3, 3, :) = d_iso(3,3,:)
     d_ani(4, 4, :) = d_iso(4,4,:)
-    IF ((switch%ME .EQV. .TRUE.) .AND. (switch%testcase .GT. 84)) THEN !Iter core-edge with evolving equilibria plus diffusion decrease
-       IF (switch%testcase .EQ. 85) THEN
-         d_ani(1, 1, :) = phys%diff_n - (phys%diff_n - 0.5*simpar%refval_time/simpar%refval_length**2)/14.65*(phys%I_p - 0.35)
-         d_ani(2, 2, :) = phys%diff_u - (phys%diff_u - 0.5*simpar%refval_time/simpar%refval_length**2)/14.65*(phys%I_p - 0.35)
-         d_ani(3, 3, :) = phys%diff_e - (phys%diff_e - 0.5*simpar%refval_time/simpar%refval_length**2)/14.65*(phys%I_p - 0.35)
-         d_ani(4, 4, :) = phys%diff_ee - (phys%diff_ee - 0.5*simpar%refval_time/simpar%refval_length**2)/14.65*(phys%I_p - 0.35)
-       ELSE IF (switch%testcase .EQ. 86) THEN
-          d_ani(1,1,:) = MAX(switch%diffmin,phys%diff_n - 2.18*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.)))
-          d_ani(2,2,:) = MAX(switch%diffmin,phys%diff_u - 2.18*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.)))
-          d_ani(3,3,:) = MAX(switch%diffmin,phys%diff_e - 2.18*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.)))
-          d_ani(4,4,:) = MAX(switch%diffmin,phys%diff_ee - 2.18*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.)))
-       ELSE IF (switch%testcase .EQ. 87) THEN
-          d_ani(1,1,:) = phys%diff_n - 0.5*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.))
-          d_ani(2,2,:) = phys%diff_u - 0.5*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.))
-          d_ani(3,3,:) = phys%diff_e - 0.5*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.))
-          d_ani(4,4,:) = phys%diff_ee - 0.5*simpar%refval_time/simpar%refval_length**2*(TANH((phys%I_p - 0.35)/5.))
-       ENDIF
-    ENDIF
 #ifdef NEUTRAL
     IF (switch%neutral_perpendicular_diffusion) THEN
       d_ani(phys%idx_rhon_eq,phys%idx_rhon_eq,:) = d_iso(phys%idx_rhon_eq,phys%idx_rhon_eq,:)
@@ -1479,7 +1538,7 @@ CONTAINS
     ! Non diagonal terms
     !*****************************
     ! No non-diagonal terms defined for this model
-    CALL computeIperDiffusion(xy,u, iperdiff)
+    CALL computeIperDiffusion(xy, iperdiff)
     d_iso(1, 1, :) = d_iso(1, 1, :)+iperdiff
     d_iso(2, 2, :) = d_iso(2, 2, :)+iperdiff
     d_iso(3, 3, :) = d_iso(3, 3, :)+iperdiff
@@ -1489,14 +1548,13 @@ CONTAINS
   !*******************************************
   ! Compute local diffusion in points
   !*******************************************
-  SUBROUTINE computeIperDiffusion(X, u, ipdiff)
-    REAL*8, INTENT(IN)  :: X(:, :), u(:,:)
+  SUBROUTINE computeIperDiffusion(X, ipdiff)
+    REAL*8, INTENT(IN)  :: X(:, :)
     REAL*8, INTENT(OUT) :: ipdiff(:)
-    REAL*8             :: d,dref,maxamp
     REAL*8,ALLOCATABLE :: xcorn(:), ycorn(:)
     REAL*8             :: rad(SIZE(X, 1))
-    REAL*8             :: h,rhog
-    INTEGER            :: i,g, opt
+    REAL*8             :: h
+    INTEGER            :: i
 
     ipdiff = 0.
 
@@ -1549,26 +1607,6 @@ CONTAINS
        DEALLOCATE(xcorn,ycorn)
     END IF
 
-    maxamp = 4.
-    opt = 2
-    IF (switch%limrho .EQ. 2 .AND. MINVAL(u(:,1)) .LT. numer%minrho    ) THEN
-       DO g = 1,SIZE(u,1)
-          rhog = u(g,1)
-          IF (rhog<0.) rhog=0.
-          IF (rhog<numer%minrho) THEN
-						       d = numer%minrho-rhog ! 0 < d < minrho
-             IF (opt.EQ.1) THEN
-						          dref = maxamp * d/numer%minrho  ! 0 < dref < maxamp
-!			            ipdiff(g) = exp(dref) ! 1 < ipdiff(g) < exp(maxamp)
-                ipdiff(g) = ipdiff(g) + EXP(dref) - 1 ! 0 < ipdiff(g) < exp(maxamp)-1
-             ELSE IF (opt==2) THEN
-						          ipdiff(g) = ipdiff(g) +  1./((1.-d/numer%minrho)*2+1./50.) - 1.
-             ENDIF
-          ENDIF
-       END DO
-    ENDIF
-
-
   ENDSUBROUTINE computeIperDiffusion
 
   !*****************************************
@@ -1584,14 +1622,10 @@ CONTAINS
     !                        0                             0                             0                              0];
 
     G = 0.d0
-    IF (switch%decoup) THEN
-      G(2, 1) = phys%Mref
-    ELSE
-      G(2, 1) = 1./3.*U(2)**2/U(1)**2
-      G(2, 2) = -2./3.*U(2)/U(1)
-      G(2, 3) = 2./3.
-      G(2, 4) = 2./3.
-    END IF
+    G(2, 1) = 1./3.*U(2)**2/U(1)**2
+    G(2, 2) = -2./3.*U(2)/U(1)
+    G(2, 3) = 2./3.
+    G(2, 4) = 2./3.
     G = divb*G
   ENDSUBROUTINE GimpMatrix
 
@@ -1609,7 +1643,7 @@ CONTAINS
     U1 = U(1)
     U2 = U(2)
     U3 = U(3)
-    Unn = MAX(U(inn), 1.d-7)
+    Unn = U(inn)
 
     Gn(ign, 1) = 2.d0/3.d0*Unn*(-U3/U1**2 + U2**2/U1**3)
     Gn(ign, 2) = -2.d0/3.d0*Unn*U2/U1**2
@@ -1623,6 +1657,7 @@ CONTAINS
   !*****************************************
   ! Parallel diffusion terms
   !****************************************
+
   SUBROUTINE computeVi(U, V)
     REAL*8, INTENT(IN)  :: U(:)
     REAL*8, INTENT(OUT) :: V(:)
@@ -1639,15 +1674,6 @@ CONTAINS
     V(1) = -U(4)/U(1)**2
     V(4) = 1./U(1)
   ENDSUBROUTINE computeVe
-
-  !                                SUBROUTINE computeVe(U,V)
-  !                                real*8, intent(IN)  :: U(:)
-  !                                real*8, intent(OUT) :: V(:)
-  !                                V = 0.d0
-  !                                V(1) = U(2)**2/U(1)**3 - U(4)/U(1)**2
-  !                                V(2) = -U(2)/U(1)**2
-  !                                V(4) = 1./U(1)
-  !                                ENDSUBROUTINE computeVe
 
   SUBROUTINE compute_dV_dUi(U, dV_dU)
     REAL*8, INTENT(IN)  :: U(:)
@@ -1674,10 +1700,9 @@ CONTAINS
   SUBROUTINE computeEtan(U, Etan)
     REAL*8, INTENT(IN)  :: U(:)
     REAL*8, INTENT(OUT) :: Etan
-    REAL*8, PARAMETER   :: tol = 1.d-7
     REAL*8              :: coeff, denom, denom_eff, denom_floor, eta_coeff, Unn
 
-    Unn = MAX(U(phys%idx_rhon_eq), tol)
+    Unn = U(phys%idx_rhon_eq)
 
 #ifdef CONSTANTNEUTRALDIFF
     Etan = Unn*MAX(phys%diff_nn, phys%diff_nn_min)
@@ -1696,17 +1721,16 @@ CONTAINS
   SUBROUTINE compute_dEtan_dU(U, dEtan_dU)
     REAL*8, INTENT(IN)  :: U(:)
     REAL*8, INTENT(OUT) :: dEtan_dU(:)
-    REAL*8, PARAMETER   :: tol = 1.d-7
     REAL*8              :: coeff, denom, denom_eff, denom_floor, eta_coeff, double_soft_deriv, Unn
     REAL*8              :: dcoeff_dU(SIZE(U)), ddenom_dU(SIZE(U)), deta_dU(SIZE(U))
     INTEGER             :: inn
 
     dEtan_dU = 0.d0
     inn = phys%idx_rhon_eq
-    Unn = MAX(U(inn), tol)
+    Unn = U(inn)
 
 #ifdef CONSTANTNEUTRALDIFF
-    IF (U(inn) >= tol) dEtan_dU(inn) = MAX(phys%diff_nn, phys%diff_nn_min)
+    dEtan_dU(inn) = MAX(phys%diff_nn, phys%diff_nn_min)
 #else
     CALL compute_neutral_transport_prefactor(U, coeff)
     CALL compute_dneutral_transport_prefactor_dU(U, dcoeff_dU)
@@ -1727,21 +1751,21 @@ CONTAINS
     CALL double_softplus(eta_coeff, phys%diff_nn_min, phys%diff_nn)
 
     dEtan_dU = Unn*deta_dU
-    IF (U(inn) >= tol) dEtan_dU(inn) = dEtan_dU(inn) + eta_coeff
+    dEtan_dU(inn) = dEtan_dU(inn) + eta_coeff
 #endif
   ENDSUBROUTINE compute_dEtan_dU
 
+  ! u_n=Gamma_n/n_n requires positive density, as for plasma velocity.
   SUBROUTINE computeVun(U, Vun)
     REAL*8, INTENT(IN)  :: U(:)
     REAL*8, INTENT(OUT) :: Vun(:)
-    REAL*8, PARAMETER   :: tol = 1.d-7
     REAL*8              :: Unn
     INTEGER             :: inn, ign
 
     Vun = 0.d0
     inn = phys%idx_rhon_eq
     ign = phys%idx_gamman_eq
-    Unn = MAX(U(inn), tol)
+    Unn = U(inn)
 
     Vun(inn) = -U(ign)/Unn**2
     Vun(ign) = 1.d0/Unn
@@ -1750,208 +1774,19 @@ CONTAINS
   SUBROUTINE compute_dVun_dU(U, dVun_dU)
     REAL*8, INTENT(IN)  :: U(:)
     REAL*8, INTENT(OUT) :: dVun_dU(:, :)
-    REAL*8, PARAMETER   :: tol = 1.d-7
     REAL*8              :: Unn
     INTEGER             :: inn, ign
 
     dVun_dU = 0.d0
     inn = phys%idx_rhon_eq
     ign = phys%idx_gamman_eq
-    Unn = MAX(U(inn), tol)
+    Unn = U(inn)
 
-    IF (U(inn) >= tol) THEN
-      dVun_dU(inn, inn) = 2.d0*U(ign)/Unn**3
-      dVun_dU(ign, inn) = -1.d0/Unn**2
-    END IF
+    dVun_dU(inn, inn) = 2.d0*U(ign)/Unn**3
+    dVun_dU(ign, inn) = -1.d0/Unn**2
     dVun_dU(inn, ign) = -1.d0/Unn**2
   ENDSUBROUTINE compute_dVun_dU
 #endif
-
-  FUNCTION computeAlphai(U) RESULT(res)
-    REAL*8 :: U(:)
-    REAL*8 :: res, aux
-    REAL*8, PARAMETER :: tol = 1.e-20
-    aux = U(3)/U(1) - 0.5*U(2)**2/U(1)**2
-    IF ((2./(3.*phys%Mref)*aux > phys%T_fluxlim_maxi) .AND. (switch%testcase .NE. 2)) THEN
-      res = (3.*phys%Mref/2*phys%T_fluxlim_maxi)**(phys%epn)
-    ELSE
-       IF (aux<tol) aux = tol
-      res = aux**phys%epn
-    ENDIF
-  END FUNCTION computeAlphai
-
-  FUNCTION computeAlphae(U) RESULT(res)
-    REAL*8 :: U(:)
-    REAL*8 :: res, aux
-    REAL*8, PARAMETER :: tol = 1.e-20
-    aux = U(4)/U(1)
-    IF ((2./(3.*phys%Mref)*aux > phys%T_fluxlim_maxe) .AND. (switch%testcase .NE. 2)) THEN
-      res = (3.*phys%Mref/2*phys%T_fluxlim_maxe)**(phys%epn)
-    ELSE
-       IF (aux<tol) aux = tol
-      res = aux**phys%epn
-    ENDIF
-  END FUNCTION computeAlphae
-
-  SUBROUTINE compute_dAlpha_dUi(U, res)
-    real*8, intent(IN) :: U(:)
-    real*8, intent(OUT):: res(:)
-    real*8             :: aux
-    REAL*8, PARAMETER :: tol = 1.e-20
-
-    aux = U(3)/U(1) - 0.5*U(2)**2/U(1)**2
-
-    IF ((2./(3.*phys%Mref)*aux > phys%T_fluxlim_maxi) .AND. (switch%testcase .NE. 2)) THEN !! don't apply flux limiter if it is a convergence test
-      res = 0.
-    ELSE
-       IF (aux<0) aux = tol
-      res = 0.d0
-      res(1) = -U(3)/U(1)**2+U(2)**2/U(1)**3
-      res(2) = -U(2)/U(1)**2
-      res(3) = 1./U(1)
-      res=phys%epn*aux**(phys%epn-1)*res
-    ENDIF
-  ENDSUBROUTINE compute_dAlpha_dUi
-
-  SUBROUTINE compute_dAlpha_dUe(U, res)
-    real*8, intent(IN) :: U(:)
-    real*8, intent(OUT):: res(:)
-    real*8             :: aux
-    REAL*8, PARAMETER :: tol = 1.e-20
-
-    aux = U(4)/U(1)
-
-    IF ((2./(3.*phys%Mref)*aux > phys%T_fluxlim_maxe) .AND. (switch%testcase .NE. 2)) THEN !! don't apply flux limiter if it is a convergence test
-      res = 0.
-    ELSE
-       IF (aux<0) aux = tol
-      res = 0.d0
-      res(1) = -U(4)/U(1)**2
-      res(4) = 1./U(1)
-      res=phys%epn*aux**(phys%epn-1)*res
-    ENDIF
-  ENDSUBROUTINE compute_dAlpha_dUe
-
-  SUBROUTINE compute_free_streaming_heat_flux_electrons(U, qfs)
-    REAL*8, INTENT(IN)  :: U(:)
-    REAL*8, INTENT(OUT) :: qfs
-    REAL*8, PARAMETER :: tmin = 1e-5 ! eV    
-    REAL*8            :: tmin_cons
-    REAL*8, PARAMETER :: mi = 3.35e-27         ! Ionic mass [kg]
-    REAL*8, PARAMETER :: me = 9.109e-31        ! Electronic mass [kg]
-    REAL*8             :: t, n
-
-    tmin_cons = tmin/simpar%refval_temperature*3*phys%Mref/2.
-    
-
-    t = MAX(U(4)/U(1), tmin_cons)
-    n = U(1)
-    
-
-    qfs = (2./3.)**1.5*SQRT(mi/me)*t**1.5*n
-
-
-  END SUBROUTINE
-
-  SUBROUTINE compute_dfree_streaming_heat_flux_electrons_dU(U, res)
-    REAL*8, INTENT(IN)  :: U(:)
-    REAL*8, INTENT(OUT) :: res(:)
-    REAL*8, PARAMETER :: mi = 3.35e-27         ! Ionic mass [kg]
-    REAL*8, PARAMETER :: me = 9.109e-31        ! Electronic mass [kg]
-    REAL*8, PARAMETER :: tmin = 1e-5 ! eV    
-    REAL*8            :: tmin_cons
-
-    res = 0.d0
-
-    tmin_cons = tmin/simpar%refval_temperature*3*phys%Mref/2.
-    
-    IF (U(4)/U(1) > tmin_cons) THEN
-      res(1) = -0.5/U(1)
-      res(4) = 3./2./U(4)
-      res = (2./3.*U(4)/U(1))**1.5*U(1)*SQRT(mi/me)*res
-    ENDIF
-  END SUBROUTINE
-
-  SUBROUTINE compute_free_streaming_heat_flux_ions(U,qfs)
-    REAL*8, INTENT(IN)  :: U(:)
-    REAL*8, INTENT(OUT) :: qfs
-    REAL*8, PARAMETER :: tmin = 1e-5 ! eV    
-    REAL*8            :: tmin_cons
-    REAL*8             :: t, n
-
-    tmin_cons = tmin/simpar%refval_temperature*3*phys%Mref/2.
-
-    t = MAX(U(3)/U(1) - 0.5*U(2)**2/U(1)**2, tmin_cons)
-    n = U(1)
-
-
-
-    qfs = (2./3.)**1.5*t**1.5*n
-
-
-  END SUBROUTINE
-
-  SUBROUTINE compute_dfree_streaming_heat_flux_ions_dU(U, res)
-    REAL*8, INTENT(IN)  :: U(:)
-    REAL*8, INTENT(OUT) :: res(:)
-    REAL*8, PARAMETER :: tmin = 1e-5 ! eV    
-    REAL*8            :: tmin_cons
-
-    res = 0.d0
-    
-    tmin_cons = tmin/simpar%refval_temperature*3*phys%Mref/2.
-    
-    IF (U(3)/U(1) - 0.5*U(2)**2/U(1)**2  > tmin_cons) THEN
-
-      res(1) = -0.5*(U(3)-2.*U(2)**2/U(1))/(U(1)*(U(3)-1./2.*U(2)**2/U(1)))
-      res(2) = -3./2.*U(2)/(U(1)*(U(3)-1./2.*U(2)**2/U(1)))
-      res(3) = 3./2./(U(3)-1./2.*U(2)**2/U(1))
-      res = (2./3.*(U(3)-1./2.*U(2)**2/U(1))/U(1))**1.5*U(1)*res
-    ENDIF
-  END SUBROUTINE
-
-  SUBROUTINE compute_spitzer_harm_flux_ions(U, Q, b, q_sh_i)
-    REAL*8, INTENT(IN) :: U(:), Q(:,:), b(:)
-    REAL*8, INTENT(OUT):: q_sh_i
-    REAL*8             :: Alphai, gmi, coefi
-    REAL*8             :: Vveci(SIZE(U))
-
-    coefi = phys%diff_pari*(2./(3.*phys%Mref))**(1 + phys%epn)
-    Alphai = computeAlphai(U)
-    CALL computeVi(U, Vveci)
-    gmi = dot_PRODUCT(MATMUL(Q,Vveci),b)
-    q_sh_i = -coefi*Alphai*gmi
-  
-  END SUBROUTINE compute_spitzer_harm_flux_ions
-
-  SUBROUTINE compute_spitzer_harm_flux_electrons(U, Q, b, q_sh_e)
-    REAL*8, INTENT(IN) :: U(:), Q(:,:), b(:)
-    REAL*8, INTENT(OUT):: q_sh_e
-    REAL*8             :: Alphae, gme, coefe
-    REAL*8             :: Vvece(SIZE(U))
-
-    coefe = phys%diff_pare*(2./(3.*phys%Mref))**(1 + phys%epn)
-    Alphae = computeAlphae(U)
-    CALL computeVe(U, Vvece)
-    gme = dot_PRODUCT(MATMUL(Q,Vvece),b)
-    q_sh_e = -coefe*Alphae*gme
-
-  END SUBROUTINE compute_spitzer_harm_flux_electrons
-
-  SUBROUTINE compute_flux_limiter(qfs,qsh,c_fl, flux_limiter)
-    REAL*8, INTENT(IN)  :: qfs, qsh, c_fl
-    REAL*8, INTENT(OUT) :: flux_limiter
-    REAL*8, PARAMETER :: tol = 1.e-10
-    REAL*8 :: qfs_clamped
-    
-
-    qfs_clamped = MAX(ABS(qfs), tol)
-
-    flux_limiter = 1.0 / (1.0 + ABS(qsh) / (c_fl * qfs_clamped))
-
-
-  END SUBROUTINE compute_flux_limiter
-   
 
   ! ******************************
   ! Parallel electric field terms
@@ -1974,59 +1809,92 @@ CONTAINS
   ! ******************************
   ! Temperature exchange terms
   ! ******************************
-  SUBROUTINE compute_s(U, s)
+  LOGICAL FUNCTION temperature_exchange_state_is_evaluable(U) RESULT(valid)
     REAL*8, INTENT(IN) :: U(:)
-    REAL*8             :: s, U1, U4, U3
-    REAL*8, PARAMETER :: tol = 1.e-20
-    U1 = U(1)
-    U4 = U(4)
-    U3 = U(3)
-    IF (U4 < tol) U4 = tol
-    IF (U1 < tol) U1 = tol
-    IF (U3 < tol) U3 = tol
-    ! keeping this thing for high diffusion, but take care for low values
-#ifndef KEQUATION
-    if ((phys%diff_ee .gt. 0.0380) .and. (switch%testcase .ne. 2) .and. (switch%psdtime)) then
-      s = 1./(phys%tie*0.0380/phys%diff_ee)*(2./3./phys%Mref)**(-0.5)*(U1**(2.5)/U4**1.5)*(U4-U3+0.5*(U(2)**2/U1))
-#else
-    if (((phys%diff_ee+phys%diff_k_min) .gt. 0.0380) .and. (switch%testcase .ne. 2) .and. (switch%psdtime)) then
-      s = 1./(phys%tie*0.0380/(phys%diff_ee+phys%diff_k_min))*(2./3./phys%Mref)**(-0.5)*(U1**(2.5)/U4**1.5)*(U4-U3+0.5*(U(2)**2/U1))
-#endif
-    else
-      s = 1./(phys%tie)*(2./3./phys%Mref)**(-0.5)*(U1**(2.5)/U4**1.5)*(U4-U3+0.5*(U(2)**2/U1))
-    ENDIF
-    !s = 1./phys%tie*(2./3./phys%Mref)**(-0.5)*(U1**(2.5)/U4**1.5)*(U4 - U3 + 0.5*(U(2)**2/U1))
-  ENDSUBROUTINE compute_s
+    REAL*8 :: velocity, thermal_sum
 
-  SUBROUTINE compute_ds_dU(U, res)
+    ! Individual negative trial temperatures are evaluable. Conservative
+    ! exchange cannot recover positive temperatures without positive total
+    ! thermal energy; the Newton caller rejects that state before assembly.
+    valid = .FALSE.
+    IF (.NOT.finite_solver_values(U(1:4))) RETURN
+    IF (U(1) <= 0.d0) RETURN
+    velocity = U(2)/U(1)
+    thermal_sum = (U(3)/U(1)-.5d0*velocity**2)+U(4)/U(1)
+    valid = finite_solver_values([thermal_sum]) .AND. thermal_sum > 0.d0
+  END FUNCTION temperature_exchange_state_is_evaluable
+
+  SUBROUTINE evaluate_temperature_exchange(U, s, ds_dU)
     REAL*8, INTENT(IN) :: U(:)
-    REAL*8             :: res(:), U1, U4, U3
-    REAL*8, PARAMETER :: tol = 1.e-20
-    U1 = U(1)
-    U4 = U(4)
-    U3 = U(3)
-    IF (U4 < tol) U4 = tol
-    IF (U1 < tol) U1 = tol
-    IF (U3 < tol) U3 = tol
-    res = 0.
-    res(1) = 2.5*(U1/U4)**1.5*(U4 - U3 + 0.5*(U(2)**2/U1)) - 0.5*U1**0.5*U(2)**2/U4**1.5
-    res(2) = U(2)*(U1/U4)**1.5
-    res(3) = -U1**2.5/U4**1.5
-    res(4) = -1.5*(U1/U4)**2.5*(U4 - U3 + 0.5*U(2)**2/U1) + U1**2.5/U4**1.5
-    ! keeping this thing for high diffusion, but take care for low values
-#ifndef KEQUATION
-    if ((phys%diff_ee .gt. 0.0380) .and. (switch%testcase .ne. 2) .and. (switch%psdtime)) then
-      res = 1./(phys%tie*0.0380/phys%diff_ee)*(2./3./phys%Mref)**(-0.5)*res
-#else
-    if (((phys%diff_ee+phys%diff_k_min) .gt. 0.0380) .and. (switch%testcase .ne. 2) .and. (switch%psdtime)) then
-      res = 1./(phys%tie*0.0380/(phys%diff_ee+phys%diff_k_min))*(2./3./phys%Mref)**(-0.5)*res
+    REAL*8, INTENT(OUT) :: s
+    REAL*8, OPTIONAL, INTENT(OUT) :: ds_dU(:)
+    REAL*8 :: density, Ti, Te, collision_temperature
+    REAL*8 :: dcollision_dTi, dcollision_dTe, prefactor, difference
+    REAL*8 :: dTi(SIZE(U)), dTe(SIZE(U)), dcollision(SIZE(U))
 
-#endif
-    else
-     res = 1./(phys%tie)*(2./3./phys%Mref)**(-0.5)*res
+    IF (.NOT.temperature_exchange_state_is_evaluable(U)) THEN
+      s = ieee_value(0.d0,ieee_quiet_nan)
+      IF (PRESENT(ds_dU)) ds_dU = s
+      RETURN
     ENDIF
-    !res = 1./phys%tie*(2./3./phys%Mref)**(-0.5)*res
-  ENDSUBROUTINE compute_ds_dU
+    density = U(1)
+    CALL compute_Ti(U,Ti)
+    CALL compute_Te(U,Te)
+
+    CALL exchange_collision_temperature(Ti,Te,collision_temperature,dcollision_dTi,dcollision_dTe)
+    prefactor = temperature_exchange_coefficient()*density**2/collision_temperature**1.5d0
+    difference = Ti-Te
+    s = prefactor*difference
+
+    IF (.NOT.PRESENT(ds_dU)) RETURN
+
+    CALL compute_dTi_dU(U,dTi)
+    CALL compute_dTe_dU(U,dTe)
+    dcollision = dcollision_dTi*dTi+dcollision_dTe*dTe
+    ds_dU = prefactor*(dTi-dTe-1.5d0*difference/collision_temperature*dcollision)
+    ds_dU(1) = ds_dU(1)+2.d0*s/density
+  END SUBROUTINE evaluate_temperature_exchange
+
+  SUBROUTINE exchange_collision_temperature(Ti, Te, temperature, dtemperature_dTi, dtemperature_dTe)
+    REAL*8, INTENT(IN) :: Ti, Te
+    REAL*8, INTENT(OUT) :: temperature, dtemperature_dTi, dtemperature_dTe
+    REAL*8 :: total_scale, exponent, weight, scale_derivative
+    REAL*8, PARAMETER :: negligible_exponent = -700.d0
+
+    IF (Te >= 0.d0) THEN
+      temperature = Te+exchange_mass_ratio*Ti
+      dtemperature_dTi = exchange_mass_ratio
+      dtemperature_dTe = 1.d0
+      RETURN
+    ENDIF
+
+    total_scale = exchange_mass_ratio*(Ti+Te)
+    exponent = 2.d0*(1.d0-exchange_mass_ratio)*Te/total_scale
+    IF (exponent < negligible_exponent) THEN
+      temperature = .5d0*total_scale
+      dtemperature_dTi = .5d0*exchange_mass_ratio
+      dtemperature_dTe = .5d0*exchange_mass_ratio
+      RETURN
+    ENDIF
+
+    weight = EXP(exponent)
+    temperature = .5d0*total_scale*(1.d0+weight)
+    scale_derivative = .5d0*(1.d0+weight*(1.d0-exponent))
+    dtemperature_dTi = exchange_mass_ratio*scale_derivative
+    dtemperature_dTe = dtemperature_dTi+(1.d0-exchange_mass_ratio)*weight
+  END SUBROUTINE exchange_collision_temperature
+
+  FUNCTION temperature_exchange_coefficient() RESULT(coefficient)
+    REAL*8 :: coefficient, exchange_diffusion
+
+    exchange_diffusion = phys%diff_ee
+#ifdef KEQUATION
+    exchange_diffusion = exchange_diffusion+phys%diff_k_min
+#endif
+    coefficient = -1.d0/phys%tie
+    IF (exchange_diffusion > .0380d0 .AND. switch%testcase /= 2 .AND. switch%psdtime) &
+         coefficient = coefficient*exchange_diffusion/.0380d0
+  END FUNCTION temperature_exchange_coefficient
 
 
   !*****************************
@@ -2034,28 +1902,38 @@ CONTAINS
   !*****************************
   SUBROUTINE compute_Sohmic(U,Sohmic)
     REAL*8, INTENT(IN) :: U(:)
-    REAL*8             :: Sohmic,U1,U4
-    REAL*8, PARAMETER :: tol = 1.e-20
-    U1 = U(1)
-    U4 = U(4)
-    IF (U4<tol) U4=tol
-    IF (U1<tol) U1=tol
-    Sohmic = phys%Zeff*phys%Pohmic*(((3*phys%Mref)/2)**1.5)*((U1/U4)**1.5)
+    REAL*8             :: Sohmic
+    REAL*8             :: transition
+    Sohmic = 0.d0
+    ! Return before evaluating the singular resistivity in cold/invalid states.
+    IF (U(1) <= 0.d0) RETURN
+    IF (U(4) <= U(1)*ohmic_energy_per_density_off) RETURN
+    Sohmic = phys%Zeff*phys%Pohmic*ohmic_temperature_factor*(U(1)/U(4))**1.5d0
+    IF (U(4) < U(1)*ohmic_energy_per_density_full) THEN
+      transition = (U(4)/U(1)-ohmic_energy_per_density_off)/ohmic_transition_width
+      Sohmic = Sohmic*smoothstep01(transition)
+    ENDIF
   ENDSUBROUTINE compute_Sohmic
 
 
   SUBROUTINE compute_dSohmic_dU(U,res)
     REAL*8, INTENT(IN) :: U(:)
-    REAL*8             :: res(:),U1,U4
-    REAL*8, PARAMETER :: tol = 1.e-20
-    U1 = U(1)
-    U4 = U(4)
-    IF (U4<tol) U4=tol
-    IF (U1<tol) U1=tol
-    res = 0.
-    res(1) = (1.5*U1**0.5)/(U4**1.5)
-    res(4) = -(1.5*U1**1.5)/(U4**2.5)
-    res = phys%Zeff*phys%Pohmic*(((3*phys%Mref)/2)**1.5)*res
+    REAL*8             :: res(:),Sohmic
+    REAL*8             :: energy_per_density, transition, weight, weight_derivative
+    res = 0.d0
+    IF (U(1) <= 0.d0) RETURN
+    IF (U(4) <= U(1)*ohmic_energy_per_density_off) RETURN
+    Sohmic = phys%Zeff*phys%Pohmic*ohmic_temperature_factor*(U(1)/U(4))**1.5d0
+    res(1) = 1.5d0*Sohmic/U(1)
+    res(4) = -1.5d0*Sohmic/U(4)
+    IF (U(4) < U(1)*ohmic_energy_per_density_full) THEN
+      energy_per_density = U(4)/U(1)
+      transition = (energy_per_density-ohmic_energy_per_density_off)/ohmic_transition_width
+      weight = smoothstep01(transition)
+      weight_derivative = smoothstep01_derivative(transition)/ohmic_transition_width
+      res(1) = Sohmic*(1.5d0*weight-energy_per_density*weight_derivative)/U(1)
+      res(4) = Sohmic*(-1.5d0*weight/U(4)+weight_derivative/U(1))
+    ENDIF
   ENDSUBROUTINE compute_dSohmic_dU
 
 
@@ -2106,6 +1984,8 @@ CONTAINS
     res = 0.
     res(1) = U5
     res(phys%idx_rhon_eq) = U1
+    IF (U(1)<=tol) res(1)=0.d0
+    IF (U(phys%idx_rhon_eq)<=tol) res(phys%idx_rhon_eq)=0.d0
   ENDSUBROUTINE compute_dniz_dU
 
 
@@ -2127,6 +2007,7 @@ CONTAINS
     IF (U1<tol) U1=tol
     res = 0.
     res(1) = 2.*U1
+    IF (U(1)<=tol) res(1)=0.d0
   ENDSUBROUTINE compute_dnrec_dU
 
 
@@ -2151,6 +2032,7 @@ CONTAINS
     res = 0.
     res(2) = U5
     res(phys%idx_rhon_eq) = U2
+    IF (U(phys%idx_rhon_eq)<=tol) res(phys%idx_rhon_eq)=0.d0
   ENDSUBROUTINE compute_dfGammacx_dU
 
 
@@ -2175,6 +2057,7 @@ CONTAINS
     res = 0.
     res(1) = U2
     res(2) = U1
+    IF (U(1)<=tol) res(1)=0.d0
   ENDSUBROUTINE compute_dfGammarec_dU
 
 #ifdef NEUTRALGAMMA
@@ -2383,7 +2266,7 @@ CONTAINS
   SUBROUTINE compute_2D_eirene_rate_du(U1,U4,te,ne,alpha,rate_du)
     REAL*8, INTENT(IN) :: U1,U4,te,ne,alpha(:,:)
     REAL*8             :: rate
-    REAL*8             :: dlograte_dlogne, dlograte_dlogte
+    REAL*8             :: dlograte_dlogne, dlograte_dlogte, d2lograte_dlogtedlogne
     REAL*8, INTENT(OUT):: rate_du(:)
 
     CALL compute_2D_eirene_rate(te,ne,alpha,rate)
@@ -2398,9 +2281,14 @@ CONTAINS
        ELSEIF (te<neutral_rt%eirene_te_min) THEN
           CALL compute_dlogeirene_2D_dlogne_rate(neutral_rt%eirene_te_min,ne,alpha,dlograte_dlogne)
           CALL compute_dlogeirene_2D_dlogte_rate(neutral_rt%eirene_te_min,ne,alpha,dlograte_dlogte)
+          ! The extrapolated log-rate slope also depends on density.
+          CALL compute_d2logeirene_2D_dlogtedlogne_rate(neutral_rt%eirene_te_min,ne,alpha,d2lograte_dlogtedlogne)
+          dlograte_dlogne = dlograte_dlogne + d2lograte_dlogtedlogne*(LOG(te)-LOG(neutral_rt%eirene_te_min))
        ELSEIF (te>neutral_rt%eirene_te_max) THEN
           CALL compute_dlogeirene_2D_dlogne_rate(neutral_rt%eirene_te_max,ne,alpha,dlograte_dlogne)
           CALL compute_dlogeirene_2D_dlogte_rate(neutral_rt%eirene_te_max,ne,alpha,dlograte_dlogte)
+          CALL compute_d2logeirene_2D_dlogtedlogne_rate(neutral_rt%eirene_te_max,ne,alpha,d2lograte_dlogtedlogne)
+          dlograte_dlogne = dlograte_dlogne + d2lograte_dlogtedlogne*(LOG(te)-LOG(neutral_rt%eirene_te_max))
        ENDIF
     ! beyond range of ne applicability (ne derivative is now zero)
     ELSEIF(ne<neutral_rt%eirene_ne_min) THEN
@@ -2480,6 +2368,23 @@ CONTAINS
        END DO
     END DO
   ENDSUBROUTINE compute_dlogeirene_2D_dlogne_rate
+
+  SUBROUTINE compute_d2logeirene_2D_dlogtedlogne_rate(te,ne,alpha,rate)
+    ! Mixed derivative of the log-rate polynomial in log(Te), log(ne).
+    REAL*8, INTENT(IN) :: te,ne,alpha(:,:)
+    REAL*8, INTENT(OUT) :: rate
+    REAL*8 :: logte,logne
+    INTEGER :: i,j
+
+    rate = 0.d0
+    logte = LOG(te)
+    logne = LOG(ne)
+    DO j = 2,SIZE(alpha,2)
+      DO i = 2,SIZE(alpha,1)
+        rate = rate + alpha(i,j)*(i-1)*(j-1)*logne**(j-2)*logte**(i-2)
+      END DO
+    END DO
+  ENDSUBROUTINE compute_d2logeirene_2D_dlogtedlogne_rate
 
   SUBROUTINE compute_sigmaviz(U,sigmaviz)
     REAL*8, INTENT(IN) :: U(:)
@@ -3011,6 +2916,9 @@ CONTAINS
     res(1) = res(1)+0.5*U(2)**2/U1**2*U5
     res(2) = -1.*U(2)/U1*U5
     res(phys%idx_rhon_eq) = res(phys%idx_rhon_eq) - 0.5*U(2)**2/U1
+    IF (U(1)<=tol) res(1)=0.d0
+    IF (U(3)<=tol) res(3)=0.d0
+    IF (U(phys%idx_rhon_eq)<=tol) res(phys%idx_rhon_eq)=0.d0
   ENDSUBROUTINE compute_dfEiiz_dU
 
 
@@ -3039,6 +2947,8 @@ CONTAINS
     res = 0.
     res(1) = U3
     res(3) = U1
+    IF (U(1)<=tol) res(1)=0.d0
+    IF (U(3)<=tol) res(3)=0.d0
   ENDSUBROUTINE compute_dfEirec_dU
 
 
@@ -3069,36 +2979,36 @@ CONTAINS
     res(2) = 2.*U5*U2/U1
     res(phys%idx_rhon_eq) = (U2**2)/U1
     res(:) = res(:)*0.5
+    IF (U(1)<=tol) res(1)=0.d0
+    IF (U(phys%idx_rhon_eq)<=tol) res(phys%idx_rhon_eq)=0.d0
   ENDSUBROUTINE compute_dfEicx_dU
 
 #ifdef NEUTRALGAMMA
   SUBROUTINE compute_fEiN(U, fEiN)
     REAL*8, INTENT(IN)  :: U(:)
     REAL*8, INTENT(OUT) :: fEiN
-    REAL*8, PARAMETER   :: tol = 1.d-7
     REAL*8              :: Unn
     INTEGER             :: inn, ign
 
     inn = phys%idx_rhon_eq
     ign = phys%idx_gamman_eq
-    Unn = MAX(U(inn), tol)
+    Unn = U(inn)
     fEiN = 0.5d0*U(1)*U(ign)**2/Unn
   ENDSUBROUTINE compute_fEiN
 
   SUBROUTINE compute_dfEiN_dU(U, res)
     REAL*8, INTENT(IN)  :: U(:)
     REAL*8, INTENT(OUT) :: res(:)
-    REAL*8, PARAMETER   :: tol = 1.d-7
     REAL*8              :: Unn
     INTEGER             :: inn, ign
 
     res = 0.d0
     inn = phys%idx_rhon_eq
     ign = phys%idx_gamman_eq
-    Unn = MAX(U(inn), tol)
+    Unn = U(inn)
 
     res(1) = U(ign)**2/Unn
-    IF (U(inn) >= tol) res(inn) = -U(1)*(U(ign)/Unn)**2
+    res(inn) = -U(1)*(U(ign)/Unn)**2
     res(ign) = 2.d0*U(1)*U(ign)/Unn
     res = 0.5d0*res
   ENDSUBROUTINE compute_dfEiN_dU
@@ -3172,7 +3082,7 @@ SUBROUTINE compute_gamma_ke(U, Q, B, gradB, q_cyl, omega, gamma_ke)
   logical :: is_core
   real*8             :: n, v, ti, te, V0, nB, nu_e, DB, D_perp, nu_perp, d_star, rho_L, nu_star, L_para, dn_dr, dn_dz, C_Omega, tau_para, tau, C_star, aa, an, a_phi, b_nr, b_phir, b_ni, b_phii, gr, gi
   real*8, intent(OUT) :: gamma_ke
-  REAL*8, PARAMETER :: tol = 1.e-20, m_ratio = sqrt(3670.4829678537167), coulomb_log = 15.
+  REAL*8, PARAMETER :: tol = 1.e-20, m_ratio = sqrt(3670.4829678537167)
 
   n = max(tol, U(1))
   v = U(2)/n
@@ -3182,7 +3092,7 @@ SUBROUTINE compute_gamma_ke(U, Q, B, gradB, q_cyl, omega, gamma_ke)
   V0 = V0*m_ratio
   nB = n
 
-  nu_e = 2.91e-12*n*simpar%refval_density*coulomb_log*(Te*simpar%refval_temperature)**(-1.5)*simpar%refval_time
+  nu_e = 2.91e-12*n*simpar%refval_density*coulomb_logarithm*(Te*simpar%refval_temperature)**(-1.5)*simpar%refval_time
   DB = Te/abs(B)
   D_perp = 1e-2*DB
   nu_perp = 1e-2*DB
@@ -3334,354 +3244,37 @@ ENDSUBROUTINE  compute_ddissip_du
   !*******************************************
   ! Compute the stabilization tensor tau
   !*******************************************
-  SUBROUTINE computeTauGaussPoints(up, uc, q, b, n, iel, isext, xy, tau,diff_iso)
-    real*8, intent(in)  :: up(:), uc(:), q(:), b(:), n(:), xy(:)
-    REAL*8, intent(in)    :: isext
-    integer, intent(in) ::  iel
-    real*8, intent(out) :: tau(:, :)
-#ifdef NEUTRAL
-    REAL*8              :: tau_aux(SIZE(uc))
-    REAL*8,INTENT(IN)   :: diff_iso(:,:)
-#ifdef NEUTRALGAMMA
-    REAL*8              :: Etan
-#endif
-#else
-    REAL*8              :: tau_aux(SIZE(uc))
-    REAL*8,INTENT(IN)   :: diff_iso(:,:)
-#endif
-    integer             :: ndim, inn, ign, ik
-    real*8              :: bn, bnorm,xyd(1,size(xy)),uu(1,size(uc)),qq(1,size(q))
-    REAL*8              :: q_fs_i, q_fs_e, flux_limiter_i, flux_limiter_e, q_sh_i, q_sh_e
-    REAL*8              :: Qpr(simpar%Ndim,simpar%Neq)
+  SUBROUTINE computeTauGaussPoints(up, uc, b, n, iel, xy, tau,diff_iso,dtau_du,topology_region,rho)
+    REAL*8, INTENT(IN) :: up(:), uc(:), b(:), n(:), xy(:)
+    INTEGER, INTENT(IN) :: iel
+    REAL*8, INTENT(OUT) :: tau(:,:)
+    REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)
+    REAL*8, INTENT(IN) :: diff_iso(:,:)
+    INTEGER, OPTIONAL, INTENT(IN) :: topology_region
+    REAL*8, OPTIONAL, INTENT(IN) :: rho
+    REAL*8 :: length_factor,psi_normalized,local_rho,flux_normal(2)
+    INTEGER :: local_region
 
-    real*8              :: U1, U2, U3, U4
-    U1 = uc(1)
-    U2 = uc(2)
-    U3 = uc(3)
-    U4 = uc(4)
-
-    tau = 0.
-    inn = phys%idx_rhon_eq
-    ign = phys%idx_gamman_eq
-    ik = phys%idx_k_eq
-    ndim = SIZE(n)
-    bn = dot_PRODUCT(b(1:ndim), n)
-    bnorm = NORM2(b(1:ndim))
-    xyd(1,:) = xy(:)
-    uu(1,:) = uc(:)
-    qq(1,:) = q(:)
-    Qpr = RESHAPE(q,(/simpar%Ndim,simpar%Neq/))
-    ! Compute flux limiters at the face
-    IF (switch%flux_limiter) THEN
-      call compute_free_streaming_heat_flux_electrons(uc,q_fs_e)
-      call compute_free_streaming_heat_flux_ions(uc,q_fs_i)
-      call compute_spitzer_harm_flux_electrons(uc,Qpr,b,q_sh_e)
-      call compute_spitzer_harm_flux_ions(uc,Qpr,b,q_sh_i)
-      call compute_flux_limiter(q_fs_e,q_sh_e,phys%c_fle,flux_limiter_e)
-      call compute_flux_limiter(q_fs_i,q_sh_i,phys%c_fli,flux_limiter_i)
-
-    ELSE
-      flux_limiter_e = 1.
-      flux_limiter_i = 1.
-    END IF
-
-#ifdef NEUTRALGAMMA
-    IF (ign > 0) CALL computeEtan(uc,Etan)
-#endif
-
-    IF (numer%stab == 2) THEN
-       IF (ABS(isext - 1.) .LT. 1e-12) THEN
-        ! exterior faces
-          tau_aux = ABS((4*uc(2)*bn)/uc(1))
-       ELSE
-          tau_aux = MAX(ABS(5./3.*up(2)*bn), ABS(0.3*bn*(3*uc(1) + SQRT(ABS(10*uc(3)*uc(1) + 10*uc(4)*uc(1) - 5*uc(2)**2)))/uc(1)))
-       ENDIF
+    length_factor = DBLE(refElPol%ndeg)/Mesh%elemSize(iel)
 #ifdef TOR3D
-       IF (ABS(n(3)) > 0.1) THEN
-        ! Poloidal face
-        tau_aux(1) = tau_aux(1) + phys%diff_n*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-        tau_aux(2) = tau_aux(2) + phys%diff_u*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-          tau_aux(3) = tau_aux(3) + (phys%diff_e + ABS(bn)*phys%diff_pari*up(7)**2.5*bnorm/uc(1))*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-          tau_aux(4) = tau_aux(4) + (phys%diff_ee + ABS(bn)*phys%diff_pare*up(8)**2.5*bnorm/uc(1))*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-#ifdef NEUTRAL
-        tau_aux(inn) = tau_aux(inn) + phys%diff_nn*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-#endif
-       ELSE
-#endif
-        ! Toroidal face
-        tau_aux(1) = tau_aux(1) + phys%diff_n*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-        tau_aux(2) = tau_aux(2) + phys%diff_u*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-          tau_aux(3) = tau_aux(3) + (phys%diff_e + ABS(bn)*phys%diff_pari*up(7)**2.5*bnorm/uc(1))*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-          tau_aux(4) = tau_aux(4) + (phys%diff_ee + ABS(bn)*phys%diff_pare*up(8)**2.5*bnorm/uc(1))*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-#ifdef NEUTRAL
-        tau_aux(inn) = tau_aux(inn) + phys%diff_nn*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-#endif
-#ifdef TOR3D
-       ENDIF
-#endif
-
-    ELSEIF (numer%stab == 3) THEN
-       IF (ABS(isext - 1.) .LT. 1e-12) THEN
-        ! exterior faces
-          tau_aux = MAX(ABS((5*U2 - 2*U2*phys%Gmbohme)/(3*U1)), ABS((5*U2 - 2*U2*phys%Gmbohm)/(3*U1)))
-       ELSE
-          tau_aux = MAX(ABS((3*U2*bn + 5**(0.5)*bn*(-U2**2 + 2*U1*U3 + 2*U1*U4)**(0.5))/(3*U1)),&
-          &abs((3*U2*bn - 5**(0.5)*bn*(-U2**2 + 2*U1*U3 + 2*U1*U4)**(0.5))/(3*U1)),&
-          &abs((U2*bn)/U1),&
-          &abs((5*U2*bn)/(3*U1)))
-       ENDIF
-#ifdef TOR3D
-       IF (ABS(n(3)) > 0.1) THEN
-        ! Poloidal face
-        tau_aux(1) = tau_aux(1) + phys%diff_n*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-        tau_aux(2) = tau_aux(2) + phys%diff_u*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-          tau_aux(3) = tau_aux(3) + (phys%diff_e + ABS(bn)*phys%diff_pari*up(7)**2.5*bnorm/uc(1))*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-          tau_aux(4) = tau_aux(4) + (phys%diff_ee + ABS(bn)*phys%diff_pare*up(8)**2.5*bnorm/uc(1))*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-#ifdef NEUTRAL
-        tau_aux(inn) = tau_aux(inn) + phys%diff_nn*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-#endif
-       ELSE
-#endif
-        ! Toroidal face
-        tau_aux(1) = tau_aux(1) + phys%diff_n*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-        tau_aux(2) = tau_aux(2) + phys%diff_u*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-          tau_aux(3) = tau_aux(3) + (phys%diff_e + ABS(bn)*phys%diff_pari*up(7)**2.5*bnorm/uc(1))*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-          tau_aux(4) = tau_aux(4) + (phys%diff_ee + ABS(bn)*phys%diff_pare*up(8)**2.5*bnorm/uc(1))*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-#ifdef NEUTRAL
-        tau_aux(inn) = tau_aux(inn) + phys%diff_nn*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-#endif
-#ifdef TOR3D
-       ENDIF
-#endif
-
-    ELSEIF (numer%stab == 4) THEN
-       tau_aux = MAX(ABS(5./3.*up(2)*bn), ABS(0.3*bn*(3*uc(1) + SQRT(ABS(10*uc(3)*uc(1) + 10*uc(4)*uc(1) - 5*uc(2)**2)))/uc(1)), &
-            phys%lscale/geom%R0*ABS(bn)*phys%diff_pari*up(7)**2.5, phys%lscale/geom%R0*ABS(bn)*phys%diff_pare*up(8)**2.5)
-
-    ELSEIF (numer%stab == 5) THEN
-       !IF (ABS(isext - 1.) .LT. 1e-12) THEN
-       ! ! exterior faces
-       !   tau_aux = ABS((4*uc(2)*bn)/uc(1))
-       !ELSE
-          tau_aux = MAX(ABS(5./3.*up(2)*bn), ABS(0.3*bn*(3*uc(1) + SQRT(ABS(10*uc(3)*uc(1) + 10*uc(4)*uc(1) - 5*uc(2)**2)))/uc(1)))
-#ifdef TOR3D
-       IF (ABS(n(3)) > 0.1) THEN
-        ! Poloidal face
-        tau_aux(1) = tau_aux(1) + phys%diff_n
-        tau_aux(2) = tau_aux(2) + phys%diff_u
-          tau_aux(3) = tau_aux(3) + phys%diff_e + ABS(bn)*phys%diff_pari*up(7)**2.5*bnorm/uc(1)*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-          tau_aux(4) = tau_aux(4) + phys%diff_ee + ABS(bn)*phys%diff_pare*up(8)**2.5*bnorm/uc(1)*refElTor%Ndeg/(numer%tmax*xy(1)/numer%ntor)/phys%lscale
-#ifdef NEUTRAL
-        tau_aux(inn) = phys%diff_nn
-#endif
-       ELSE
-#endif
-        ! Toroidal face
-        tau_aux(1) = tau_aux(1) + diff_iso(1,1)*refElPol%ndeg/Mesh%elemSize(iel)
-        tau_aux(2) = tau_aux(2) + diff_iso(2,2)*refElPol%ndeg/Mesh%elemSize(iel)
-          tau_aux(3) = tau_aux(3) + diff_iso(3,3)*refElPol%ndeg/Mesh%elemSize(iel) + flux_limiter_i*ABS(bn)*phys%diff_pari*(MIN(phys%T_fluxlim_maxi,up(7)))**2.5*bnorm/uc(1)*refElPol%ndeg/Mesh%elemSize(iel)!/phys%lscale
-          tau_aux(4) = tau_aux(4) + diff_iso(4,4)*refElPol%ndeg/Mesh%elemSize(iel) + flux_limiter_e*ABS(bn)*phys%diff_pare*(MIN(phys%T_fluxlim_maxe,up(8)))**2.5*bnorm/uc(1)*refElPol%ndeg/Mesh%elemSize(iel)!/phys%lscale
-#ifdef NEUTRAL
-        tau_aux(inn) = tau_aux(inn) + diff_iso(inn,inn)*refElPol%ndeg/Mesh%elemSize(iel)
-#ifdef KEQUATION
-        IF (ik > 0) tau_aux(ik) = tau_aux(ik) + diff_iso(ik,ik)*refElPol%ndeg/Mesh%elemSize(iel)
-#endif
-#ifdef NEUTRALGAMMA
-        IF (ign > 0 .AND. inn > 0) tau_aux(ign) = &
-          &tau_aux(ign) + Etan/MAX(uc(inn),1.d-7)*refElPol%ndeg/Mesh%elemSize(iel)
-#endif
-#endif
-!        ! Toroidal face
-!        tau_aux(1) = tau_aux(1) +  diff_iso(1,1,1)
-!        tau_aux(2) = tau_aux(2) +  diff_iso(2,2,1)
-!        tau_aux(3) = tau_aux(3) +  diff_iso(3,3,1) + abs(bn)*phys%diff_pari*up(7)**2.5*bnorm/uc(1)*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-!        tau_aux(4) = tau_aux(4) +  diff_iso(4,4,1) + abs(bn)*phys%diff_pare*up(8)**2.5*bnorm/uc(1)*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-!#ifdef NEUTRAL
-!        tau_aux(5) = tau_aux(5) +  diff_iso(5,5,1)
-!#endif
-#ifdef TOR3D
-       ENDIF
-#endif
-
-    ELSE
-       WRITE (6, *) "Wrong stabilization type: ", numer%stab
-       STOP
+    IF (ABS(n(3)) > 0.1d0) THEN
+      ! Cross-section face: use the toroidal arc length in solver coordinates.
+      length_factor = DBLE(refElTor%ndeg)/(xy(1)*numer%tmax/numer%ntor)
     ENDIF
-    tau(1, 1) = tau_aux(1)
-    tau(2, 2) = tau_aux(2)
-    tau(3, 3) = tau_aux(3)
-    tau(4, 4) = tau_aux(4)
-#ifdef NEUTRAL
-    tau(inn, inn) = tau_aux(inn)
-#ifdef NEUTRALGAMMA
-    IF (ign > 0) tau(ign, ign) = tau_aux(ign)
 #endif
-#ifdef KEQUATION
-    IF (ik > 0) tau(ik,ik) = tau_aux(ik)
-#endif
-#endif
+    ! Normal 2D assembly supplies its existing quadrature-point cache.
+    IF (PRESENT(topology_region).AND.PRESENT(rho)) THEN
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du,topology_region,rho)
+    ELSEIF (phys%core_heat_conduction_mode /= 'off') THEN
+      CALL magnetic_equilibrium%evaluate_topology(xy(1),xy(2),psi_normalized,local_rho,flux_normal,local_region)
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du,local_region,local_rho)
+    ELSE
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du)
+    ENDIF
   ENDSUBROUTINE computeTauGaussPoints
 
   !!
 
-  SUBROUTINE computeTauGaussPoints_matrix(up, uc, b, n, xy, isext, iel, tau)
-
-    REAL*8, INTENT(in)  :: up(:), uc(:), b(:), n(:), xy(:), isext
-    REAL*8, INTENT(out) :: tau(:, :)
-    INTEGER, INTENT(in) :: iel
-    REAL*8, PARAMETER :: eps = 1e-12
-    REAL*8              :: bn, bnorm
-
-    REAL*8 :: U1, U2, U3, U4
-    REAL*8 :: t2, t3, t4, t5, t6, t7, t8, t9
-    REAL*8 :: t10, t11, t12, t13, t14, t15, t16, t17, t18, t19
-    REAL*8 :: t20, t21, t22, t23, t24, t25, t26, t27, t28, t29
-    REAL*8 :: t30, t31, t32, t33, t34, t35, t36, t37, t38, t39
-    REAL*8 :: t40, t41, t42, t43, t44, t45, t46, t47, t48, t49
-    REAL*8 :: t50, t51, t52, t53, t54, t55, t56, t57, t58, t59
-    REAL*8 :: t60, t61, t62, t63, t64, t65, t66, t67, t68, t69
-    REAL*8 :: t70, t71, t72, t73, t74, t75, t76, t77, t78, t79, t80
-    REAL*8 :: x, y
-
-    tau = 0.
-    bn = dot_PRODUCT(b, n)
-    bnorm = NORM2(b)
-
-    x = xy(1)
-    y = xy(2)
-
-    U1 = uc(1)
-    U2 = uc(2)
-    U3 = uc(3)
-    U4 = uc(4)
-
-    !************************************
-    !
-    ! *****     CONVECTIVE PART  ********
-    !
-    !************************************
-    IF (ABS(isext - 1.) .LT. 1e-12) THEN
-
-      !************************************
-      !   EXTERIOR FACES
-      !************************************
-       tau(3, 1) = (1.0D0/U1**2*ABS(U2*bn)*(U1*U3 - U2**2)*(-4.0D0))/ABS(U1)
-       tau(3, 2) = (ABS(U2*bn)*(U1*U3*2.0D0 - U2**2*3.0D0)*2.0D0)/(U1*(U2 + eps)*ABS(U1))
-       tau(3, 3) = (ABS(U2*bn)*4.0D0)/ABS(U1)
-
-    ELSE
-      !************************************
-      !   INTERIOR FACES
-      !************************************
-       t2 = ABS(U1)
-      t3 = U1*U3*2.0D0
-      t4 = U1*U4*2.0D0
-      t5 = U2**2
-      !          t6 = t3+t4-t5
-       t6 = ABS(t3 + t4 - t5)
-      t7 = U2*bn
-       t8 = ABS(t7)
-      t9 = t5**2
-      t10 = U2*bn*3.0D0
-       t11 = SQRT(5.0D0)
-       t12 = SQRT(t6)
-      t13 = bn*t11*t12
-      t14 = t10 + t13
-       t15 = ABS(t14)
-      t16 = t10 - t13
-       t17 = ABS(t16)
-      t18 = t6**(3.0D0/2.0D0)
-      t19 = 1.0D0/t6
-      t20 = 1.0D0/t2
-      t21 = U2*3.0D0
-      t22 = t11*t12
-      t23 = U1**2
-      t24 = t21 + t22
-      t25 = bn*t24
-       t26 = ABS(t25)
-      t27 = t21 - t22
-      t28 = bn*t27
-       t29 = ABS(t28)
-      t30 = t8*(-6.0D0) + t26 + t29
-      t31 = t19*t20*t23*t30*(1.0D0/5.0D0)
-      t32 = 1.0D0/U1
-      t33 = U1*U3*1.0D1
-      t34 = U1*U4*1.0D1
-      t51 = t5*9.0D0
-      t35 = t33 + t34 - t51
-      t36 = 1.0D0/t35
-      t37 = U2*t12*5.0D0
-      t38 = U1*U3*t11*1.0D1
-      t39 = U1*U4*t11*1.0D1
-      t40 = U2*t11*t12
-      t41 = t3 + t4
-      t42 = t2*t6*1.35D2
-      t43 = t42 - t2*t41*6.0D1
-      t44 = 1.0D0/t43
-      t45 = U1*U2*t5*t8*7.2D1
-      t46 = U1*U2*t6*t15*1.5D1
-      t47 = U1*U2*t6*t17*1.5D1
-      t48 = U1*t11*t15*t18*5.0D0
-      t49 = U1*t5*t11*t12*t17*4.0D0
-      t50 = t19*t44*(t45+t46+t47+t48+t49-U1*t11*t17*t18*5.0D0-U1*U2*t6*t8*9.0D1-U1*U2*t5*t15*1.2D1-U1*U2*t5*t17*1.2D1-U1*t5*t11*t12*t15*4.0D0)
-      t52 = U1*U3*5.0D0
-      t53 = U1*U4*5.0D0
-      t54 = t5*(-4.0D0) + t52 + t53
-      t55 = 1.0D0/U1**2
-      t56 = t5*7.0D0
-      t57 = 1.0D0/t6**(3.0D0/2.0D0)
-      t58 = t33 + t34 - t40 - t56
-      t59 = t9*1.5D1
-      t60 = U3**2
-      t61 = t23*t60*5.0D1
-      t62 = U3*U4*t23*5.0D1
-      t63 = U2*t5*t11*t12*3.0D0
-      t65 = U1*U3*t5*5.5D1
-      t66 = U1*U4*t5*3.0D1
-      t64 = t59 + t61 + t62 + t63 - t65 - t66
-      t67 = U2*2.0D0
-      t68 = U1*U3*5.0D1
-      t69 = U1*U4*5.0D1
-      t73 = t5*4.5D1
-      t70 = t68 + t69 - t73
-      t71 = 1.0D0/t70
-      t72 = t22 + t67
-      t74 = t59 + t61 + t62 - t63 - t65 - t66
-      t75 = t11*t20*t26*t57*t71*t72*t74*(1.0D0/1.5D1)
-      t76 = t11*t20*t29*t57*t64*t71*(t22 - t67)*(1.0D0/1.5D1)
-       t77 = 1.0D0/SQRT(t6)
-      t78 = U1*U4*t12*t26*5.0D0
-      t79 = U1*U4*t12*t29*5.0D0
-      t80 = U1*U2*U4*t11*t26*2.0D0
-      tau(1,1) = (t19*(t8*t9*2.4D1-t9*t15*4.0D0-t9*t17*4.0D0+t6**2*t8*5.0D1-t5*t6*t8*7.0D1+t5*t6*t15*5.0D0+t5*t6*t17*5.0D0-U2*t11*t15*t18*5.0D0+U2*t11*t17*t18*5.0D0+U2*t5*t11*t12*t15*4.0D0-U2*t5*t11*t12*t17*4.0D0))/(t2*t6*9.0D1-t2*t41*4.0D1)
-      tau(1, 2) = t19*t20*(U1*U2*t8*(-1.2D1) + U1*U2*t15*2.0D0 + U1*U2*t17*2.0D0 - U1*t11*t12*t15 + U1*t11*t12*t17)*(-1.0D0/1.0D1)
-      tau(1, 3) = t31
-      tau(1, 4) = t31
-      tau(2,1) = U2*t8*t19*t20*t32*t54*(2.0D0/5.0D0)+U2*t11*t19*t20*t29*t32*t36*t58*(t37-t38-t39+t5*t11*1.1D1)*(1.0D0/1.5D2)-U2*t11*t19*t20*t26*t32*t36*(t37+t38+t39-t5*t11*1.1D1)*(t5*(-7.0D0)+t33+t34+t40)*(1.0D0/1.5D2)
-      tau(2,2) = t19*t20*(t5*t8*3.6D1-t5*t15*6.0D0+t6*t15*5.0D0-t5*t17*6.0D0+t6*t17*5.0D0+U2*t11*t12*t15-U2*t11*t12*t17)*(1.0D0/3.0D1)
-      tau(2, 3) = t50
-      tau(2, 4) = t50
-      tau(3,1) = t5*t8*t19*t20*t54*t55*(1.0D0/5.0D0)-U4*t5*t8*t20*t32*t36*(2.5D1/3.0D0)+U2*t11*t20*t29*t36*t55*t57*t58*t64*(1.0D0/1.5D2)-U2*t11*t20*t26*t36*t55*t57*(t33+t34+t40-t56)*(t59+t61+t62-U1*U3*t5*5.5D1-U1*U4*t5*3.0D1-U2*t5*t11*t12*3.0D0)*(1.0D0/1.5D2)
-      tau(3,2) = t11*t20*t29*t32*t57*t64*(-1.0D0/1.5D2)+t11*t20*t26*t32*t57*(t59+t61+t62-t63-U1*U3*t5*5.5D1-U1*U4*t5*3.0D1)*(1.0D0/1.5D2)+U2*t5*t8*t19*t20*t32*(3.0D0/5.0D0)
-      tau(3, 3) = t75 + t76 - t5*t8*t19*t20*(3.0D0/5.0D0) + U1*U4*t8*t20*t36*(5.0D1/3.0D0)
-      tau(3, 4) = t75 + t76 - t5*t8*t19*t20*(3.0D0/5.0D0) - t8*t20*t36*(t33 - t51)*(5.0D0/3.0D0)
-      tau(4,1) = (t11*t77*(U2*U4*t5*t15*(-1.0D1)+U2*U4*t6*t15*2.5D1+U2*U4*t5*t17*1.0D1-U2*U4*t6*t17*2.5D1-U4*t5*t8*t11*t12*5.0D1+U4*t5*t11*t12*t15*5.0D0+U4*t5*t11*t12*t17*5.0D0)*(-1.0D0/5.0D0))/(U1*t2*t6*5.4D1-U1*t2*t41*2.4D1)
-      tau(4, 2) = t20*t77*(U4*t11*t15 - U4*t11*t17)*(1.0D0/6.0D0)
-      tau(4, 3) = t20*t36*t77*(t78 + t79 + t80 - U1*U4*t8*t12*5.0D1 - U1*U2*U4*t11*t29*2.0D0)*(1.0D0/3.0D0)
-      tau(4, 4) = t20*t36*t77*(t78 + t79 + t80 - t5*t8*t12*4.5D1 + U1*U3*t8*t12*5.0D1 - U1*U2*U4*t11*t29*2.0D0)*(1.0D0/3.0D0)
-    END IF
-
-    !************************************
-    !
-    ! *****     DIFFUSIVE PART  ********
-    !
-    !************************************
-    tau(1, 1) = tau(1, 1) + phys%diff_n*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-    tau(2, 2) = tau(2, 2) + phys%diff_u*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-    tau(3, 3) = tau(3, 3) + (phys%diff_e + ABS(bn)*phys%diff_pari*up(7)**2.5*bnorm/uc(1))*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-    tau(4, 4) = tau(4, 4) + (phys%diff_ee + ABS(bn)*phys%diff_pare*up(8)**2.5*bnorm/uc(1))*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-
-  ENDSUBROUTINE computeTauGaussPoints_matrix
 
 #ifdef TEMPERATURE
   !!!! Routines to apply smoothening on limiting values of neutral diffusion

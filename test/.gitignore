@@ -7,3 +7,5 @@ impurity_model.local.nml
 Puff*
 Sol*
 Meshes/
+/*.ini
+!/puff-scan.example.ini

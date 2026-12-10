@@ -1,8 +1,7 @@
 MODULE element_mapping_module
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   USE globals, ONLY: Reference_element_type
-  USE LinearAlgebra, ONLY: invert_matrix
-  USE reference_element, ONLY: compute_shape_functions_at_points, orthopoly2d_deriv, vandermonde_2d
+  USE reference_element, ONLY: compute_shape_functions_at_points, orthopoly2d_deriv
 
   IMPLICIT NONE
   PRIVATE
@@ -25,7 +24,6 @@ CONTAINS
     REAL*8, INTENT(OUT)                     :: reference_points(:,:)
     LOGICAL, INTENT(OUT)                    :: converged(:)
 
-    REAL*8                                  :: inverse_vandermonde(refEl%Nnodes2D,refEl%Nnodes2D)
     REAL*8                                  :: tolerance
     LOGICAL                                 :: linear_map_valid
     INTEGER                                 :: point
@@ -36,11 +34,10 @@ CONTAINS
     CALL map_physical_to_linear_reference(physical_points, element_coordinates, reference_points, linear_map_valid)
     IF(.NOT. linear_map_valid) RETURN
 
-    CALL prepare_mapping_operator(refEl, inverse_vandermonde)
     tolerance = residual_tolerance*MAX(1.d0, mapping_element_scale(element_coordinates))
 
     DO point = 1, SIZE(physical_points,1)
-       CALL solve_inverse_mapping_point(physical_points(point,:), element_coordinates, refEl, inverse_vandermonde, &
+       CALL solve_inverse_mapping_point(physical_points(point,:), element_coordinates, refEl, &
             tolerance, reference_points(point,:), converged(point))
     ENDDO
   ENDSUBROUTINE map_physical_to_reference
@@ -52,14 +49,12 @@ CONTAINS
     REAL*8, INTENT(OUT)                     :: reference_point(2), distance
     LOGICAL, INTENT(OUT)                    :: valid
 
-    REAL*8                                  :: inverse_vandermonde(refEl%Nnodes2D,refEl%Nnodes2D)
     REAL*8                                  :: seeds(8,2), candidate_reference(2)
     REAL*8                                  :: candidate_distance
     LOGICAL                                 :: candidate_valid
     INTEGER                                 :: seed
 
     CALL validate_element_coordinates(element_coordinates, refEl)
-    CALL prepare_mapping_operator(refEl, inverse_vandermonde)
     CALL build_closest_point_seeds(physical_point, element_coordinates, seeds)
 
     valid = .FALSE.
@@ -68,17 +63,17 @@ CONTAINS
 
     DO seed = 1, SIZE(seeds,1)
        candidate_reference = seeds(seed,:)
-       CALL solve_closest_mapping_point(physical_point, element_coordinates, refEl, inverse_vandermonde, &
+       CALL solve_closest_mapping_point(physical_point, element_coordinates, refEl, &
             candidate_reference, candidate_distance, candidate_valid)
        CALL retain_closer_candidate(candidate_reference, candidate_distance, candidate_valid, &
             reference_point, distance, valid)
     ENDDO
   ENDSUBROUTINE map_physical_to_nearest_reference
 
-  SUBROUTINE solve_inverse_mapping_point(physical_point, element_coordinates, refEl, inverse_vandermonde, &
+  SUBROUTINE solve_inverse_mapping_point(physical_point, element_coordinates, refEl, &
        tolerance, reference_point, converged)
     TYPE(Reference_element_type), INTENT(IN) :: refEl
-    REAL*8, INTENT(IN)                      :: physical_point(2), element_coordinates(:,:), inverse_vandermonde(:,:)
+    REAL*8, INTENT(IN)                      :: physical_point(2), element_coordinates(:,:)
     REAL*8, INTENT(IN)                      :: tolerance
     REAL*8, INTENT(INOUT)                   :: reference_point(2)
     LOGICAL, INTENT(OUT)                    :: converged
@@ -101,7 +96,7 @@ CONTAINS
           RETURN
        ENDIF
 
-       CALL compute_mapping_update(reference_point, residual, element_coordinates, refEl, inverse_vandermonde, &
+       CALL compute_mapping_update(reference_point, residual, element_coordinates, refEl, &
             update, update_valid)
        IF(.NOT. update_valid) RETURN
 
@@ -120,10 +115,10 @@ CONTAINS
     converged = SQRT(SUM((physical_point-mapped_point)**2)) .LE. tolerance
   ENDSUBROUTINE solve_inverse_mapping_point
 
-  SUBROUTINE solve_closest_mapping_point(physical_point, element_coordinates, refEl, inverse_vandermonde, &
+  SUBROUTINE solve_closest_mapping_point(physical_point, element_coordinates, refEl, &
        reference_point, distance, valid)
     TYPE(Reference_element_type), INTENT(IN) :: refEl
-    REAL*8, INTENT(IN)                      :: physical_point(2), element_coordinates(:,:), inverse_vandermonde(:,:)
+    REAL*8, INTENT(IN)                      :: physical_point(2), element_coordinates(:,:)
     REAL*8, INTENT(INOUT)                   :: reference_point(2)
     REAL*8, INTENT(OUT)                     :: distance
     LOGICAL, INTENT(OUT)                    :: valid
@@ -147,7 +142,7 @@ CONTAINS
     objective = SUM((physical_point-mapped_point)**2)
     DO iteration = 1, closest_max_iterations
        residual = physical_point-mapped_point
-       CALL compute_mapping_update(reference_point, residual, element_coordinates, refEl, inverse_vandermonde, &
+       CALL compute_mapping_update(reference_point, residual, element_coordinates, refEl, &
             update, update_valid)
        IF(.NOT. update_valid) EXIT
 
@@ -209,17 +204,16 @@ CONTAINS
     step_size = 0.d0
   ENDSUBROUTINE find_decreasing_mapping_step
 
-  SUBROUTINE compute_mapping_update(reference_point, residual, element_coordinates, refEl, inverse_vandermonde, &
+  SUBROUTINE compute_mapping_update(reference_point, residual, element_coordinates, refEl, &
        update, valid)
     TYPE(Reference_element_type), INTENT(IN) :: refEl
     REAL*8, INTENT(IN)                      :: reference_point(2), residual(2), element_coordinates(:,:)
-    REAL*8, INTENT(IN)                      :: inverse_vandermonde(:,:)
     REAL*8, INTENT(OUT)                     :: update(2)
     LOGICAL, INTENT(OUT)                    :: valid
 
     REAL*8                                  :: jacobian(2,2), inverse_jacobian(2,2)
 
-    CALL compute_mapping_jacobian(reference_point, element_coordinates, refEl, inverse_vandermonde, jacobian)
+    CALL compute_mapping_jacobian(reference_point, element_coordinates, refEl, jacobian)
     CALL invert_2x2_matrix(jacobian, inverse_jacobian, valid)
     IF(valid) THEN
        update = MATMUL(inverse_jacobian,residual)
@@ -229,9 +223,9 @@ CONTAINS
     ENDIF
   ENDSUBROUTINE compute_mapping_update
 
-  SUBROUTINE compute_mapping_jacobian(reference_point, element_coordinates, refEl, inverse_vandermonde, jacobian)
+  SUBROUTINE compute_mapping_jacobian(reference_point, element_coordinates, refEl, jacobian)
     TYPE(Reference_element_type), INTENT(IN) :: refEl
-    REAL*8, INTENT(IN)                      :: reference_point(2), element_coordinates(:,:), inverse_vandermonde(:,:)
+    REAL*8, INTENT(IN)                      :: reference_point(2), element_coordinates(:,:)
     REAL*8, INTENT(OUT)                     :: jacobian(2,2)
 
     REAL*8                                  :: polynomial(refEl%Nnodes2D)
@@ -244,8 +238,8 @@ CONTAINS
     CALL orthopoly2d_deriv(reference_point(1), reference_point(2), refEl%Ndeg, refEl%Nnodes2D, polynomial, &
          derivative_xi, derivative_eta)
 
-    shape_derivative_xi = MATMUL(inverse_vandermonde, derivative_xi)
-    shape_derivative_eta = MATMUL(inverse_vandermonde, derivative_eta)
+    shape_derivative_xi = MATMUL(refEl%triangle_basis%inverse_transpose, derivative_xi)
+    shape_derivative_eta = MATMUL(refEl%triangle_basis%inverse_transpose, derivative_eta)
     jacobian(:,1) = MATMUL(TRANSPOSE(element_coordinates),shape_derivative_xi)
     jacobian(:,2) = MATMUL(TRANSPOSE(element_coordinates),shape_derivative_eta)
   ENDSUBROUTINE compute_mapping_jacobian
@@ -269,15 +263,6 @@ CONTAINS
 
     inverse_matrix = RESHAPE((/matrix(2,2), -matrix(2,1), -matrix(1,2), matrix(1,1)/),(/2,2/))/determinant
   ENDSUBROUTINE invert_2x2_matrix
-
-  SUBROUTINE prepare_mapping_operator(refEl, inverse_vandermonde)
-    TYPE(Reference_element_type), INTENT(IN) :: refEl
-    REAL*8, INTENT(OUT)                     :: inverse_vandermonde(:,:)
-    REAL*8                                  :: vandermonde(refEl%Nnodes2D,refEl%Nnodes2D)
-
-    CALL vandermonde_2d(vandermonde, refEl)
-    CALL invert_matrix(TRANSPOSE(vandermonde), inverse_vandermonde)
-  ENDSUBROUTINE prepare_mapping_operator
 
   SUBROUTINE map_physical_to_linear_reference(physical_points, element_coordinates, reference_points, valid)
     REAL*8, INTENT(IN)  :: physical_points(:,:), element_coordinates(:,:)

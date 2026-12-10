@@ -280,6 +280,53 @@ printf 'Error: %s\nOutput written to file outputs/result.h5\n' "$error"
         assert completed.returncode == 1 and expected in completed.stdout
 
 
+def test_final_bootstrap_requires_solver_tolerance_and_rejects_capped_output(harness):
+    from regression_tests.compare import compare_completed_run, validate_completed_run
+
+    path = ROOT / "workflows.json"
+    catalog = json.loads(path.read_text())
+    final = catalog["workflows"]["cold_fixed"]["stages"][-1]
+    final["newton_check"] = "solver_tolerance"
+    final["parameter_overrides"]["tNR"] = 2e-9
+    path.write_text(json.dumps(catalog))
+
+    harness.install_solver(r"""#!/usr/bin/env bash
+set -euo pipefail
+cp "$(dirname "$0")/seed.h5" outputs/result.h5
+error=1.0E-5
+if [[ "$PWD" == *01_initial ]]; then
+    error=1.0
+    printf 'Warning: Newton iteration limit reached; retaining finite initialization/steady-state output.\n'
+elif [[ "$PWD" == *03_final ]]; then
+    error=1.0E-9
+fi
+printf 'Error: %s\nOutput written to file outputs/result.h5\n' "$error"
+""")
+    _, summary = run(harness, "bootstrap")
+    assert summary["status"] == "passed"
+    result = summary["results"][0]
+    directory = Path(result["run_directory"])
+    stages = result["validation"]["stages"]
+    assert [stage["convergence"]["maximum"] for stage in stages] == [None, 2e-4, 2e-9]
+    output = Path(stages[-1]["output"])
+    log = output.parent.parent / "stdout.log"
+    original = log.read_text()
+    arguments = (directory, ROOT / "cases", ROOT / "tolerances.json")
+    assert compare_completed_run(*arguments, reference_override=output)[2]["status"] == "passed"
+
+    for changed_log, failure in (
+        (original.replace("1.0E-9", "1.0E-5"), "final Newton error exceeds tolerance"),
+        (original + "Warning: Newton iteration limit reached; retaining output.\n",
+         "solver retained output at the Newton iteration limit"),
+    ):
+        log.write_text(changed_log)
+        validation = validate_completed_run(*arguments)
+        comparison = compare_completed_run(*arguments, reference_override=output)[2]
+        assert validation["status"] == comparison["status"] == "failed"
+        assert validation["stages"][-1]["failures"] == [failure]
+        assert comparison["failures"] == [failure]
+
+
 def test_suite_compares_independent_workflow_endpoints(harness):
     harness.install_solver(SOLVER.replace('cp inputs/reference.h5', 'cp "$(dirname "$0")/seed.h5"'))
     path = ROOT / "suites.json"

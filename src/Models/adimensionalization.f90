@@ -4,14 +4,24 @@
 ! date: 21/04/2020
 ! Adimensionalization of the inputs
 !**********************************
+MODULE adimensionalization_module
+  IMPLICIT NONE
+  PRIVATE
+  PUBLIC :: adimensionalization
+  REAL*8, PARAMETER, PUBLIC :: coulomb_logarithm = 15.d0
+  REAL*8, PARAMETER, PUBLIC :: ion_mass_si = 3.35d-27
+  REAL*8, PARAMETER, PUBLIC :: electron_mass_si = 9.109d-31
+
+CONTAINS
+
 SUBROUTINE adimensionalization()
   USE globals
   USE MPI_OMP, only: MPIvar
   IMPLICIT NONE
 
   ! Parameters
-  REAL*8, PARAMETER :: mi = 3.35e-27         ! Ionic mass [kg]
-  REAL*8, PARAMETER :: me = 9.109e-31        ! Electronic mass [kg]
+  REAL*8, PARAMETER :: mi = ion_mass_si      ! Ionic mass [kg]
+  REAL*8, PARAMETER :: me = electron_mass_si ! Electronic mass [kg]
   REAL*8, PARAMETER :: e = 1.60217662e-19    ! Electron charge [C]
   REAL*8, PARAMETER :: kB = 1.38064852e-23   ! Boltzmann constant [m^2*kg*s^-2*K^-1]
   REAL*8, PARAMETER :: eps0 = 8.85e-12       ! Permittivity of free space [F/m]
@@ -133,7 +143,7 @@ SUBROUTINE adimensionalization()
   coef = 3*sqrt2/e**4/12.*eps0**2*pi**1.5*mi/me*SQRT(me)*e**1.5
   !tau_ie = mi/me*2.4/3.*1e10*sqrt(Tev)*u0**2/n0/t0
   !tau_ie =(12./15.)*(kB/e)*2./3.*sqrt(Tev)*mi*u0**2/(n0*t0*kB)
-  tau_ie = -(12./15.)*(kB/e)*2./3.*coef*SQRT(Tev)*mi*u0**2/(n0*t0*kB)
+  tau_ie = -(12.d0/coulomb_logarithm)*(kB/e)*2./3.*coef*SQRT(Tev)*mi*u0**2/(n0*t0*kB)
   !   tau_ie = 2./3.*coef*Tev**(0.5)*u0**2/n0/t0*mi/k0
   phys%diff_pari = k_star/33.333333333333336
   phys%diff_pare = k_star
@@ -154,7 +164,6 @@ SUBROUTINE adimensionalization()
   phys%neutral_flux_limiter_tn = phys%neutral_flux_limiter_tn/Tev
   phys%neutral_flux_limiter_eps = phys%neutral_flux_limiter_eps/(L0*n0/t0)
   phys%neutral_flux_limiter_fs_flux_min = phys%neutral_flux_limiter_fs_flux_min/(L0*n0/t0)
-  switch%diffmin = switch%diffmin/D0
 #ifdef KEQUATION
   phys%diff_k_max = phys%diff_k_max/D0
   phys%diff_k_min = phys%diff_k_min/D0
@@ -225,3 +234,5 @@ SUBROUTINE adimensionalization()
   ENDIF
 
 END SUBROUTINE adimensionalization
+
+END MODULE adimensionalization_module

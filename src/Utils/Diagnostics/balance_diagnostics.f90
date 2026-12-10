@@ -28,15 +28,6 @@ MODULE balance_diagnostics
   INTEGER, PARAMETER :: equation_nEe = 4
   INTEGER, PARAMETER :: equation_nn = 5
   INTEGER, PARAMETER :: balance_equation_count = 5
-  CHARACTER(LEN=8), PARAMETER :: balance_equation_names( &
-       &balance_equation_count) = [CHARACTER(LEN=8) :: &
-       &'n','nu','nEi','nEe','n_n']
-  CHARACTER(LEN=12), PARAMETER :: balance_content_units( &
-       &balance_equation_count) = [CHARACTER(LEN=12) :: &
-       &'particles','kg m s^-1','J','J','particles']
-  CHARACTER(LEN=12), PARAMETER :: balance_rate_units( &
-       &balance_equation_count) = [CHARACTER(LEN=12) :: &
-       &'particles/s','N','W','W','particles/s']
 
   ! Each accumulated value is addressed as values(equation,term,section). Terms
   ! describe physics and are reused between the physical and independent-BC
@@ -86,8 +77,6 @@ MODULE balance_diagnostics
   INTEGER, PARAMETER :: term_sheath_minus_bulk = 29
   INTEGER, PARAMETER :: term_neutral_wall_absorption = 30
   INTEGER, PARAMETER :: balance_term_count = 30
-  INTEGER, PARAMETER :: summary_volume_terms(2) = &
-       &(/term_prescribed_source,term_ohmic/)
 
   ! Evaluated physical inputs shared by the particle, momentum, and energy
   ! source mappings. Equation ownership and signs remain private below.
@@ -139,6 +128,7 @@ MODULE balance_diagnostics
   ! dimensional scaling, target-aware tau, and equation bookkeeping.
   TYPE, PUBLIC :: balance_plasma_bc_type
      REAL*8 :: momentum_target = 0.d0
+     REAL*8 :: momentum_diffusion_factor = 1.d0
      REAL*8 :: momentum_split_diffusive_flux = 0.d0
      REAL*8 :: ion_energy_split_diffusive_flux = 0.d0
      REAL*8 :: electron_energy_split_diffusive_flux = 0.d0
@@ -229,6 +219,16 @@ MODULE balance_diagnostics
   PUBLIC :: balance_diagnostics_mode_name
 
   INTERFACE
+     MODULE PURE FUNCTION balance_equation_name(equation) RESULT(name)
+       INTEGER, INTENT(IN) :: equation
+       CHARACTER(LEN=8) :: name
+     END FUNCTION balance_equation_name
+
+     MODULE PURE FUNCTION balance_equation_rate_units(equation) RESULT(units)
+       INTEGER, INTENT(IN) :: equation
+       CHARACTER(LEN=12) :: units
+     END FUNCTION balance_equation_rate_units
+
      MODULE SUBROUTINE observe_boundary_type(this, boundary_type)
        CLASS(balance_diagnostics_type), INTENT(INOUT) :: this
        INTEGER, INTENT(IN) :: boundary_type
@@ -289,7 +289,7 @@ MODULE balance_diagnostics
           &neutral_wall_absorption, &
           &plasma, &
           &neutral_perpendicular_diffusion, neutral_pressure_vector, &
-          &neutral_momentum_equation)
+          &neutral_momentum_equation, recycle_plasma_diffusion)
        CLASS(balance_accumulator_type), INTENT(INOUT) :: this
        REAL*8, INTENT(IN) :: integration_weight
        INTEGER, INTENT(IN) :: neutral_equation
@@ -305,6 +305,7 @@ MODULE balance_diagnostics
        LOGICAL, INTENT(IN) :: neutral_perpendicular_diffusion
        REAL*8, INTENT(IN), OPTIONAL :: neutral_pressure_vector(:)
        INTEGER, INTENT(IN), OPTIONAL :: neutral_momentum_equation
+       LOGICAL, INTENT(IN), OPTIONAL :: recycle_plasma_diffusion
      END SUBROUTINE accumulate_bc
 
      MODULE SUBROUTINE balance_diagnostics_report(this)

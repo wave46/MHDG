@@ -137,6 +137,21 @@ CONTAINS
          'Ti limiter cap speed retains Mref',1.d-14)
     CALL compute_neutral_wall_flux(U,0.99d0,baseline)
     CALL compute_dneutral_wall_flux_dU(U,0.99d0,jac)
+
+    phys%neutral_flux_limiter_tn = 1.d0
+    CALL initialize_neutral_flux_limiter_config()
+    CALL compute_neutral_flux_cap_speed(U,cn)
+    CALL assert_close(cn,SQRT(phys%Mref*1.d0), &
+         'cold Ti uses the configured cap temperature floor',1.d-14)
+    CALL make_state(2.d0,0.4d0,V)
+    CALL compute_neutral_flux_cap_speed(V,cn)
+    CALL assert_close(cn,SQRT(phys%Mref*2.d0), &
+         'warm Ti sets the cap speed above the floor',1.d-14)
+    CALL compute_neutral_wall_flux(U,0.99d0,changed)
+    CALL compute_dneutral_wall_flux_dU(U,0.99d0,changed_jac)
+    IF (changed /= baseline .OR. ANY(changed_jac /= jac)) &
+         ERROR STOP 'limiter temperature floor changes wall absorption'
+
     phys%neutral_flux_limiter_tn_source_id = neutral_tn_source_fixed
     phys%neutral_flux_limiter_tn = 9.d0
     CALL initialize_neutral_flux_limiter_config()

@@ -1,5 +1,13 @@
 PROGRAM Convergence
   USE solver_status, ONLY: solver_status_t, stop_on_solver_failure
+  USE input_reader, ONLY: read_input
+  USE hdg_first_equation_module, ONLY: HDG_precalculatedfirstequation
+  USE hdg_jacobian_module, ONLY: HDG_computeJacobian
+  USE hdg_bc_module, ONLY: HDG_BC
+  USE hdg_mapping_module, ONLY: HDG_mapping
+  USE hdg_assembly_module, ONLY: HDG_assembly
+  USE global_system_solver, ONLY: solve_global_system
+  USE element_solution_module, ONLY: compute_element_solution
   USE in_out
   USE reference_element
   USE preprocess
@@ -23,6 +31,9 @@ PROGRAM Convergence
 #endif
   USE HDG_LimitingTechniques
   USE residual_norm_module, ONLY: computeResidual
+#ifndef TOR3D
+  USE hdg_residual_module, ONLY: hdg_residual
+#endif
   IMPLICIT NONE
 
   TYPE(solver_status_t) :: linear_status
@@ -69,6 +80,17 @@ PROGRAM Convergence
 
   ! Read input file param.txt
   CALL read_input()
+  IF (MPIvar%glob_id == 0) THEN
+    IF (TRIM(numer%newton_formulation)/='absolute') WRITE(6,'(A)') &
+         'WARNING: Convergence overrides newton_formulation to absolute.'
+    IF (TRIM(numer%newton_convergence)/='update') WRITE(6,'(A)') &
+         'WARNING: Convergence overrides newton_convergence to update; residuals are diagnostic only.'
+    IF (numer%dumpnr_min/=1.d0 .OR. numer%dumpnr_max/=1.d0) WRITE(6,'(A)') &
+         'WARNING: Convergence ignores the input damping schedule; using damping=1.'
+  ENDIF
+  numer%newton_formulation = 'absolute'
+  numer%newton_convergence = 'update'
+  numer%dumpnr = 1.d0
 
   ! Check input
   IF (switch%testcase > 10) THEN
@@ -168,7 +190,11 @@ PROGRAM Convergence
 
         ! Mesh preprocess: create the mesh related structures
         ! used in the HDG scheme
-        CALL mesh_preprocess()
+        CALL mesh_preprocess(ierr)
+        IF (ierr == 0) THEN
+           IF (MPIvar%glob_id == 0) WRITE (6, *) 'Mesh preprocessing failed in Convergence'
+           STOP 1
+        ENDIF
 
 #ifdef TOR3D
         ! Define toroidal discretization
@@ -208,6 +234,9 @@ PROGRAM Convergence
         ! Compute the elemental matrices that depend only on the
         ! mesh, i.e. fixed in time
         CALL HDG_precalculatedfirstequation()
+#ifndef TOR3D
+        CALL hdg_residual%invalidate_mesh()
+#endif
 
         ! Initialize the solution
         CALL init_sol()
@@ -237,6 +266,9 @@ PROGRAM Convergence
            !             Newton-Raphson iterations
            !*******************************************************
            uiter = sol%u0(:, 1)
+#ifndef TOR3D
+           CALL hdg_residual%begin_solve()
+#endif
            DO ir = 1, numer%nrp
 
               ! Compute the elemental matrices that depends on the N-R iteration
@@ -244,6 +276,10 @@ PROGRAM Convergence
 
               ! Set boundary conditions
               CALL hdg_BC()
+#ifndef TOR3D
+              CALL hdg_residual%evaluate()
+              CALL hdg_residual%report()
+#endif
 
               ! Compute elemental mapping
               CALL hdg_Mapping()
@@ -331,10 +367,10 @@ PROGRAM Convergence
      WRITE (6, '(" * Convergence for ", A7, 31X, " *")') TRIM(phys%conVarNam(ieq))
      DO ipol = 1, n_polyns
         WRITE (6, '(" * ", 55("-"), "*")')
-        WRITE (6, '(" * Interpolation: p", I0, 38X, "*")'), ipol
+        WRITE (6, '(" * Interpolation: p", I0, 38X, "*")') ipol
         WRITE (6, '(" * ",5X, " h ", 7X, " Nel ", 5X, " Nunk ", 2X, " L2err", 6X, "Slope", 5X, "*")')
         DO ipts = 1, n_points
-           WRITE (6, '(" * ",2X,ES10.2E3, 2X, I5, 2X, I8, 2X, ES10.2E3, 2X, ES10.2E3, 2X, "*")'), &
+           WRITE (6, '(" * ",2X,ES10.2E3, 2X, I5, 2X, I8, 2X, ES10.2E3, 2X, ES10.2E3, 2X, "*")') &
                 elSize(ipts, ipol), Nelv(ipts, ipol), Nunk(ipts, ipol), L2err(ipts, ipol, ieq), Slope(ipts, ipol, ieq)
         END DO
      END DO

@@ -9,18 +9,28 @@ import h5py
 import numpy as np
 import pytest
 
-from regression_tests.compare_fixed import compare_hdf5_files, validate_solution_file
-from regression_tests.compare_common import read_newton_convergence
+from regression_tests.catalog import load_case_definition
+from regression_tests.compare_fixed import compare_hdf5_files, validate_solution_file, check_output_contract
+from regression_tests.compare_common import load_fixed_tolerances, read_newton_convergence
 from regression_tests.compare import compare_completed_run, validate_completed_run, validate_me_completed_steps, validate_me_refinement_stop, compare_me_refinement_stop
 from regression_tests.files import file_identity
 from regression_tests.support import ComparisonError
 from regression_tests.tests.fixtures.harness import REGRESSION_ROOT, run_command
-from regression_tests.tests.fixtures.solutions import write_solution
+from regression_tests.tests.fixtures.solutions import write_solution, write_solver_output
 
 TOLERANCES = {
     "newton_error_max": 2e-4, "mesh_coordinate_atol": 1e-12,
     "relative_l2_max": 1e-10, "normalized_linf_max": 1e-9,
 }
+
+
+def test_identical_huge_metadata_has_zero_error_without_norm_overflow():
+    from regression_tests.compare_common import calculate_error_norms
+
+    sentinel = np.array([np.finfo(float).max])
+    with np.errstate(over='raise', invalid='raise'):
+        norms = calculate_error_norms(sentinel, sentinel.copy())
+    assert norms.available and norms.relative_l2 == norms.normalized_linf == 0.
 
 
 @pytest.fixture
@@ -29,6 +39,80 @@ def files(tmp_path):
     write_solution(reference)
     write_solution(candidate)
     return reference, candidate
+
+
+@pytest.mark.parametrize("wrong_dataset,wrong_value", [
+    (None, None),
+    ("switches/flux_limiter", 0),
+    ("physics/c_fli", 0.3),
+    ("physics/T_fluxlim_maxe", 50.),
+])
+def test_heat_limiter_contract_checks_activation_fractions_and_temperature_units(tmp_path, wrong_dataset, wrong_value):
+    candidate = tmp_path / "candidate.h5"
+    write_solver_output(path=candidate)
+    (tmp_path / "param.txt").write_text(
+        "&SWITCH_LST\n flux_limiter=.true.\n/\n&PHYS_LST\n"
+        " c_fli=0.2\n c_fle=0.2\n T_fluxlim_maxi=50.\n T_fluxlim_maxe=50.\n/\n")
+    with h5py.File(candidate, "r+") as handle:
+        for name, value in {"switches/flux_limiter": 1, "physics/c_fli": .2,
+                            "physics/c_fle": .2, "physics/T_fluxlim_maxi": 1.,
+                            "physics/T_fluxlim_maxe": 1., "adimensionalization/temperature_scale": 50.}.items():
+            handle["simulation_parameters/" + name] = value
+        if wrong_dataset:
+            handle["simulation_parameters/" + wrong_dataset][...] = wrong_value
+    report = check_output_contract(candidate, tmp_path, "NGammaTiTeNeutral", {}, {})
+    assert report["status"] == ("failed" if wrong_dataset else "passed")
+    if wrong_dataset:
+        assert any(wrong_dataset in failure for failure in report["failures"])
+
+
+
+@pytest.mark.parametrize("requested", ["off", "neoclassical", "mean_free_path"])
+@pytest.mark.parametrize("saved", ["off", "neoclassical", "mean_free_path", None])
+def test_core_heat_mode_contract_checks_saved_selection(tmp_path, requested, saved):
+    candidate = tmp_path / "candidate.h5"
+    write_solver_output(path=candidate)
+    (tmp_path / "param.txt").write_text(f"&PHYS_LST\n core_heat_conduction_mode='{requested}'\n/\n")
+    if saved is not None:
+        with h5py.File(candidate, "r+") as handle:
+            handle["simulation_parameters/physics/core_heat_conduction_mode"] = np.bytes_(saved)
+    report = check_output_contract(candidate, tmp_path, "NGammaTiTeNeutral", {}, {})
+    assert report["status"] == ("passed" if saved == requested else "failed")
+    if saved != requested:
+        assert any("physics/core_heat_conduction_mode" in failure for failure in report["failures"])
+
+
+def test_disabled_heat_limiter_does_not_require_saved_inactive_coefficients(tmp_path):
+    candidate = tmp_path / "candidate.h5"
+    write_solver_output(path=candidate)
+    (tmp_path / "param.txt").write_text("&SWITCH_LST\n flux_limiter=.false.\n/\n&PHYS_LST\n c_fli=0.2\n/\n")
+    with h5py.File(candidate, "r+") as handle:
+        handle["simulation_parameters/switches/flux_limiter"] = 0
+    assert check_output_contract(candidate, tmp_path, "NGammaTiTeNeutral", {}, {})["status"] == "passed"
+
+
+def test_diffusion_recovery_requires_both_retries_and_the_converged_target(tmp_path):
+    from regression_tests.compare import _check_diffusion_recovery
+
+    output = tmp_path / "solution.h5"
+    with h5py.File(output, "w") as handle:
+        handle["simulation_parameters/adimensionalization/diffusion_scale"] = 2.0
+        handle["simulation_parameters/physics/diff_n"] = 4.5
+    log = tmp_path / "stdout.log"
+    attempts = ("Reducing diffusion: 2.0\nTIMESTEP REJECTED (1): Newton divergence\n"
+                "  Timestep: 4.122E+02 -> 2.061E+02 s\nReducing diffusion: 9.0\n"
+                "Retrying from converged diffusion with decrement 4.375E-01\n")
+    log.write_text(attempts)
+    assert _check_diffusion_recovery(log, output)["status"] == "passed"
+
+    log.write_text(attempts.replace("2.061E+02", "3.000E+02"))
+    assert "halve" in _check_diffusion_recovery(log, output)["failures"][0]
+    log.write_text(attempts.replace("Retrying from converged diffusion", "Continuing"))
+    assert "back off" in _check_diffusion_recovery(log, output)["failures"][0]
+    log.write_text(attempts)
+    partial = output.with_name("solution_partial.h5")
+    output.rename(partial)
+    assert "converged" in _check_diffusion_recovery(log, partial)["failures"][0]
 
 
 def test_missing_candidate_equation_names_use_reference_names(files):
@@ -69,6 +153,43 @@ def test_field_nonfinite_mesh_and_transport_failures(files, dataset, index, valu
         assert not report["solution"]["datasets"]["q"]["equations"]["rho"]["finite"]
     elif dataset == "mesh/T":
         assert report["solution"]["reason"] == "mesh comparison failed"
+
+
+@pytest.mark.parametrize("workflow_name,layout,profile_id,change,limits", [
+    ("transport", "mpi4_omp4", "transport_converged", 7e-7, (1.5e-6, 2e-6)),
+    ("transport_short", "serial_omp1", "transport_race_step", 2e-7, (3e-7, 1e-6)),
+])
+def test_transport_solution_limits_are_shared_and_exclude_coefficients(
+    files, workflow_name, layout, profile_id, change, limits,
+):
+    reference, candidate = files
+    for path in files:
+        write_solution(path, model=True)
+    with h5py.File(candidate, "r+") as handle:
+        for field in ("u", "q", "u_tilde"):
+            handle[f"solution/{field}"][...] *= 1 + change
+        handle["transport_1d/coefficients/d_fs"][...] *= 1 + change
+
+    for case_id in ("legacy_case", "diverted_case"):
+        workflow = load_case_definition(case_id, REGRESSION_ROOT / "cases")["workflows"][workflow_name]
+        selected, tolerances = load_fixed_tolerances(
+            REGRESSION_ROOT / "tolerances.json", workflow, layout, None,
+        )
+        assert selected == profile_id
+        if workflow_name == "transport_short":
+            assert workflow["parameter_overrides"]["nrp"] == 1
+            assert tolerances["newton_error_max"] is None
+        report = compare_hdf5_files(reference, candidate, tolerances)
+        assert report["failures"] == ["transport_1d/coefficients/d_fs exceeds tolerance"]
+        for dataset in report["solution"]["datasets"].values():
+            for metrics in dataset["equations"].values():
+                assert metrics["passed"]
+                assert (metrics["relative_l2_max"], metrics["normalized_linf_max"]) == limits
+
+    with h5py.File(candidate, "r+") as handle:
+        handle["solution/q"][...] *= 1 + 3e-6
+    report = compare_hdf5_files(reference, candidate, tolerances)
+    assert "solution/q/rhon exceeds tolerance" in report["failures"]
 
 
 @pytest.mark.parametrize("difference", [None, "region", "missing"])
@@ -160,7 +281,7 @@ def test_final_output_selection_tolerance_profile_and_cli(tmp_path, mode):
     assert report["candidate"] == str(final)
     assert report["status"] == "passed"
     assert report["tolerance_profile"]["id"] == (
-        "fixed_cross_layout" if mode == "cross_layout" else "fixed_same_layout"
+        "fixed_cross_layout" if mode == "cross_layout" else "feature_converged"
     )
 
 
@@ -275,6 +396,38 @@ def test_golden_selects_first_actual_intermediate_checkpoint(physical_outputs):
     (run/'run_plan.json').write_text(json.dumps(plan))
     with pytest.raises(BundleError, match='no accepted checkpoint'):
         _checkpoint_solution(run, 'first_intermediate')
+
+
+@pytest.mark.parametrize('first_topology,last_topology,passed', [
+    ('limited', 'lower_single_null', True),
+    ('lower_single_null', 'lower_single_null', True),
+    ('lower_single_null', 'limited', False),
+])
+def test_recovery_restart_allows_topology_transition_before_first_advance(
+        physical_outputs, first_topology, last_topology, passed):
+    from regression_tests.catalog import load_case_definition
+
+    run, plan, metadata = physical_outputs
+    workflows = load_case_definition('moving_equilibrium', REGRESSION_ROOT/'cases')['workflows']
+    recovery = workflows['recovery']['moving_equilibrium']
+    replay = workflows['recovery_restart']['moving_equilibrium']
+    assert recovery['topology'] == {'first_completed': 'limited', 'last_completed': 'lower_single_null'}
+    assert recovery['acceptance_checks']['rejection']
+    assert replay['acceptance_checks']['intermediate_restart']
+    plan['moving_equilibrium_inputs']['equilibrium_times_s'] = [0., .1, .18, .22, .3]
+    for path in metadata['hdf5_outputs']:
+        if '_NR' in path:
+            continue
+        with h5py.File(path, 'r+') as handle:
+            number = int(handle['simulation_parameters/time/Current_time_step_number'][()])
+            handle['magnetic/topology'] = np.bytes_(last_topology if number == 4 else first_topology)
+
+    report = validate_me_completed_steps(run, plan, metadata, 2e-4,
+        topology=replay['topology'], acceptance_checks=replay['acceptance_checks'])
+    assert (report['status'] == 'passed') == passed
+    assert report['complete']
+    if not passed:
+        assert report['failures'] == ['step 4: last_completed topology: expected lower_single_null, got limited']
 
 
 def test_regular_transient_comparison_ignores_process_local_generations(physical_outputs, monkeypatch):
