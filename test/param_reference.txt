@@ -88,13 +88,6 @@
 /
 
 &NUMER_LST
-  newton_formulation = 'absolute' ! absolute or incremental (2D temperature MHDG)
-  newton_convergence = 'update' ! update, residual or both; admissibility is separate
-  newton_positivity_backtracking = .true. ! Backtrack inadmissible Newton trials (2D temperature models)
-  check_neutral_positivity = .true.     ! Require nonnegative raw neutral density at nodes and volume quadrature
-  newton_backtrack_min = 0.1             ! Damping floor when reducing the scheduled Newton step
-  residual_atol = 1.d-6, residual_rtol = 1.d-4
-  residual_scales = 1,1,1,1,1,1,1 ! Fixed references in solver units
     tau(1)              = 1.E+0         ! Stabilization parameter 1st equation
     tau(2)              = 1.E+0         ! Stabilization parameter 2nd equation
     tau(3)              = 1.E+0         ! Stabilization parameter 3rd equation
@@ -107,6 +100,10 @@
     tNR                 = 2e-4          ! Tolerance of the Newton-Raphson scheme
     tTM                 = 1e-8          ! Tolerance for the steady state achievement
     div                 = 1e5           ! Divergence of Newton-Raphon iteration
+  newton_formulation = 'absolute' ! absolute or incremental (2D temperature MHDG)
+  newton_convergence = 'update' ! update, residual or both; admissibility is separate
+  residual_atol = 1.d-6, residual_rtol = 1.d-4
+  residual_scales = 1,1,1,1,1,1,1 ! Fixed references in solver units
     sc_coe              = 0             ! Shock capturing coefficient
     sc_sen              = 1.4           ! Shock capturing sensibility
     dc_coe              = 100           ! Coefficient of the diffusion to add in the corners
@@ -117,6 +114,9 @@
     dumpnr_max          = 1.
     dumpnr_width        = 10.
     dumpnr_n0           = 10.
+  newton_positivity_backtracking = .true. ! Backtrack inadmissible Newton trials (2D temperature models)
+  check_neutral_positivity = .true.     ! Require nonnegative raw neutral density at nodes and volume quadrature
+  newton_backtrack_min = 0.1             ! Damping floor when reducing the scheduled Newton step
     ntor                = 3             ! Number of elements in the toroidal direction
     ptor                = 4             ! Polynomial degree in the toroidal direction
     tmax                = 1.5708        ! Max extention in the toroidal direction
@@ -125,22 +125,12 @@
 /
 
 &ADAPT_LST
-    repair_initial_mesh = .false. ! Allow one startup field repair with matching geometry_path
-    align_mesh = .false.  ! Use BAMG for directional triangles; isotropic meshes use Delaunay
-    max_boundary_repairs = 3  ! High-order remesh retries after the first candidate; 0 disables retries
-    alignment_max_stretch = 10.0  ! Maximum requested stretch when aligned; 1 gives isotropic triangles
-    gradient_fields = 0  ! Physical IDs as in param_est; 0 selects Ti (7), Te (8) and neutral density (11) when present
-    mesh_size_min = 5.0e-5            ! Minimum adaptive target length [m]
-    mesh_size_max = 0.20              ! Maximum adaptive target length [m]
-    max_elements = 0                    ! Global adaptive triangle cap; 0 = unlimited
-    projection_recovery_distance_ratio = 0.03 ! Nearest-point gap / shortest old corner edge (dimensionless)
-                                        ! Omitted: 0.01 (legacy); 0 disables off-mesh recovery.
-                                        ! Closest-point interpolation across small geometry gaps; not conservative remapping.
     adaptivity		= .true.	! Enable or disable adaptivity [0,1]
     shockcp_adapt       = 2             ! Oscillation sizing: 1 halve marked cells, 2 include vertex neighbours
                                         ! In modes 3 and 4, 0 disables the indicator size request
     evaluator		= 0		! 0 estimator + indicator, 1 indicator, 2 estimator, 3 gradient + indicator, 4 gradient + estimator + indicator
     gradient_spacing_ratio = 0.0  ! For evaluator=3 or 4 set eta > 0 for h_short = p*eta*L (e.g. 0.1)
+    gradient_fields = 0  ! Physical IDs as in param_est; 0 selects Ti (7), Te (8) and neutral density (11) when present
     param_est = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10		! Specify all physical variables(gradients) to which you would like to apply estimator
     thr_ind		= 1e-20		! Catch oscillations if higher than this value (indicator)
     quant_ind		= 1		! 1,2,3 (physical variable(s), gradient of variable(s), both)
@@ -148,7 +138,12 @@
     tol_est		= 5e-1		! Difference between p+1 and p solution (estimator)
     difference		= 1		! Type of difference: relative, absolute [0,1]
     velocity_local_sound = .false.  ! Normalize the velocity estimator by element RMS sound speed
-    limit_transfer = .false.  ! Correct transfer undershoots while preserving element means
+    align_mesh = .false.  ! Use BAMG for directional triangles; isotropic meshes use Delaunay
+    alignment_max_stretch = 10.0  ! Maximum requested stretch when aligned; 1 gives isotropic triangles
+    mesh_size_min = 5.0e-5            ! Minimum adaptive target length [m]
+    mesh_size_max = 0.20              ! Maximum adaptive target length [m]
+    max_elements = 0                    ! Global adaptive triangle cap; 0 = unlimited
+    max_boundary_repairs = 3  ! High-order remesh retries after the first candidate; 0 disables retries
     time_adapt		= .true.	! Mesh refinement at timesteps; independent of timestep adaptation
     NR_adapt		= .false.	! Refine at NR steps (pseudo or not)
     freq_t_adapt	= 1		! Frequency of time refinement, only if time_adapt = .true.
@@ -161,6 +156,11 @@
     osc_tol		= -2.8		! Refine if oscillations are higher than this threshold, only if osc_adapt = .true.
     osc_check		= -3.		! Save the solution as checkpoint if the maximum value of oscillations are lower than this threshold (-100 for no oscillations at all)
     geometry_path	= '/path/to/geo/file/from/gmsh/geometry.geo'
+    repair_initial_mesh = .false. ! Allow one startup field repair with matching geometry_path
+    limit_transfer = .false.  ! Correct transfer undershoots while preserving element means
+    projection_recovery_distance_ratio = 0.03 ! Nearest-point gap / shortest old corner edge (dimensionless)
+                                        ! Omitted: 0.01 (legacy); 0 disables off-mesh recovery.
+                                        ! Closest-point interpolation across small geometry gaps; not conservative remapping.
 /
 
 &GEOM_LST
