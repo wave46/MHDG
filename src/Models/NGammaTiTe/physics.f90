@@ -131,8 +131,9 @@ MODULE physics
   PRIVATE :: compute_conductive_fluxes
   PRIVATE :: apply_free_streaming_saturation
   INTERFACE
-    MODULE SUBROUTINE evaluate_automatic_stabilization(up,uc,b,normal,length_factor,diff_iso,tau,dtau_du,topology_region,rho)
-      REAL*8, INTENT(IN) :: up(:),uc(:),b(:),normal(:),length_factor,diff_iso(:,:)
+    MODULE SUBROUTINE evaluate_automatic_stabilization(up,uc,b,normal,length_factor,heat_length_factor, &
+         diff_iso,tau,dtau_du,topology_region,rho)
+      REAL*8, INTENT(IN) :: up(:),uc(:),b(:),normal(:),length_factor,heat_length_factor,diff_iso(:,:)
       REAL*8, INTENT(OUT) :: tau(:,:)
       REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)
       INTEGER, OPTIONAL, INTENT(IN) :: topology_region
@@ -3252,24 +3253,28 @@ ENDSUBROUTINE  compute_ddissip_du
     REAL*8, INTENT(IN) :: diff_iso(:,:)
     INTEGER, OPTIONAL, INTENT(IN) :: topology_region
     REAL*8, OPTIONAL, INTENT(IN) :: rho
-    REAL*8 :: length_factor,psi_normalized,local_rho,flux_normal(2)
+    REAL*8 :: length_factor,heat_length_factor,psi_normalized,local_rho,flux_normal(2)
     INTEGER :: local_region
 
+    ! Scale cross-field stabilization with the poloidal element on every face.
     length_factor = DBLE(refElPol%ndeg)/Mesh%elemSize(iel)
+    heat_length_factor = length_factor
 #ifdef TOR3D
     IF (ABS(n(3)) > 0.1d0) THEN
-      ! Cross-section face: use the toroidal arc length in solver coordinates.
-      length_factor = DBLE(refElTor%ndeg)/(xy(1)*numer%tmax/numer%ntor)
+      ! Revival 8fa0ad5 omits tmax from parallel heat stabilization on toroidal end faces.
+      heat_length_factor = DBLE(refElTor%ndeg)/(xy(1)/numer%ntor)
     ENDIF
 #endif
     ! Normal 2D assembly supplies its existing quadrature-point cache.
     IF (PRESENT(topology_region).AND.PRESENT(rho)) THEN
-      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du,topology_region,rho)
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,heat_length_factor, &
+           diff_iso,tau,dtau_du,topology_region,rho)
     ELSEIF (phys%core_heat_conduction_mode /= 'off') THEN
       CALL magnetic_equilibrium%evaluate_topology(xy(1),xy(2),psi_normalized,local_rho,flux_normal,local_region)
-      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du,local_region,local_rho)
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,heat_length_factor, &
+           diff_iso,tau,dtau_du,local_region,local_rho)
     ELSE
-      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du)
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,heat_length_factor,diff_iso,tau,dtau_du)
     ENDIF
   ENDSUBROUTINE computeTauGaussPoints
 

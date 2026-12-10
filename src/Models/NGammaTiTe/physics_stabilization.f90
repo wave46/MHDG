@@ -4,8 +4,9 @@ SUBMODULE (physics) physics_stabilization
   IMPLICIT NONE
 CONTAINS
 
-  MODULE SUBROUTINE evaluate_automatic_stabilization(up,uc,b,normal,length_factor,diff_iso,tau,dtau_du,topology_region,rho)
-    REAL*8, INTENT(IN) :: up(:),uc(:),b(:),normal(:),length_factor,diff_iso(:,:)
+  MODULE SUBROUTINE evaluate_automatic_stabilization(up,uc,b,normal,length_factor,heat_length_factor, &
+       diff_iso,tau,dtau_du,topology_region,rho)
+    REAL*8, INTENT(IN) :: up(:),uc(:),b(:),normal(:),length_factor,heat_length_factor,diff_iso(:,:)
     REAL*8, INTENT(OUT) :: tau(:,:)
     REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)
     INTEGER, OPTIONAL, INTENT(IN) :: topology_region
@@ -70,7 +71,7 @@ CONTAINS
       REAL*8 :: temperature,geometry,dtemperature(SIZE(uc))
       REAL*8 :: energy_to_temperature
 
-      geometry = ABS(bn)*parallel_diffusion*bnorm*length_factor
+      geometry = ABS(bn)*parallel_diffusion*bnorm*heat_length_factor
       derivative = 0.d0
       IF (corrected) THEN
         energy_to_temperature = (2.d0/(3.d0*phys%Mref))**phys%epn
@@ -81,7 +82,7 @@ CONTAINS
         ENDIF
       ELSE
         temperature = MIN(temperature_cap,up(row+4))
-        thermal_tau = ABS(bn)*parallel_diffusion*temperature**2.5d0*bnorm/uc(1)*length_factor
+        thermal_tau = ABS(bn)*parallel_diffusion*temperature**2.5d0*bnorm/uc(1)*heat_length_factor
         IF (differentiate) THEN
           CALL capped_temperature_derivative(uc,row,up(row+4),temperature_cap,dtemperature)
           derivative = geometry*2.5d0*temperature**1.5d0/uc(1)*dtemperature
