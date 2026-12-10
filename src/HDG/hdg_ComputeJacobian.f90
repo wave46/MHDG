@@ -18,6 +18,7 @@ SUBROUTINE HDG_computeJacobian()
   USE LinearAlgebra, only: tensorProduct, tensorSumInt, cross_product, ijk_cross_product
 #ifdef TOR3D
   USE LinearAlgebra, only: colint, col
+  USE magnetic_topology, ONLY: magnetic_region_undefined
 #endif
   USE analytical, only: body_force, analytical_solution
   USE physics
@@ -62,7 +63,7 @@ SUBROUTINE HDG_computeJacobian()
   REAL*8,ALLOCATABLE    :: qe(:,:)
   REAL*8,ALLOCATABLE    :: qefp(:,:),qeft(:,:)
   REAL*8,ALLOCATABLE    :: qres(:,:)
-  REAL*8,ALLOCATABLE    :: Bel(:,:),fluxel(:),Bfl(:,:),Bfp(:,:)
+  REAL*8,ALLOCATABLE    :: Bel(:,:),fluxel(:),psiel(:),Bfl(:,:),Bfp(:,:)
   INTEGER               :: indbe(refElTor%Nnodes3d),indbp(Mesh%Nnodesperelem),indbt(refElTor%Nfl)
   REAL*8                :: Jtorel(refElTor%Nnodes3d)
 #else
@@ -214,11 +215,12 @@ SUBROUTINE HDG_computeJacobian()
   !   Loop in elements
   !************************************
   !$OMP PARALLEL DEFAULT(SHARED) &
-  !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
+  !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,psiel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
   !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel)
   ALLOCATE(Xel(Mesh%Nnodesperelem,2))
   ALLOCATE(Xfl(refElPol%Nfacenodes,2))
-  ALLOCATE(Bel(refElTor%Nnodes3d,3),fluxel(refElTor%Nnodes3d),Bfl(refElTor%Nfl,3),Bfp(Mesh%Nnodesperelem,3))
+  ALLOCATE(Bel(refElTor%Nnodes3d,3),fluxel(refElTor%Nnodes3d),psiel(refElTor%Nnodes3d), &
+       Bfl(refElTor%Nfl,3),Bfp(Mesh%Nnodesperelem,3))
   ALLOCATE(ue(refElTor%Nnodes3D,phys%Neq),u0e(refElTor%Nnodes3D,phys%Neq,time%tis))
   ALLOCATE(ufp(Mesh%Nnodesperelem,phys%Neq),uft(refElTor%Nfl,phys%Neq))
   ALLOCATE(uefp(Mesh%Nnodesperelem,phys%Neq),ueft(refElTor%Nfl,phys%Neq))
@@ -256,6 +258,7 @@ SUBROUTINE HDG_computeJacobian()
 
       Bel = phys%B(indbe,:)
       fluxel = phys%magnetic_flux(indbe)
+      psiel = phys%magnetic_psi(indbe)
 
       ! Ohmic heating (toroidal current)
       IF (switch%ohmicsrc) THEN
@@ -272,7 +275,7 @@ SUBROUTINE HDG_computeJacobian()
       u0e = u0res(inde,:,:)
 
       ! Compute the matrices for the element
-      CALL elemental_matrices_volume(iel3,Xel,tel,Bel,fluxel,qe,ue,u0e,Jtorel)
+      CALL elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel)
 
       !------------- First poloidal face-----------------
       ifa = 1
@@ -362,7 +365,7 @@ SUBROUTINE HDG_computeJacobian()
     END DO
   END DO
   !$OMP END DO
-  DEALLOCATE(Xel,Xfl,Bel,fluxel,Bfl,Bfp)
+  DEALLOCATE(Xel,Xfl,Bel,fluxel,psiel,Bfl,Bfp)
   DEALLOCATE(ue,u0e,ufp,uft,uefp,ueft,qe,qefp,qeft)
   !$OMP END PARALLEL
 
@@ -382,10 +385,10 @@ CONTAINS
   !***************************************************
   ! Volume computation in 3D
   !***************************************************
-  SUBROUTINE elemental_matrices_volume(iel,Xel,tel,Bel,fluxel,qe,ue,u0e,Jtorel)
-    INTEGER,INTENT(IN)          :: iel
+  SUBROUTINE elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel)
+    INTEGER,INTENT(IN)          :: iel3,iel
     REAL*8,INTENT(IN)           :: Xel(:,:),tel(:)
-    REAL*8,INTENT(IN)           :: Bel(:,:),fluxel(:),Jtorel(:)
+    REAL*8,INTENT(IN)           :: Bel(:,:),fluxel(:),psiel(:),Jtorel(:)
     REAL*8,INTENT(IN)           :: qe(:,:)
     REAL*8,INTENT(IN)           :: ue(:,:)
     REAL*8,INTENT(IN)           :: u0e(:,:,:)
@@ -396,8 +399,9 @@ CONTAINS
     REAL*8                      :: detJ(Ng2d)
     REAL*8                      :: iJ11(Ng2d),iJ12(Ng2d)
     REAL*8                      :: iJ21(Ng2d),iJ22(Ng2d)
-    REAL*8                      :: fluxg(Ng2d)
-    REAL*8                      :: xy(Ng2d,2),teg(Ng1dtor)
+    REAL*8                      :: fluxg(Ngvo),rho_pol_norm(Ngvo),topology_normal(Ng2d,2)
+    INTEGER                     :: topology_region(Ng2d)
+    REAL*8                      :: xy(Ng2d,2),xy_volume(Ngvo,2),teg(Ng1dtor)
     REAL*8                      :: ueg(Ngvo,neq),upg(Ngvo,phys%npv),u0eg(Ngvo,neq,time%tis)
     REAL*8                      :: qeg(Ngvo,neq*Ndim)
     REAL*8                      :: force(Ngvo,Neq)
@@ -419,6 +423,8 @@ CONTAINS
     REAL*8                      :: sigma,sigmax,sigmay,x0,y0,A
 
     REAL*8,ALLOCATABLE  :: Auq(:,:,:),Auu(:,:,:),rhs(:,:)
+    ! The input reader requires balance diagnostics to be off in 3D.
+    TYPE(balance_accumulator_type) :: diagnostics
 
     !index i from 2nd to 3rd term with a 4th term as step
     ind_ass = (/(i,i=0,Neq*(Npel - 1),Neq)/)
@@ -430,6 +436,9 @@ CONTAINS
 
     ! Gauss points position
     xy = MATMUL(refElPol%N2D,Xel)
+    DO igtor = 1,Ng1dtor
+      xy_volume((igtor - 1)*Ng2d + 1:igtor*Ng2d,:) = xy
+    END DO
 
     ! Gauss points position in the toroidal direction
     teg = MATMUL(refElTor%N1d,tel)
@@ -450,9 +459,22 @@ CONTAINS
     Bmod = MATMUL(refElTor%N3D,Bmod_nod)
     b = MATMUL(refElTor%N3D,b_nod)
 
+    topology_region = magnetic_region_undefined
+    topology_normal = 0.d0
+    IF (magnetic_geometry_cache%is_initialized) THEN
+      ! The cache stores the axisymmetric reference equilibrium on the poloidal mesh.
+      topology_region = magnetic_geometry_cache%volume_region(:,iel)
+      topology_normal = magnetic_geometry_cache%volume_normal(:,iel,:)
+      DO igtor = 1,Ng1dtor
+        rho_pol_norm((igtor - 1)*Ng2d + 1:igtor*Ng2d) = magnetic_geometry_cache%volume_rho(:,iel)
+      END DO
+    ELSE
+      rho_pol_norm = SQRT(MAX(MATMUL(refElTor%N3D,psiel),1.d-10))
+    END IF
+
     ! toroidal current at Gauss points
     IF (switch%ohmicsrc) THEN
-       Jtor = MATMUL(refElPol%N3D,Jtorel)
+       Jtor = MATMUL(refElTor%N3D,Jtorel)
     ELSE
       Jtor = 0.
     END IF
@@ -462,7 +484,7 @@ CONTAINS
     qeg = MATMUL(refElTor%N3D,qe)
 
     ! Compute diffusion at Gauss points
-    CALL setLocalDiff(xy,ueg,diff_iso_vol,diff_ani_vol,Bmod)
+    CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol)
 
     ! Solution at previous time steps,at Gauss points
     DO i = 1,time%tis
@@ -497,9 +519,9 @@ CONTAINS
 !      ENDDO
 !    ENDIF
 #endif
-    ! Some sources for West cases
-    IF (switch%testcase .GE. 51 .AND. switch%testcase .LE. 55) THEN
-       fluxg = MATMUL(refElPol%N2D,fluxel)
+    ! The WEST reference for case 54 has no prescribed Gaussian source.
+    IF (switch%testcase >= 51 .AND. switch%testcase <= 55 .AND. switch%testcase /= 54) THEN
+      fluxg = MATMUL(refElTor%N3D,fluxel)
       DO g = 1,Ngvo
         IF (switch%testcase == 51) THEN
              IF (fluxg(g) .LE. -0.88 .AND. fluxg(g) .GE. -0.90) THEN
@@ -527,18 +549,6 @@ CONTAINS
 #ifdef TEMPERATURE
           force(g,3) = 18*force(g,1)
           force(g,4) = force(g,3)
-#endif
-        ELSE IF (switch%testcase == 54) THEN
-#ifndef NEUTRAL
-          sigma = 0.22
-          x0 = 0.
-          A = (phys%lscale**2)/(2*PI*sigma**2)
-             IF (fluxg(g) .LE. 0.35) THEN
-                force(g,1) = 1.*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-          ENDIF
-          !IF (fluxg(g) .le. -1.03) THEN
-          !  force(g,1) = 0.000115575293741846
-          !END IF
 #endif
         ELSE IF (switch%testcase == 55) THEN
              IF (fluxg(g) .LE. -0.88 .AND. fluxg(g) .GE. -0.90) THEN
@@ -637,12 +647,13 @@ CONTAINS
           CALL cross_product(bg,gradbmod,driftg)
         driftg = phys%dfcoef*driftg/Bmod(g)
 
-        CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),divbg,driftg,force(g,:),&
-          &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
-          &ueg(g,:),qeg(g,:),u0eg(g,:,:),Jtor(g))
+        CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),rho_pol_norm(g),divbg,driftg,force(g,:),&
+          &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),1.d0,Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
+          &ueg(g,:),qeg(g,:),u0eg(g,:,:),Jtor(g),topology_region=topology_region(igpol),&
+          &outward_normal=topology_normal(igpol,:),diagnostics_on=.FALSE.,diagnostics=diagnostics)
       END DO ! END loop in volume Gauss points
     END DO
-    CALL do_assembly(Auq,Auu,rhs,ind_ass,ind_asq,iel)
+    CALL do_assembly(Auq,Auu,rhs,ind_ass,ind_asq,iel3)
     DEALLOCATE(Auq,Auu,rhs)
 
   ENDSUBROUTINE elemental_matrices_volume
@@ -698,7 +709,7 @@ CONTAINS
     ufg = MATMUL(refElPol%N2D,uf)
 
     ! Compute diffusion at Gauss points
-    CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac,Bmod)
+    CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
 
     ! Loop in 2D Gauss points
     Ngauss = Ng2d
@@ -843,7 +854,7 @@ CONTAINS
     ! Gradient solution at face gauss points
     qfg = MATMUL(refElTor%sFTF,qef)
     ! Compute diffusion at faces Gauss points
-    CALL setLocalDiff(xyf,uefg,diff_iso_fac,diff_ani_fac,Bmod)
+    CALL setLocalDiff(xyf,uefg,diff_iso_fac,diff_ani_fac)
 
     ! Physical variables at face Gauss points
     CALL cons2phys(ufg,upgf)
