@@ -618,7 +618,7 @@ endif
 read_input.F : $(SDIR)/InOut/read_input.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o
+read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o solver_status.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
 reference_element.F : $(SDIR)/HDG/reference_element.f90
@@ -714,7 +714,7 @@ newton_predictor.o : newton_predictor.F
 initialization.F : $(SDIR)/HDG/initialization.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-initialization.o : initialization.F analytical.o globals.o physics.o MPI_OMP.o PrintUtils.o
+initialization.o : initialization.F analytical.o globals.o physics.o MPI_OMP.o PrintUtils.o magnetic_geometry_state.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
 hdg_PrecalculatedFirstEquation.F : $(SDIR)/HDG/hdg_PrecalculatedFirstEquation.f90
@@ -750,7 +750,7 @@ hdg_Mapping.o : hdg_Mapping.F globals.o LinearAlgebra.o MPI_OMP.o
 hdg_BC.F : $(SDIR)/HDG/hdg_BC.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-hdg_BC.o : hdg_BC.F density_diagnostics.o globals.o analytical.o LinearAlgebra.o physics.o balance_diagnostics.o bohm_boundary.o hdg_Stabilization.o
+hdg_BC.o : hdg_BC.F density_diagnostics.o globals.o analytical.o LinearAlgebra.o physics.o balance_diagnostics.o bohm_boundary.o hdg_Stabilization.o initialization.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
 hdg_Assembly.F : $(SDIR)/HDG/hdg_Assembly.f90

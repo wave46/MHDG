@@ -47,6 +47,7 @@ SUBROUTINE adimensionalization()
 
   ! Other reals
   REAL*8           :: k_star, coef, tau_ie
+  INTEGER :: tag
 
   ! Set the reference temperature to the background one
 #ifdef TEMPERATURE
@@ -225,6 +226,11 @@ SUBROUTINE adimensionalization()
 #endif
   simpar%refval_specenergydens_dimensions = 'm^-1*s^-2'
 
+  CALL normalize_prescribed_state(phys%initial_state)
+  DO tag = 1, SIZE(phys%weak_boundary_state)
+     CALL normalize_prescribed_state(phys%weak_boundary_state(tag))
+  END DO
+
   IF (time%units == 'seconds') THEN
      time%dt0 = time%dt0/t0
      time%dt_min = time%dt_min/t0
@@ -233,6 +239,39 @@ SUBROUTINE adimensionalization()
      time%t_final = time%t_final/t0
   ENDIF
 
+CONTAINS
+
+  SUBROUTINE normalize_prescribed_state(state)
+    TYPE(Prescribed_state), INTENT(INOUT) :: state
+    IF (.NOT. state%active) RETURN
+    IF (state%density == 0.d0) state%density = n0
+    state%density = state%density/n0
+    state%parallel_velocity = state%parallel_velocity/u0
+#ifdef TEMPERATURE
+    ! The legacy constant state uses specific energies of 18 at zero flow.
+    IF (state%ion_temperature == 0.d0) state%ion_temperature = 12.d0*Tev/phys%Mref
+    IF (state%electron_temperature == 0.d0) state%electron_temperature = 12.d0*Tev/phys%Mref
+    state%ion_temperature = state%ion_temperature/Tev
+    state%electron_temperature = state%electron_temperature/Tev
+#endif
+#ifdef NEUTRAL
+    IF (state%neutral_density < 0.d0) THEN
+#if defined(NEUTRALGAMMA) || (defined(TEMPERATURE) && !defined(TOR3D))
+       state%neutral_density = 1.d-8*n0
+#else
+       state%neutral_density = 0.d0
+#endif
+    ENDIF
+    state%neutral_density = state%neutral_density/n0
+#endif
+#ifdef NEUTRALGAMMA
+    state%neutral_parallel_flux = state%neutral_parallel_flux/(n0*u0)
+#endif
+#ifdef KEQUATION
+    IF (state%k < 0.d0) state%k = 1.8d-5*u0**2
+    state%k = state%k/u0**2
+#endif
+  END SUBROUTINE normalize_prescribed_state
 END SUBROUTINE adimensionalization
 
 END MODULE adimensionalization_module

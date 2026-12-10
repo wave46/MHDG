@@ -22,7 +22,9 @@ CONTAINS
     ! number of equation of the problem
     phys%Neq = 2
 #ifdef NEUTRAL
-    phys%Neq = 3
+    phys%idx_rhon_eq = 3
+    phys%idx_rhon_pv = 4
+    phys%Neq = phys%idx_rhon_eq
 #endif
 
     ! number of physical variables

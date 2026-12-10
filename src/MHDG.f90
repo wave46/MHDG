@@ -106,6 +106,8 @@ PROGRAM MHDG
      ENDIF
   ENDIF
 
+  CALL check_prescribed_state_boundaries()
+
 #ifdef PARALL
   ! if the restart solution is given
   IF (nb_args .EQ. 2) THEN

@@ -20,6 +20,7 @@ SUBROUTINE HDG_BC()
   USE globals
   USE LinearAlgebra
   USE physics
+  USE initialization, ONLY: prescribe_state
   USE hdg_stabilization, ONLY: add_tau_derivative
   USE transport_models_1d, ONLY: transport_model_1d
   USE magnetic_geometry_state, ONLY: magnetic_geometry_cache, poloidal_field_fit, apply_face_flux_direction
@@ -65,6 +66,7 @@ SUBROUTINE HDG_BC()
   REAL*8                    :: Bmod(refElTor%Ngl),b(refElTor%Ngl,3)
   REAL*8                    :: xy_face(refElTor%Ngl,2),rho_pol_norm(refElTor%Ngl),topology_normal(refElTor%Ngl,2)
   INTEGER                   :: topology_region(refElTor%Ngl)
+  LOGICAL                   :: has_prescribed_state
 
   IF (utils%timing) THEN
      CALL cpu_TIME(timing%tps1)
@@ -162,7 +164,12 @@ SUBROUTINE HDG_BC()
 
       SELECT CASE (bc)
       CASE (bc_dirichlet,bc_dirichlet_weak_form,bc_dirichlet_and_Neumann)
-        CALL analytical_solution(xyf(:,1),xyf(:,2),thetafg,uex)
+        has_prescribed_state = bc == bc_dirichlet_weak_form .AND. phys%weak_boundary_state(fl)%active
+        IF (has_prescribed_state) THEN
+          CALL prescribe_state(uex, phys%weak_boundary_state(fl))
+        ELSE
+          CALL analytical_solution(xyf(:,1),xyf(:,2),thetafg,uex)
+        ENDIF
       END SELECT
 
       ! Exterior normal & elemental surface
@@ -520,7 +527,7 @@ CONTAINS
   INTEGER                   :: topology_region(refElPol%Ngauss1d)
   REAL*8                    :: ufg(refElPol%Ngauss1d,phys%neq),qfg(refElPol%Ngauss1d,phys%neq*2)
   REAL*8                    :: ueg(refElPol%Ngauss1d,phys%neq)
-  REAL*8                    :: upg(refElPol%Ngauss1d,phys%npv),uexpg(refElPol%Ngauss1d,phys%npv)
+  REAL*8                    :: upg(refElPol%Ngauss1d,phys%npv)
   REAL*8                    :: uex(refElPol%Ngauss1d,phys%neq)
   REAL*8                    :: diff_iso_fac(phys%neq,phys%neq,refElPol%Ngauss1d)
   REAL*8                    :: diff_ani_fac(phys%neq,phys%neq,refElPol%Ngauss1d)
@@ -528,7 +535,7 @@ CONTAINS
   REAL*8                    :: neutral_limiter_phi(refElPol%Ngauss1d)
   real*8                    :: q_cylfl(refElPol%Nfacenodes),q_cyl(refElPol%Ngauss1d)
   real*8                    :: omegafl(refElPol%Nfacenodes),omega(refElPol%Ngauss1d)
-  LOGICAL                   :: diagnostics_on,face_diagnostics_on
+  LOGICAL                   :: diagnostics_on,face_diagnostics_on,has_prescribed_state
   TYPE(balance_accumulator_type) :: boundary_diagnostics
 
   IF (utils%timing) THEN
@@ -560,6 +567,11 @@ CONTAINS
   ! Loop in external faces
   !************************
   DO ifa = 1,Mesh%Nextfaces
+    fl = Mesh%boundaryFlag(ifa)
+#ifdef PARALL
+    IF (fl == 0) CYCLE
+#endif
+    bc = phys%bcflags(fl)
 
     ! Global numbering of this face
     Fi = ifa + Mesh%Nintfaces
@@ -625,8 +637,15 @@ CONTAINS
      ! Solution gradient at nodes
      qf = TRANSPOSE(RESHAPE(sol%q(ind_qf),(/Ndim*Neq,Npfl/)))
 
-     ! Analytical solution at face Gauss points
-     CALL analytical_solution(iel,xyg(:,1),xyg(:,2),uex)
+     SELECT CASE (bc)
+     CASE (bc_dirichlet, bc_dirichlet_weak_form, bc_dirichlet_and_Neumann)
+        has_prescribed_state = bc == bc_dirichlet_weak_form .AND. phys%weak_boundary_state(fl)%active
+        IF (has_prescribed_state) THEN
+           CALL prescribe_state(uex, phys%weak_boundary_state(fl))
+        ELSE
+           CALL analytical_solution(iel,xyg(:,1),xyg(:,2),uex)
+        ENDIF
+     END SELECT
 
      ! Solution at face Gauss points
      ufg = MATMUL(refElPol%N1D,TRANSPOSE(RESHAPE(uf,[neq,Npfl])))
@@ -701,20 +720,10 @@ CONTAINS
     CALL cons2phys(ufg,upg)
     end if
 
-    ! Physical variables at Gauss points with analytical sol
-    CALL cons2phys(uex,uexpg)
-
-    ! Type of boundary
-    fl = Mesh%boundaryFlag(ifa)
-#ifdef PARALL
-     IF (fl .EQ. 0) CYCLE
-#endif
     face_diagnostics_on = diagnostics_on
 #ifdef PARALL
     IF (Mesh%ghostFaces(Fi) .NE. 0) face_diagnostics_on = .FALSE.
 #endif
-    bc = phys%bcflags(fl)
-
     IF (face_diagnostics_on) CALL balance_diag%observe_boundary_type(bc)
 
     SELECT CASE (bc)

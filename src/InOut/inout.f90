@@ -1109,6 +1109,10 @@ CONTAINS
     SUBROUTINE save_simulation_parameters()
       INTEGER(HID_T) :: group_id1, group_id2
 
+      INTEGER(HID_T) :: boundary_group_id
+      INTEGER :: tag
+      CHARACTER(LEN=16) :: tag_name
+
       ! Create simulation parameters group
       CALL HDF5_group_create('simulation_parameters', file_id, group_id1, ierr)
       ! Save model definition
@@ -1164,6 +1168,17 @@ CONTAINS
 
       ! Create physics parameters group
       CALL HDF5_group_create('physics', group_id1, group_id2, ierr)
+      IF (phys%initial_state%active) &
+           CALL save_prescribed_state(group_id2, 'initial_state', phys%initial_state, phys%initial_flux_gaussian_width)
+      IF (ANY(phys%weak_boundary_state%active)) THEN
+         CALL HDF5_group_create('weak_boundary_state', group_id2, boundary_group_id, ierr)
+         DO tag = 1, SIZE(phys%weak_boundary_state)
+            IF (.NOT. phys%weak_boundary_state(tag)%active) CYCLE
+            WRITE (tag_name, '(I0)') tag
+            CALL save_prescribed_state(boundary_group_id, TRIM(tag_name), phys%weak_boundary_state(tag))
+         END DO
+         CALL HDF5_group_close(boundary_group_id, ierr)
+      ENDIF
       CALL HDF5_string_array1D_saving(group_id2, phys%phyVarNam, 'physical_variable_names')
       CALL HDF5_string_array1D_saving(group_id2, phys%conVarNam, 'conservative_variable_names')
       CALL HDF5_real_saving(group_id2, phys%a, 'a')
@@ -1393,6 +1408,34 @@ CONTAINS
 
 
     ENDSUBROUTINE save_simulation_parameters
+
+    SUBROUTINE save_prescribed_state(parent_id, name, state, flux_gaussian_width)
+      INTEGER(HID_T), INTENT(IN) :: parent_id
+      CHARACTER(LEN=*), INTENT(IN) :: name
+      TYPE(Prescribed_state), INTENT(IN) :: state
+      REAL*8, OPTIONAL, INTENT(IN) :: flux_gaussian_width
+      INTEGER(HID_T) :: state_group_id
+
+      CALL HDF5_group_create(name, parent_id, state_group_id, ierr)
+      CALL HDF5_real_saving(state_group_id, state%density*simpar%refval_density, 'density_m3')
+      CALL HDF5_real_saving(state_group_id, state%parallel_velocity*simpar%refval_speed, 'parallel_velocity_ms')
+#ifdef TEMPERATURE
+      CALL HDF5_real_saving(state_group_id, state%ion_temperature*simpar%refval_temperature, 'ion_temperature_ev')
+      CALL HDF5_real_saving(state_group_id, state%electron_temperature*simpar%refval_temperature, 'electron_temperature_ev')
+#endif
+      IF (phys%idx_rhon_eq > 0) &
+           CALL HDF5_real_saving(state_group_id, state%neutral_density*simpar%refval_neutral, 'neutral_density_m3')
+      IF (phys%idx_gamman_eq > 0) &
+           CALL HDF5_real_saving(state_group_id, state%neutral_parallel_flux*simpar%refval_neutral*simpar%refval_speed, &
+                'neutral_parallel_flux_m2s')
+#ifdef KEQUATION
+      IF (phys%idx_k_eq > 0) CALL HDF5_real_saving(state_group_id, state%k*simpar%refval_k, 'k_m2s2')
+#endif
+      IF (PRESENT(flux_gaussian_width)) &
+           CALL HDF5_real_saving(state_group_id, flux_gaussian_width, 'flux_gaussian_width')
+      CALL HDF5_group_close(state_group_id, ierr)
+    END SUBROUTINE save_prescribed_state
+
 
   ENDSUBROUTINE HDF5_save_solution
 
