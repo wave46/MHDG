@@ -50,13 +50,12 @@ SUBROUTINE HDG_computeJacobian()
 #endif
 #ifdef TOR3D
   ! Definitions in 3D
-  INTEGER*4             :: itor,iel3,ntorloc,itorg,Np1Dpol,Np1Dtor,Np2D,Npfp,Ng1dpol,Ng1dtor,Ngfp,Ngfl,Nfdir,Ngvo
+  INTEGER*4             :: itor,iel3,ntorloc,itorg,Np1Dpol,Np1Dtor,Np2D,Ng1dpol,Ng1dtor,Ngfl,Nfdir,Ngvo
   INTEGER*4             :: inde(refElTor%Nnodes3D)
   INTEGER*4             :: indft(refElTor%Nfl),indfp(Mesh%Nnodesperelem),indl(Mesh%Nnodesperelem)
   INTEGER*4             :: ind_loc(refElPol%Nfaces,refElTor%Nfl*phys%Neq),perm(refElTor%Nfl*phys%Neq)
   INTEGER               :: dd
-  INTEGER               :: ind_dim(refElPol%Nfaces + 2),ind_sta(refElPol%Nfaces + 2),aux
-  REAL*8                :: tdiv(numer%ntor + 1),tel(refElTor%Nnodes1d),tg(1),htor
+  REAL*8                :: tdiv(numer%ntor + 1),tel(refElTor%Nnodes1d),htor
   REAL*8,ALLOCATABLE    :: ue(:,:),u0e(:,:,:)
   REAL*8,ALLOCATABLE    :: ufp(:,:),uft(:,:)
   REAL*8,ALLOCATABLE    :: uefp(:,:),ueft(:,:)
@@ -123,13 +122,11 @@ SUBROUTINE HDG_computeJacobian()
   Np1Dtor = refElTor%Nnodes1D         ! Number of nodes in the 1D toroidal segments
   Npel = Np2D*refElTor%Nnodes1D    ! Number of nodes of each element
   Npfl = Np1Dpol*Np1Dtor           ! Number of nodes of each lateral face
-  Npfp = Np2D                      ! Number of nodes of each poloidal face
   Ng2D = refElPol%Ngauss2d         ! Number of Gauss points in the 2D element
   Ng1Dpol = refElPol%Ngauss1d         ! Number of Gauss points in the 1D poloidal segments
   Ng1Dtor = refEltor%Ngauss1d         ! Number of Gauss points in the 1D toroidal segments
   Ngvo = Ng2D*Ng1dtor              ! Number of Gauss points for volume computations
   Ngfl = Ng1dtor*Ng1dpol           ! Number of Gauss points for toroidal faces computations
-  Ngfp = Ng2D                      ! Number of Gauss points for poloidal faces computations
   Nfre = refElPol%Nfaces           ! Number of faces in the reference element
   Nfdir = Mesh%Ndir
   ! Toroidal discretization
@@ -296,7 +293,7 @@ SUBROUTINE HDG_computeJacobian()
 
 
       ! Compute the matrices for the element
-      CALL elemental_matrices_faces_pol(iel3,ifa,iel,Xel,tdiv(itorg),Bfp,qefp,uefp,ufp)
+      CALL elemental_matrices_faces_pol(iel3,ifa,iel,Xel,Bfp,psiel(indl),qefp,uefp,ufp)
 
       !-------------- Toroidal faces ---------------------
       DO ifa=1,refElPol%Nfaces
@@ -322,11 +319,13 @@ SUBROUTINE HDG_computeJacobian()
         ueft = ures(inde(refElTor%faceNodes3(ifa,:)),:)
         qeft = qres(inde(refElTor%faceNodes3(ifa,:)),:)
 
-           IF (iface.LE.Mesh%Nintfaces) THEN
-              CALL elemental_matrices_faces_int(iel3,ifa+1,iel,Xfl,tel,Bfl,qeft,ueft,uft)
-           ELSE
-              CALL elemental_matrices_faces_ext(iel3,ifa+1,iel,Xfl,tel,Bfl,qeft,ueft,uft,isdir)
-           ENDIF
+        IF (iface <= Mesh%Nintfaces) THEN
+          CALL elemental_matrices_faces_int(iel3,ifa+1,iel,Xfl,tel,Bfl, &
+               psiel(refElTor%faceNodes3(ifa,:)),qeft,ueft,uft)
+        ELSE
+          CALL elemental_matrices_faces_ext(iel3,ifa+1,iel,Xfl,tel,Bfl, &
+               psiel(refElTor%faceNodes3(ifa,:)),qeft,ueft,uft,isdir)
+        ENDIF
         ! Flip faces
            IF (Mesh%flipface(iel,ifa)) THEN
           elMat%Alq(ind_loc(ifa,:),:,iel3) = elMat%Alq(ind_loc(ifa,perm),:,iel3)
@@ -361,7 +360,7 @@ SUBROUTINE HDG_computeJacobian()
       qefp = qres(inde(indl),:)
 
       ! Compute the matrices for the element
-      CALL elemental_matrices_faces_pol(iel3,ifa,iel,Xel,tdiv(itorg+1),Bfp,qefp,uefp,ufp)
+      CALL elemental_matrices_faces_pol(iel3,ifa,iel,Xel,Bfp,psiel(indl),qefp,uefp,ufp)
     END DO
   END DO
   !$OMP END DO
@@ -661,31 +660,31 @@ CONTAINS
   !*****************************************
   ! Poloidal faces computations in 3D
   !*****************************************
-  SUBROUTINE elemental_matrices_faces_pol(iel,ifa,iel2,Xfp,tg,Bfp,qef,uef,uf)
+  SUBROUTINE elemental_matrices_faces_pol(iel,ifa,iel2,Xfp,Bfp,psifp,qef,uef,uf)
     INTEGER*4,INTENT(IN)  :: iel,ifa,iel2
-    REAL*8,INTENT(IN)     :: Xfp(:,:),tg(1)
-    REAL*8,INTENT(IN)     :: Bfp(:,:)
+    REAL*8,INTENT(IN)     :: Xfp(:,:)
+    REAL*8,INTENT(IN)     :: Bfp(:,:),psifp(:)
     REAL*8,INTENT(IN)     :: qef(:,:)
     REAL*8,INTENT(IN)     :: uef(:,:),uf(:,:)
     REAL*8                :: ufg(Ng2d,Neq),uefg(Ng2d,Neq),upgf(Ng2d,phys%npv)
     REAL*8                :: qfg(Ng2d,Neq*Ndim)
     INTEGER*4             :: ind_asf(Np2D),ind_ash(Np2D)
-    INTEGER*4             :: g,NGauss,i,j,lel
+    INTEGER*4             :: g,NGauss,i
     REAL*8                :: dsurf(Ng2d),bn
     REAL*8                :: xyf(Ng2d,2)
     REAL*8                :: J11(Ng2d),J12(Ng2d)
     REAL*8                :: J21(Ng2d),J22(Ng2d)
     REAL*8                :: detJ(Ng2d)
-    REAL*8                :: iJ11(Ng2d),iJ12(Ng2d)
-    REAL*8                :: iJ21(Ng2d),iJ22(Ng2d)
     REAL*8,POINTER        :: Nfg(:)
     REAL*8                :: NNif(Np2D,Np2D),Nif(Np2D),Nfbn(Np2D)
     REAL*8                :: n_g(Ng2d,3)
     INTEGER*4             :: ind_ff(Neq*Np2D),ind_fe(Neq*Np2D),ind_fg(Neq*Ndim*Np2D)
-    REAL*8,PARAMETER     :: tol = 1e-12
     REAL*8                :: Bmod_nod(Np2D),b_nod(Np2D,3),b(Ng2d,3),Bmod(Ng2d)
-    REAL*8                :: tau(Neq,Neq)
+    REAL*8                :: tau(Neq,Neq),dtau_du(Neq,Neq)
     REAL*8                :: diff_iso_fac(Neq,Neq,Ng2D),diff_ani_fac(Neq,Neq,Ng2D)
+
+    REAL*8                :: rho(Ng2d),topology_normal(Ng2d,2)
+    INTEGER               :: topology_region(Ng2d)
 
     ind_asf = (/(i,i=0,Neq*(Np2D-1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Np2D-1)*Ndim,Neq*Ndim)/)
@@ -705,6 +704,16 @@ CONTAINS
     Bmod = MATMUL(refElPol%N2D,Bmod_nod)
     b = MATMUL(refElPol%N2D,b_nod)
 
+    IF (magnetic_geometry_cache%is_initialized) THEN
+      rho = magnetic_geometry_cache%volume_rho(:,iel2)
+      topology_region = magnetic_geometry_cache%volume_region(:,iel2)
+      topology_normal = magnetic_geometry_cache%volume_normal(:,iel2,:)
+    ELSE
+      rho = SQRT(MAX(MATMUL(refElPol%N2D,psifp),1.d-10))
+      topology_region = magnetic_region_undefined
+      topology_normal = 0.d0
+    ENDIF
+
     ! Trace solution at face Gauss points
     ufg = MATMUL(refElPol%N2D,uf)
 
@@ -722,10 +731,6 @@ CONTAINS
     J21 = MATMUL(refElPol%Neta2D,Xfp(:,1))                          ! ng x 1
     J22 = MATMUL(refElPol%Neta2D,Xfp(:,2))                          ! ng x 1
     detJ = J11*J22 - J21*J12                    ! determinant of the Jacobian
-    iJ11 = J22/detJ
-    iJ12 = -J12/detJ
-    iJ21 = -J21/detJ
-    iJ22 = J11/detJ
     dsurf = refElPol%gauss_weights2D*detJ
 
     IF (ifa == 1) THEN
@@ -756,47 +761,30 @@ CONTAINS
       Nif = Nfg*dsurf(g)
       Nfbn = bn*Nfg*dsurf(g)
 
-      ! Compute the stabilization term
-      tau = 0.
-      IF (numer%stab == stab_prescribed) THEN
-        ! Constant stabilization
-        DO i = 1,Neq
-          tau(i,i) = numer%tau(i)
-        END DO
-      ELSE
-        ! Non constant stabilization
-        ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
-        CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g(g,:),iel2, &
-             xyf(g,:),tau,diff_iso_fac(:,:,g))
-#else
-        CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,0.,xyf(g,:),tau)
-#endif
-      END IF
-
-      ! Assembly local contributions
-      CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),&
-        n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau)
+      CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
+           xyf(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+      CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+           n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+           topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
     END DO
-    !      END DO
 
   ENDSUBROUTINE elemental_matrices_faces_pol
 
   !***************************************************
   ! Interior faces computation in 3D
   !***************************************************
-  SUBROUTINE elemental_matrices_faces_int(iel,ifa,iel2,Xfl,tel,Bfl,qef,uef,uf)
+  SUBROUTINE elemental_matrices_faces_int(iel,ifa,iel2,Xfl,tel,Bfl,psifl,qef,uef,uf)
     INTEGER,INTENT(IN)        :: iel,ifa,iel2
     REAL*8,INTENT(IN)         :: Xfl(:,:),tel(:)
-    REAL*8,INTENT(IN)         :: Bfl(:,:)
+    REAL*8,INTENT(IN)         :: Bfl(:,:),psifl(:)
     REAL*8,INTENT(IN)         :: qef(:,:)
     REAL*8,INTENT(IN)         :: uef(:,:),uf(:,:)
 
     INTEGER*4                 :: g,i,j,k,igtor,igpol
-    REAL*8                    :: xyf(Ng1Dpol,2),teg(Ng1dtor)
+    REAL*8                    :: xyf(Ng1Dpol,2),xy_face(Ngfl,2)
     REAL*8                    :: xyDer(Ng1Dpol,2),xydNorm_g(Ng1Dpol)
     REAL*8                    :: ufg(Ngfl,neq),uefg(Ngfl,neq),upgf(Ngfl,phys%npv)
-    REAL*8                    :: dsurf(Ngfl),dsurfg
+    REAL*8                    :: dsurf(Ngfl),dsurfg,htor
     REAL*8                    :: qfg(Ngfl,neq*Ndim)
     INTEGER*4                 :: ind_ff(Neq*Npfl),ind_fe(Neq*Npfl),ind_fg(Neq*Ndim*Npfl)
     INTEGER*4,DIMENSION(Npfl) :: ind_asf,ind_ash
@@ -806,19 +794,18 @@ CONTAINS
     REAL*8                    :: t_g(Ng1dpol,2),n_g(Ngfl,3),bn
     REAL*8                    :: NNif(Npfl,Npfl),Nif(Npfl),Nfbn(Npfl)
     REAL*8,POINTER            :: Nfg(:)
-    REAL*8                    :: tau(Neq,Neq)
+    REAL*8                    :: tau(Neq,Neq),dtau_du(Neq,Neq)
     REAL*8,PARAMETER          :: tol = 1e-12
     REAL*8                    :: Bmod_nod(Npfl),b_nod(Npfl,3),b(Ngfl,3),Bmod(Ngfl)
     REAL*8                    :: diff_iso_fac(Neq,Neq,Ngfl),diff_ani_fac(Neq,Neq,Ngfl)
+    REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
+    INTEGER                   :: topology_region(Ngfl)
 
     ind_asf = (/(i,i=0,Neq*(Npfl - 1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Npfl - 1)*Ndim,Neq*Ndim)/)
 
     ! toroidal element size
     htor = tel(Np1Dtor) - tel(1)
-
-    ! Gauss points position in the toroidal direction
-    teg = MATMUL(refElTor%N1d,tel)
 
     !****************************************************
     !                      Magnetic field
@@ -853,8 +840,25 @@ CONTAINS
     uefg = MATMUL(refElTor%sFTF,uef)
     ! Gradient solution at face gauss points
     qfg = MATMUL(refElTor%sFTF,qef)
-    ! Compute diffusion at faces Gauss points
-    CALL setLocalDiff(xyf,uefg,diff_iso_fac,diff_ani_fac)
+    IF (.NOT. magnetic_geometry_cache%is_initialized) THEN
+      rho = SQRT(MAX(MATMUL(refElTor%sFTF,psifl),1.d-10))
+      topology_region = magnetic_region_undefined
+      topology_normal = 0.d0
+    ENDIF
+    DO igtor = 1,Ng1dTor
+      DO igpol = 1,Ng1dPol
+        g = (igtor - 1)*Ng1dPol + igpol
+        xy_face(g,:) = xyf(igpol,:)
+        IF (magnetic_geometry_cache%is_initialized) THEN
+          rho(g) = magnetic_geometry_cache%face_rho(igpol,ifa - 1,iel2)
+          topology_region(g) = magnetic_geometry_cache%face_region(igpol,ifa - 1,iel2)
+          topology_normal(g,:) = magnetic_geometry_cache%face_normal(igpol,ifa - 1,iel2,:)
+        ENDIF
+      END DO
+    END DO
+
+    ! Face diffusion uses the trace state, as in 2D.
+    CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
 
     ! Physical variables at face Gauss points
     CALL cons2phys(ufg,upgf)
@@ -896,27 +900,11 @@ CONTAINS
         Nif = Nfg*dsurfg
         Nfbn = bn*Nfg*dsurfg
 
-        ! Compute the stabilization term
-        tau = 0.
-        IF (numer%stab == stab_prescribed) THEN
-          ! Constant stabilization
-          DO i = 1,Neq
-            tau(i,i) = numer%tau(i)
-          END DO
-        ELSE
-          ! Non constant stabilization
-          ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g(g,:),iel2, &
-               xyf(igpol,:),tau,diff_iso_fac(:,:,g))
-#else
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,0.,xyf(g,:),tau)
-#endif
-        END IF
-
-        ! Assembly local contributions
-        CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),&
-          n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau)
+        CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
+             xy_face(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+        CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+             n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+             topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
 
       END DO ! Gauss points
     END DO
@@ -927,39 +915,47 @@ CONTAINS
   !***************************************************
   ! Exterior faces computation in 3D
   !***************************************************
-  SUBROUTINE elemental_matrices_faces_ext(iel,ifa,iel2,Xfl,tel,Bfl,qef,uef,uf,isdir)
+  SUBROUTINE elemental_matrices_faces_ext(iel,ifa,iel2,Xfl,tel,Bfl,psifl,qef,uef,uf,isdir)
     INTEGER,INTENT(IN)                             :: iel,ifa,iel2
     REAL*8,INTENT(IN)         :: Xfl(:,:),tel(:)
-    REAL*8,INTENT(IN)         :: Bfl(:,:)
+    REAL*8,INTENT(IN)         :: Bfl(:,:),psifl(:)
     LOGICAL,INTENT(IN)        :: isdir
     REAL*8,INTENT(IN)         :: qef(:,:)
-    REAL*8,INTENT(INOUT)      :: uef(:,:),uf(:,:)
+    REAL*8,INTENT(IN)         :: uef(:,:),uf(:,:)
 
     INTEGER*4                 :: i,j,k,g,igtor,igpol
-    REAL*8                    :: xyf(Ng1Dpol,2),teg(Ng1dtor)
+    REAL*8                    :: xyf(Ng1Dpol,2),xy_face(Ngfl,2),teg(Ng1dtor)
     REAL*8                    :: xyDer(Ng1Dpol,2),xydNorm_g(Ng1Dpol)
     REAL*8                    :: ufg(Ngfl,neq),uefg(Ngfl,neq),upgf(Ngfl,phys%npv)
-    REAL*8                    :: dsurf(Ngfl),dsurfg
+    REAL*8                    :: dsurf(Ngfl),dsurfg,htor
     REAL*8                    :: qfg(Ngfl,neq*Ndim)
     INTEGER*4                 :: ind_ff(Neq*Npfl),ind_fe(Neq*Npfl),ind_fg(Neq*Ndim*Npfl)
     INTEGER*4,DIMENSION(Npfl) :: ind_asf,ind_ash
     INTEGER*4,DIMENSION(Npfl) :: indf,ind_if,ind_jf,ind_kf
     INTEGER*4                 :: ind(Ng1Dpol)
+#ifdef PARALL
     INTEGER*4                 :: permsing(Npfl)
-#ifndef TEMPERATURE
-    REAL                      :: isext
 #endif
     REAL*8                    :: t_g(Ng1Dpol,2),n_g(Ngfl,3),bn
     REAL*8                    :: NNif(Npfl,Npfl),Nif(Npfl),Nfbn(Npfl)
     REAL*8,POINTER            :: Nfg(:)
-    REAL*8                    :: tau(Neq,Neq)
+    REAL*8                    :: tau(Neq,Neq),dtau_du(Neq,Neq)
 
     REAL*8,PARAMETER         :: tol = 1e-12
     REAL*8                    :: Bmod_nod(Npfl),b_nod(Npfl,3),b(Ngfl,3),Bmod(Ngfl)
     REAL*8                    :: diff_iso_fac(Neq,Neq,Ngfl),diff_ani_fac(Neq,Neq,Ngfl)
+    REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
+    INTEGER                   :: topology_region(Ngfl)
+    LOGICAL                   :: physical_boundary
+    TYPE(balance_accumulator_type) :: diagnostics
 
     ind_asf = (/(i,i=0,Neq*(Npfl - 1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Npfl - 1)*Ndim,Neq*Ndim)/)
+
+    physical_boundary = .TRUE.
+#ifdef PARALL
+    physical_boundary = Mesh%boundaryFlag(Mesh%F(iel2,ifa - 1)-Mesh%Nintfaces) /= 0
+#endif
 
     ! toroidal element size
     htor = tel(Np1Dtor) - tel(1)
@@ -994,12 +990,14 @@ CONTAINS
     ELSE
 #ifdef PARALL
       IF (Mesh%flipface(iel2,ifa - 1)) THEN
-          CALL set_permutations(Np1Dpol,Np1Dtor,1,permsing)
-        uf = uf(permsing,:)
-      END IF
-      ! TODO: VERIFY IF I NEED TO FLIP ALSO xyf,b and Bmod in this case!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+        CALL set_permutations(Np1Dpol,Np1Dtor,1,permsing)
+        ufg = MATMUL(refElTor%sFTF,uf(permsing,:))
+      ELSE
 #endif
-       ufg = MATMUL(refElTor%sFTF,uf)
+        ufg = MATMUL(refElTor%sFTF,uf)
+#ifdef PARALL
+      END IF
+#endif
     END IF
 
     ! Element solution at face Gauss points
@@ -1007,8 +1005,25 @@ CONTAINS
     ! Gradient solution at face gauss points
     qfg = MATMUL(refElTor%sFTF,qef)
 
-    ! Compute diffusion at faces Gauss points
-    CALL setLocalDiff(xyf,uefg,diff_iso_fac,diff_ani_fac)
+    IF (.NOT. magnetic_geometry_cache%is_initialized) THEN
+      rho = SQRT(MAX(MATMUL(refElTor%sFTF,psifl),1.d-10))
+      topology_region = magnetic_region_undefined
+      topology_normal = 0.d0
+    ENDIF
+    DO igtor = 1,Ng1dTor
+      DO igpol = 1,Ng1dPol
+        g = (igtor - 1)*Ng1dPol + igpol
+        xy_face(g,:) = xyf(igpol,:)
+        IF (magnetic_geometry_cache%is_initialized) THEN
+          rho(g) = magnetic_geometry_cache%face_rho(igpol,ifa - 1,iel2)
+          topology_region(g) = magnetic_geometry_cache%face_region(igpol,ifa - 1,iel2)
+          topology_normal(g,:) = magnetic_geometry_cache%face_normal(igpol,ifa - 1,iel2,:)
+        ENDIF
+      END DO
+    END DO
+
+    ! Face diffusion uses the trace state, as in 2D.
+    CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
 
     ! Physical variables at face Gauss points
     CALL cons2phys(ufg,upgf)
@@ -1050,51 +1065,45 @@ CONTAINS
         Nif = Nfg*dsurfg
         Nfbn = bn*Nfg*dsurfg
 
-        ! Compute the stabilization term
-#ifndef TEMPERATURE
-        isext = 1.
-#ifdef PARALL
-          IF (Mesh%boundaryFlag(Mesh%F(iel2,ifa - 1) - Mesh%Nintfaces) .EQ. 0) THEN
-          isext = 0.
-        END IF
-#endif
-#endif
-        tau = 0.
-        IF (numer%stab == stab_prescribed) THEN
-          ! Constant stabilization
-          DO i = 1,Neq
-            tau(i,i) = numer%tau(i)
-          END DO
+        CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,physical_boundary, &
+             xy_face(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+        IF (physical_boundary) THEN
+          CALL assemblyExtFacesContribution(iel,isdir,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,uefg(g,:),ufg(g,:),qfg(g,:),tau, &
+               topology_region(g),topology_normal(g,:),diagnostics_on=.FALSE.,diagnostics=diagnostics,dtau_du=dtau_du)
         ELSE
-          ! Non constant stabilization
-          ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g(g,:),iel2, &
-               xyf(igpol,:),tau,diff_iso_fac(:,:,g))
-#else
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:), b(g,:),n_g(g,:),iel2,isext,xyf(g,:),tau)
-#endif
-        END IF
-
-        ! Assembly local contributions
-#ifdef PARALL
-          IF (Mesh%boundaryFlag(Mesh%F(iel2,ifa - 1) - Mesh%Nintfaces) .EQ. 0) THEN
-          ! Ghost face: assembly it as interior
-          CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),&
-            n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau)
-        ELSE
-          CALL assemblyExtFacesContribution(iel,isdir,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),&
-            n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau)
+          ! MPI partition faces contribute as interior faces.
+          CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+               topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
         ENDIF
-#else
-        CALL assemblyExtFacesContribution(iel,isdir,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),&
-          n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau)
 
-#endif
       END DO ! Gauss points
     END DO
 
   ENDSUBROUTINE elemental_matrices_faces_ext
+
+  SUBROUTINE compute_toroidal_face_tau(up,uf,b,Bmod,n,iel,ifa,physical_boundary,xy,diff_iso,rho,region,tau,dtau_du)
+    REAL*8, INTENT(IN) :: up(:),uf(:),b(:),Bmod,n(:),xy(:),diff_iso(:,:),rho
+    INTEGER, INTENT(IN) :: iel,ifa,region
+    LOGICAL, INTENT(IN) :: physical_boundary
+    REAL*8, INTENT(OUT) :: tau(:,:),dtau_du(:,:)
+    INTEGER :: i
+
+    tau = 0.d0
+    dtau_du = 0.d0
+    IF (numer%stab == stab_prescribed) THEN
+      DO i = 1,Neq
+        tau(i,i) = numer%tau(i)
+      END DO
+    ELSE
+#ifdef TEMPERATURE
+      CALL computeTauGaussPoints(up,uf,b,n,iel,xy,tau,diff_iso,dtau_du,region,rho)
+#else
+      CALL computeTauGaussPoints(up,uf,b,Bmod,n,iel,ifa,MERGE(1.d0,0.d0,physical_boundary),xy,tau)
+#endif
+    ENDIF
+  END SUBROUTINE compute_toroidal_face_tau
 
   !*****************************************
   ! Set permutations for flipping faces
@@ -3231,7 +3240,7 @@ ENDIF
       real*8,dimension(neq,neq) :: A
       real*8,dimension(neq,Ndim):: APinch
 #ifndef TEMPERATURE
-      real*8                    :: auxvec(neq)
+      real*8                    :: auxvec(neq),upf(1,phys%npv)
 #endif
       real*8                    :: nn(3),qq(3,Neq),bb(3)
       real*8                    :: bn,kmult(size(ind_asf),size(ind_asf)),kmultf(size(ind_asf))
@@ -3269,6 +3278,13 @@ ENDIF
       ! Jacobian matrices
            bn = dot_PRODUCT(b,n)
       CALL jacobianMatrices(uf,A)
+
+#ifndef TEMPERATURE
+      IF (switch%logrho) THEN
+        CALL cons2phys(RESHAPE(uf,[1,Neq]),upf)
+        CALL logrhojacobianVector(uf,upf(1,:),auxvec)
+      ENDIF
+#endif
 
       ! Jacobian for pinch term
       APinch = 0.d0
@@ -3475,7 +3491,6 @@ ENDIF
 #ifndef TEMPERATURE
         ! Added term for n=exp(x) change of variable
               IF (switch%logrho) THEN
-                 CALL logrhojacobianVector(uf,upf,auxvec)
           kmultf = Nfbn*auxvec(i)
           elMat%S(ind_fe(ind_if),iel) = elMat%S(ind_fe(ind_if),iel)-kmultf
           elMat%fh(ind_ff(ind_if),iel) = elMat%fh(ind_ff(ind_if),iel) -kmultf
@@ -3658,7 +3673,7 @@ ENDIF
       real*8,dimension(neq,neq) :: A
       real*8,dimension(neq,Ndim):: APinch
 #ifndef TEMPERATURE
-      real*8                    :: auxvec(neq)
+      real*8                    :: auxvec(neq),upf(1,phys%npv)
 #endif
       real*8                    :: bn,kmult(Npfl,Npfl),kmultf(Npfl)
       real*8                    :: Qpr(Ndim,Neq)
@@ -3702,6 +3717,13 @@ ENDIF
       ! Jacobian matrices
            bn = dot_PRODUCT(b,n)
       CALL jacobianMatrices(uf,A)
+
+#ifndef TEMPERATURE
+      IF (switch%logrho .AND. .NOT.isdir) THEN
+        CALL cons2phys(RESHAPE(uf,[1,Neq]),upf)
+        CALL logrhojacobianVector(uf,upf(1,:),auxvec)
+      ENDIF
+#endif
 
       ! Jacobian matrices Pinch
       APinch = 0.d0
@@ -3959,7 +3981,6 @@ END IF
         ! Added term for n=exp(x) change of variable
               IF (.NOT. isdir) THEN
                  IF (switch%logrho) THEN
-                    CALL logrhojacobianVector(uf,upf,auxvec)
             kmultf = Nfbn*auxvec(i)
             elMat%S(ind_fe(ind_if),iel) = elMat%S(ind_fe(ind_if),iel)-kmultf
                  ENDIF
