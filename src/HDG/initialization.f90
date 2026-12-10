@@ -698,7 +698,7 @@ CONTAINS
           ifa = Mesh%intfaces(iFace,2)
           iElem = (itor - 1)*N2D+iel
           ind_ue = (iElem - 1)*Np + ind3
-          u_tilde(c + indl,:) = u(ind_ue(refElTor%faceNodes3(ifa,:)),:)
+          CALL copy_lateral_trace()
           c = c + Nfl
        END DO
 
@@ -709,7 +709,7 @@ CONTAINS
           IF (.NOT. Mesh%Fdir(iel,ifa)) THEN
              iElem = (itor - 1)*N2D+iel
              ind_ue = (iElem - 1)*Np + ind3
-             u_tilde(c + indl,:) = u(ind_ue(refElTor%faceNodes3(ifa,:)),:)
+             CALL copy_lateral_trace()
              c = c + Nfl
           END IF
        END DO
@@ -730,6 +730,28 @@ CONTAINS
     sol%u_tilde = RESHAPE(TRANSPOSE(u_tilde),(/nut*neq/))
 
     DEALLOCATE (u,u_tilde)
+
+  CONTAINS
+
+    SUBROUTINE copy_lateral_trace()
+#ifdef PARALL
+      INTEGER :: plane, node, source_node
+
+      ! MPI trace storage uses the global face order, including for ghost faces.
+      IF (Mesh%flipFace(iel,ifa)) THEN
+         DO plane = 0, Np1Dtor - 1
+            DO node = 1, Np1Dpol
+               source_node = plane*Np1Dpol + Np1Dpol + 1 - node
+               u_tilde(c + plane*Np1Dpol + node,:) = u(ind_ue(refElTor%faceNodes3(ifa,source_node)),:)
+            END DO
+         END DO
+      ELSE
+#endif
+         u_tilde(c + indl,:) = u(ind_ue(refElTor%faceNodes3(ifa,:)),:)
+#ifdef PARALL
+      END IF
+#endif
+    END SUBROUTINE copy_lateral_trace
   END SUBROUTINE extractFaceSolution
 #else
   SUBROUTINE extractFaceSolution
