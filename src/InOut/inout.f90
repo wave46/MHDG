@@ -506,8 +506,13 @@ CONTAINS
   SUBROUTINE HDF5_save_solution(fname, keep_existing)
 
 #ifdef PARALL
-    USE communications, ONLY: gather_mesh, gather_solution, gather_additional, &
+    USE communications, ONLY: gather_mesh, gather_additional, &
          gather_magnetic_field, gather_nodal_values, gather_magnetic_geometry
+#ifdef TOR3D
+    USE communications, ONLY: gather_solution_3d
+#else
+    USE communications, ONLY: gather_solution
+#endif
 #endif
     IMPLICIT NONE
 
@@ -517,9 +522,6 @@ CONTAINS
     INTEGER(HID_T)          :: file_id, group_id1
     INTEGER                 :: ierr
 
-#ifdef TOR3D
-    CHARACTER(70)           :: nip, nit, ngd
-#endif
 #ifdef PARALL
     INTEGER, POINTER        :: T_glob(:,:), Tb_glob(:,:), extfaces_glob(:,:), intfaces_glob(:,:), boundaryFlag_glob(:), periodic_faces_glob(:), F_glob(:,:), N_glob(:,:), face_info_glob(:,:), Tlin_glob(:,:), flag_elems_sc_glob(:)
     REAL*8, POINTER         :: u_tilde_glob(:), u_glob(:), q_glob(:), magnetic_psi_glob(:), magnetic_flux_glob(:), Jtor_glob(:), elemSize_glob(:), scdiff_nodes_glob(:,:)
@@ -539,18 +541,7 @@ CONTAINS
     ! Output may follow a remesh/rollback before the next transport update.
     IF (switch%transport_1d) CALL transport_model_1d%prepare_diffusion_shapes()
 
-#ifdef TOR3D
-    IF (MPIvar%glob_size .GT. 1) THEN
-       WRITE (nip, *) MPIvar%ipol
-       WRITE (nit, *) MPIvar%itor
-       WRITE (ngd, *) MPIvar%glob_size
-       fname_complete = TRIM(ADJUSTL(fname))//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
-    ELSE
-       fname_complete = TRIM(ADJUSTL(fname))//'.h5'
-    END IF
-#else
     fname_complete = TRIM(ADJUSTL(fname))//'.h5'
-#endif
 
 #ifndef PARALL
     ! Create file
@@ -677,7 +668,11 @@ CONTAINS
 #else
 
     ! gather solution, mesh and magnetic related arrays
+#ifdef TOR3D
+    CALL gather_solution_3d(Mesh, sol%u, sol%q, sol%u_tilde, u_glob, q_glob, u_tilde_glob)
+#else
     CALL gather_solution(Mesh_in = Mesh, Nnodesperelem = Mesh%Nnodesperelem, Nnodesperface = Mesh%Nnodesperface, u_tilde_in = sol%u_tilde, u_in = sol%u, q_in = sol%q,  u_tilde_glob = u_tilde_glob, u_glob = u_glob, q_glob = q_glob)
+#endif
 
     IF(switch%OhmicSrc) THEN
        IF ((switch%RMP) .OR. (switch%Ripple)) THEN
@@ -1455,29 +1450,25 @@ CONTAINS
     INTEGER         :: i
 #ifdef PARALL
     CHARACTER(70)   :: nid, npr
+    LOGICAL         :: has_mesh_file
 #endif
 #endif
 
 
-#ifdef TOR3D
-#ifdef PARALL
-    IF (MPIvar%npol .GT. 1) THEN
+    CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+#if defined(TOR3D) && defined(PARALL)
+    IF (ierr /= 0 .AND. MPIvar%npol .GT. 1) THEN
        WRITE (nid, *) MPIvar%ipol
        WRITE (npr, *) MPIvar%npol
        fname_complete = TRIM(ADJUSTL(fname))//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
-    ELSE
-       fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+       INQUIRE (FILE=TRIM(fname_complete), EXIST=has_mesh_file)
+       IF (has_mesh_file) ierr = 0
     END IF
-#else
-    fname_complete = TRIM(ADJUSTL(fname))//'.h5'
 #endif
-#else
-    CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
     IF (ierr /= 0) THEN
        IF (MPIvar%glob_id == 0) WRITE(6,*) 'Restart mesh input file not found: ', TRIM(fname_complete)
        STOP 1
     ENDIF
-#endif
     IF (utils%printint > 0) THEN
        PRINT *, 'Loading mesh.'
        PRINT *, '        '
@@ -1717,16 +1708,19 @@ CONTAINS
        ! Initialization with a 3D solution
        WRITE (6, *) "3D initial solution"
 
-       IF (MPIvar%glob_size .GT. 1) THEN
+       CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+       IF (ierr /= 0 .AND. MPIvar%glob_size .GT. 1) THEN
           WRITE (nip, *) MPIvar%ipol
           WRITE (nit, *) MPIvar%itor
           WRITE (ngd, *) MPIvar%glob_size
           fname_complete = TRIM(ADJUSTL(fname))//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
-       ELSE
-          fname_complete = TRIM(ADJUSTL(fname))//'.h5'
        END IF
 
        CALL HDF5_open(fname_complete, file_id, IERR)
+       IF (IERR /= 0) THEN
+          IF (MPIvar%glob_id == 0) WRITE(6,*) '3D restart solution not found: ', TRIM(fname_complete)
+          ERROR STOP 1
+       END IF
        CALL HDF5_group_open(file_id, 'simulation_parameters', group_id, ierr)
        CALL HDF5_string_reading(group_id, mod_ptr, 'model')
 #ifndef TEMPERATURE
