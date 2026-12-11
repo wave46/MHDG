@@ -281,6 +281,8 @@ SUBROUTINE READ_input()
   residual_atol=1.d-6;residual_rtol=1.d-4;residual_scales=1.d0
   petsc_factor_solver = ''
   coo_assembly = .TRUE.
+  mglevels = 1
+  mgtypeform = 1
   ME = .FALSE.
   puff_slope = 0.d0 ! Accepted only for old namelist compatibility.
   dt0 = 0.d0
@@ -383,6 +385,16 @@ SUBROUTINE READ_input()
         IF (MPIvar%glob_id == 0) PRINT *, 'petsc_factor_solver requires pctype = PCLU'
         STOP 1
      ENDIF
+  ENDIF
+
+  IF (sollib == 3 .AND. pctype == 'PCMG' .AND. mglevels > 1) THEN
+#ifdef TOR3D
+     IF (npartor /= 1) ERROR STOP '3D PETSc polynomial multigrid currently requires npartor = 1'
+#endif
+     IF (mglevels /= 2 .OR. mgtypeform /= 1) &
+          ERROR STOP 'PETSc polynomial multigrid requires mglevels = 2 and mgtypeform = 1'
+     IF (kspmethd /= 'KSPFGMRES' .OR. kspnorm /= 2) &
+          ERROR STOP 'PETSc polynomial multigrid requires KSPFGMRES with kspnorm = 2'
   ENDIF
 
   ! In moving-equilibrium runs nts is the final global step, not a count of
