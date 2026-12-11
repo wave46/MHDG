@@ -1777,15 +1777,16 @@ CONTAINS
           logrho_ptr = 0
        ENDIF
 #endif
-       CALL HDF5_group_close(group_id, ierr)
        ! Check if the readed solution corresponds to the right model
        IF (simpar%model .NE. model_string) THEN
           WRITE (6, *) "Wrong model in loaded solution | Loaded model: ", model_string, " | Current model: ", simpar%model
           STOP
        ENDIF
 
+       IF (.NOT. time%legacy_input) CALL load_physical_checkpoint(group_id)
+       CALL HDF5_group_close(group_id, ierr)
        CALL load_restart_arrays(sol%u, sol%q, sol%u_tilde)
-       CALL HDF5_integer_reading(file_id,time%it,'it')
+       IF (time%legacy_input) CALL HDF5_integer_reading(file_id, time%it, 'it')
        CALL HDF5_close(file_id)
     ELSEIF ((fname(1:5) == 'Sol2D' .OR. fname(1:7) == './Sol2D')) THEN
        ! Initialization with a 2D solution
