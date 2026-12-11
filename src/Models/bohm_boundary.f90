@@ -31,7 +31,9 @@ CONTAINS
     REAL*8, INTENT(OUT) :: delta,free_weight,target_coefficient
     REAL*8 :: beta,sn
 
-    CALL energy_suppression(uhat(3),energy_threshold,beta)
+    ! The two-equation model has no third state and uses the unsuppressed sound speed.
+    beta=1.d0
+    IF(SIZE(uhat)>=3)CALL energy_suppression(uhat(3),energy_threshold,beta)
     sn=SIGN(1.d0,bn)
     delta=1.d0
     free_weight=0.d0

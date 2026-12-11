@@ -312,6 +312,32 @@
     diagsource          = 0. 0. 0. 0. 0. 0. 0. 0. 0. 0.
 /
 
+! Optional state inputs. A supplied group can contain only the values you want to set.
+! Omitted entries take the defaults shown below. Leave the whole group commented to use the testcase state.
+! On restart the checkpoint supplies the initial state.
+!&INITIAL_STATE_LST
+!   density               = 1.e19           ! [m^-3] Default density or Gaussian peak
+!   parallel_velocity     = 0.              ! [m/s] Default signed parallel velocity
+!   flux_gaussian_width   = 0.              ! Default uniform. Positive values set the width in normalized poloidal flux.
+!!  ion_temperature       = 48.02931928     ! [eV] Thermal models. Default about 48.03 eV, also the Gaussian peak.
+!!  electron_temperature  = 48.02931928     ! [eV] Thermal models. Default about 48.03 eV, also the Gaussian peak.
+!!  neutral_density       = 1.e11           ! [m^-3] Default in 2D thermal models or with neutral momentum, otherwise 0.
+!!  neutral_parallel_flux = 0.              ! [m^-2 s^-1] Default with neutral momentum
+!!  k                     = 3445.58742      ! [m^2/s^2] Default about 3445.59 with turbulent energy
+!/
+!
+! Repeat this group for each weak Dirichlet tag that needs a uniform target, including on restart.
+!&BOUNDARY_STATE_LST
+!   boundary_tag          = 8               ! Required. IN in this example. The matching bcflags entry must be 2.
+!   density               = 1.e19           ! [m^-3] Default density
+!   parallel_velocity     = 0.              ! [m/s] Default signed parallel velocity
+!!  ion_temperature       = 48.02931928     ! [eV] Thermal models. Default about 48.03 eV.
+!!  electron_temperature  = 48.02931928     ! [eV] Thermal models. Default about 48.03 eV.
+!!  neutral_density       = 1.e11           ! [m^-3] Default in 2D thermal models or with neutral momentum, otherwise 0.
+!!  neutral_parallel_flux = 0.              ! [m^-2 s^-1] Default with neutral momentum
+!!  k                     = 3445.58742      ! [m^2/s^2] Default about 3445.59 with turbulent energy
+!/
+
 &UTILS_LST
     line_integrated_density_diagnostics = .false. ! Optional chord-density report
     residual_diagnostics_mode = 'off' ! off, summary, equations

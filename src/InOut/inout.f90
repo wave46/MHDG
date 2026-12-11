@@ -506,8 +506,13 @@ CONTAINS
   SUBROUTINE HDF5_save_solution(fname, keep_existing)
 
 #ifdef PARALL
-    USE communications, ONLY: gather_mesh, gather_solution, gather_additional, &
+    USE communications, ONLY: gather_mesh, gather_additional, &
          gather_magnetic_field, gather_nodal_values, gather_magnetic_geometry
+#ifdef TOR3D
+    USE communications, ONLY: gather_solution_3d
+#else
+    USE communications, ONLY: gather_solution
+#endif
 #endif
     IMPLICIT NONE
 
@@ -517,9 +522,6 @@ CONTAINS
     INTEGER(HID_T)          :: file_id, group_id1
     INTEGER                 :: ierr
 
-#ifdef TOR3D
-    CHARACTER(70)           :: nip, nit, ngd
-#endif
 #ifdef PARALL
     INTEGER, POINTER        :: T_glob(:,:), Tb_glob(:,:), extfaces_glob(:,:), intfaces_glob(:,:), boundaryFlag_glob(:), periodic_faces_glob(:), F_glob(:,:), N_glob(:,:), face_info_glob(:,:), Tlin_glob(:,:), flag_elems_sc_glob(:)
     REAL*8, POINTER         :: u_tilde_glob(:), u_glob(:), q_glob(:), magnetic_psi_glob(:), magnetic_flux_glob(:), Jtor_glob(:), elemSize_glob(:), scdiff_nodes_glob(:,:)
@@ -539,18 +541,7 @@ CONTAINS
     ! Output may follow a remesh/rollback before the next transport update.
     IF (switch%transport_1d) CALL transport_model_1d%prepare_diffusion_shapes()
 
-#ifdef TOR3D
-    IF (MPIvar%glob_size .GT. 1) THEN
-       WRITE (nip, *) MPIvar%ipol
-       WRITE (nit, *) MPIvar%itor
-       WRITE (ngd, *) MPIvar%glob_size
-       fname_complete = TRIM(ADJUSTL(fname))//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
-    ELSE
-       fname_complete = TRIM(ADJUSTL(fname))//'.h5'
-    END IF
-#else
     fname_complete = TRIM(ADJUSTL(fname))//'.h5'
-#endif
 
 #ifndef PARALL
     ! Create file
@@ -677,7 +668,11 @@ CONTAINS
 #else
 
     ! gather solution, mesh and magnetic related arrays
+#ifdef TOR3D
+    CALL gather_solution_3d(Mesh, sol%u, sol%q, sol%u_tilde, u_glob, q_glob, u_tilde_glob)
+#else
     CALL gather_solution(Mesh_in = Mesh, Nnodesperelem = Mesh%Nnodesperelem, Nnodesperface = Mesh%Nnodesperface, u_tilde_in = sol%u_tilde, u_in = sol%u, q_in = sol%q,  u_tilde_glob = u_tilde_glob, u_glob = u_glob, q_glob = q_glob)
+#endif
 
     IF(switch%OhmicSrc) THEN
        IF ((switch%RMP) .OR. (switch%Ripple)) THEN
@@ -1114,6 +1109,10 @@ CONTAINS
     SUBROUTINE save_simulation_parameters()
       INTEGER(HID_T) :: group_id1, group_id2
 
+      INTEGER(HID_T) :: boundary_group_id
+      INTEGER :: tag
+      CHARACTER(LEN=16) :: tag_name
+
       ! Create simulation parameters group
       CALL HDF5_group_create('simulation_parameters', file_id, group_id1, ierr)
       ! Save model definition
@@ -1169,6 +1168,17 @@ CONTAINS
 
       ! Create physics parameters group
       CALL HDF5_group_create('physics', group_id1, group_id2, ierr)
+      IF (phys%initial_state%active) &
+           CALL save_prescribed_state(group_id2, 'initial_state', phys%initial_state, phys%initial_flux_gaussian_width)
+      IF (ANY(phys%weak_boundary_state%active)) THEN
+         CALL HDF5_group_create('weak_boundary_state', group_id2, boundary_group_id, ierr)
+         DO tag = 1, SIZE(phys%weak_boundary_state)
+            IF (.NOT. phys%weak_boundary_state(tag)%active) CYCLE
+            WRITE (tag_name, '(I0)') tag
+            CALL save_prescribed_state(boundary_group_id, TRIM(tag_name), phys%weak_boundary_state(tag))
+         END DO
+         CALL HDF5_group_close(boundary_group_id, ierr)
+      ENDIF
       CALL HDF5_string_array1D_saving(group_id2, phys%phyVarNam, 'physical_variable_names')
       CALL HDF5_string_array1D_saving(group_id2, phys%conVarNam, 'conservative_variable_names')
       CALL HDF5_real_saving(group_id2, phys%a, 'a')
@@ -1399,6 +1409,34 @@ CONTAINS
 
     ENDSUBROUTINE save_simulation_parameters
 
+    SUBROUTINE save_prescribed_state(parent_id, name, state, flux_gaussian_width)
+      INTEGER(HID_T), INTENT(IN) :: parent_id
+      CHARACTER(LEN=*), INTENT(IN) :: name
+      TYPE(Prescribed_state), INTENT(IN) :: state
+      REAL*8, OPTIONAL, INTENT(IN) :: flux_gaussian_width
+      INTEGER(HID_T) :: state_group_id
+
+      CALL HDF5_group_create(name, parent_id, state_group_id, ierr)
+      CALL HDF5_real_saving(state_group_id, state%density*simpar%refval_density, 'density_m3')
+      CALL HDF5_real_saving(state_group_id, state%parallel_velocity*simpar%refval_speed, 'parallel_velocity_ms')
+#ifdef TEMPERATURE
+      CALL HDF5_real_saving(state_group_id, state%ion_temperature*simpar%refval_temperature, 'ion_temperature_ev')
+      CALL HDF5_real_saving(state_group_id, state%electron_temperature*simpar%refval_temperature, 'electron_temperature_ev')
+#endif
+      IF (phys%idx_rhon_eq > 0) &
+           CALL HDF5_real_saving(state_group_id, state%neutral_density*simpar%refval_neutral, 'neutral_density_m3')
+      IF (phys%idx_gamman_eq > 0) &
+           CALL HDF5_real_saving(state_group_id, state%neutral_parallel_flux*simpar%refval_neutral*simpar%refval_speed, &
+                'neutral_parallel_flux_m2s')
+#ifdef KEQUATION
+      IF (phys%idx_k_eq > 0) CALL HDF5_real_saving(state_group_id, state%k*simpar%refval_k, 'k_m2s2')
+#endif
+      IF (PRESENT(flux_gaussian_width)) &
+           CALL HDF5_real_saving(state_group_id, flux_gaussian_width, 'flux_gaussian_width')
+      CALL HDF5_group_close(state_group_id, ierr)
+    END SUBROUTINE save_prescribed_state
+
+
   ENDSUBROUTINE HDF5_save_solution
 
   SUBROUTINE create_solution_file(filename, file_id, ierr, keep_existing)
@@ -1453,28 +1491,27 @@ CONTAINS
     INTEGER(HID_T) :: file_id, group_id
 #ifdef TOR3D
     INTEGER         :: i
+#ifdef PARALL
+    CHARACTER(70)   :: nid, npr
+    LOGICAL         :: has_mesh_file
+#endif
 #endif
 
 
-#ifdef TOR3D
-#ifdef PARALL
-    IF (MPIvar%npol .GT. 1) THEN
+    CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+#if defined(TOR3D) && defined(PARALL)
+    IF (ierr /= 0 .AND. MPIvar%npol .GT. 1) THEN
        WRITE (nid, *) MPIvar%ipol
        WRITE (npr, *) MPIvar%npol
        fname_complete = TRIM(ADJUSTL(fname))//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
-    ELSE
-       fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+       INQUIRE (FILE=TRIM(fname_complete), EXIST=has_mesh_file)
+       IF (has_mesh_file) ierr = 0
     END IF
-#else
-    fname_complete = TRIM(ADJUSTL(fname))//'.h5'
 #endif
-#else
-    CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
     IF (ierr /= 0) THEN
        IF (MPIvar%glob_id == 0) WRITE(6,*) 'Restart mesh input file not found: ', TRIM(fname_complete)
        STOP 1
     ENDIF
-#endif
     IF (utils%printint > 0) THEN
        PRINT *, 'Loading mesh.'
        PRINT *, '        '
@@ -1644,12 +1681,15 @@ CONTAINS
     INTEGER :: ierr
     CHARACTER(len=1000) :: fname_complete
     INTEGER(HID_T) :: file_id, group_id
-#ifndef TOR3D
+#if !defined(TOR3D) || !defined(TEMPERATURE)
     INTEGER(HID_T) ::group_id2
 #endif
 
 #ifdef TOR3D
-    CHARACTER(70)  :: nip, nit, ngd
+    CHARACTER(70)  :: nip, nit, ngd, nid, npr
+    CHARACTER(5)   :: restart_kind
+    CHARACTER(LEN(fname)) :: restart_stem
+    INTEGER :: stem_length
     INTEGER :: ntorloc, iel, ifa, iface, Fi, itor, dd, iel3, i, j, N2d, Nfl, Np1d, Np2d
     INTEGER, ALLOCATABLE :: ind_q_add(:), indu2D(:), indq2D(:), indu3D(:), indq3D(:), indufp(:), induf2D(:), induf3D(:), indul(:), indql(:), indutl(:)
     REAL*8, ALLOCATABLE    :: u2D(:), q2D(:), ut2D(:), q2D_add(:, :)
@@ -1663,6 +1703,14 @@ CONTAINS
     Neq = phys%Neq
     mod_ptr => model_string
 #ifdef TOR3D
+    restart_kind = ADJUSTL(fname(SCAN(fname, '/', BACK=.TRUE.)+1:))
+    IF (restart_kind /= 'Sol3D' .AND. restart_kind /= 'Sol2D') THEN
+       IF (MPIvar%glob_id == 0) WRITE (6,*) 'Toroidal restart filename must start with Sol3D or Sol2D: ', TRIM(fname)
+       ERROR STOP 1
+    ENDIF
+    restart_stem = ADJUSTL(fname)
+    stem_length = LEN_TRIM(restart_stem)
+    IF (restart_stem(stem_length-2:stem_length) == '.h5') restart_stem(stem_length-2:) = ''
 #ifdef PARALL
     IF (MPIvar%ntor .GT. 1) THEN
        ntorloc = numer%ntor/MPIvar%ntor + 1
@@ -1710,20 +1758,23 @@ CONTAINS
     !              3D case
     !*************************************
 
-    IF ((fname(1:5) == 'Sol3D') .OR. (fname(1:7) == './Sol3D')) THEN
+    IF (restart_kind == 'Sol3D') THEN
        ! Initialization with a 3D solution
        WRITE (6, *) "3D initial solution"
 
-       IF (MPIvar%glob_size .GT. 1) THEN
+       CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+       IF (ierr /= 0 .AND. MPIvar%glob_size .GT. 1) THEN
           WRITE (nip, *) MPIvar%ipol
           WRITE (nit, *) MPIvar%itor
           WRITE (ngd, *) MPIvar%glob_size
-          fname_complete = TRIM(ADJUSTL(fname))//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
-       ELSE
-          fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+          fname_complete = TRIM(restart_stem)//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
        END IF
 
        CALL HDF5_open(fname_complete, file_id, IERR)
+       IF (IERR /= 0) THEN
+          IF (MPIvar%glob_id == 0) WRITE(6,*) '3D restart solution not found: ', TRIM(fname_complete)
+          ERROR STOP 1
+       END IF
        CALL HDF5_group_open(file_id, 'simulation_parameters', group_id, ierr)
        CALL HDF5_string_reading(group_id, mod_ptr, 'model')
 #ifndef TEMPERATURE
@@ -1737,31 +1788,33 @@ CONTAINS
           logrho_ptr = 0
        ENDIF
 #endif
-       CALL HDF5_group_close(group_id, ierr)
        ! Check if the readed solution corresponds to the right model
        IF (simpar%model .NE. model_string) THEN
           WRITE (6, *) "Wrong model in loaded solution | Loaded model: ", model_string, " | Current model: ", simpar%model
           STOP
        ENDIF
 
-       CALL HDF5_array1D_reading(file_id, sol%u, 'u')
-       CALL HDF5_array1D_reading(file_id, sol%u_tilde, 'u_tilde')
-       CALL HDF5_integer_reading(file_id,time%it,'it')
-       CALL HDF5_array1D_reading(file_id, sol%q, 'q')
+       IF (.NOT. time%legacy_input) CALL load_physical_checkpoint(group_id)
+       CALL HDF5_group_close(group_id, ierr)
+       CALL load_restart_arrays(sol%u, sol%q, sol%u_tilde)
+       IF (time%legacy_input) CALL HDF5_integer_reading(file_id, time%it, 'it')
        CALL HDF5_close(file_id)
-    ELSEIF ((fname(1:5) == 'Sol2D' .OR. fname(1:7) == './Sol2D')) THEN
+    ELSE
        ! Initialization with a 2D solution
        WRITE (6, *) "2D initial solution: propagating in the torus..."
 
-       IF (MPIvar%glob_size .GT. 1) THEN
+       CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+       IF (ierr /= 0 .AND. MPIvar%glob_size .GT. 1) THEN
           WRITE (nid, *) MPIvar%ipol
           WRITE (npr, *) MPIvar%npol
-          fname_complete = TRIM(ADJUSTL(fname))//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
-       ELSE
-          fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+          fname_complete = TRIM(restart_stem)//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
        END IF
 
        CALL HDF5_open(fname_complete, file_id, IERR)
+       IF (IERR /= 0) THEN
+          IF (MPIvar%glob_id == 0) WRITE(6,*) '2D seed solution not found: ', TRIM(fname_complete)
+          ERROR STOP 1
+       END IF
        CALL HDF5_group_open(file_id, 'simulation_parameters', group_id, ierr)
        CALL HDF5_string_reading(group_id, mod_ptr, 'model')
 #ifndef TEMPERATURE
@@ -1782,7 +1835,8 @@ CONTAINS
           STOP
        ENDIF
 
-       ALLOCATE (u_aux(Neq*N2d*Np))
+       ! The seed contains the poloidal mesh before toroidal extrusion.
+       ALLOCATE (u_aux(Neq*N2d*Np2d))
        ALLOCATE (u_tilde_aux(Neq*Mesh%Nfaces*Mesh%Nnodesperface))
        ALLOCATE (u2D(Np2D*Neq))
        ALLOCATE (ut2D(refElPol%Nnodes1D*Neq))
@@ -1793,7 +1847,7 @@ CONTAINS
        ALLOCATE (induf3D(Nfl*Neq))
        ALLOCATE (indul(Np2D*Neq))
        ALLOCATE (indutl(refElPol%Nnodes1D*Neq))
-       ALLOCATE (q_aux(Neq*N2d*Np*(Ndim - 1)))
+       ALLOCATE (q_aux(Neq*N2d*Np2d*(Ndim - 1)))
        ALLOCATE (q2D(Np2D*Neq*(Ndim - 1)))
        ALLOCATE (q2D_add(Np2D, Ndim*Neq))
        ALLOCATE (indq2D(Np2D*Neq*(Ndim - 1)))
@@ -1803,10 +1857,7 @@ CONTAINS
        q2D_add = 0.
        ind_q_add = colint(tensorsumint((/(j, j=1, (ndim - 1))/), ndim*(/(i, i=0, (Neq - 1))/)))
 
-       CALL HDF5_open(fname_complete, file_id, IERR)
-       CALL HDF5_array1D_reading(file_id, u_aux, 'u')
-       CALL HDF5_array1D_reading(file_id, u_tilde_aux, 'u_tilde')
-       CALL HDF5_array1D_reading(file_id, q_aux, 'q')
+       CALL load_restart_arrays(u_aux, q_aux, u_tilde_aux)
        CALL HDF5_close(file_id)
 
 #ifdef PARALL
@@ -1876,13 +1927,9 @@ CONTAINS
           DO iel = 1, N2D
              indu2D = (iel - 1)*Np2d*Neq + (/(i, i=1, Np2d*Neq)/)
              u2D = u_aux(indu2D)
-             indq2D = (iel - 1)*Np2d*Neq*Ndim + (/(i, i=1, Np2d*Neq*Ndim)/)
-             q2D = q_aux(indq2D)
-             DO itor = 1, ntorloc
-                dd = ntorloc*(N2D*Np2D+(Mesh%Nfaces - Mesh%Ndir)*Nfl)*Neq + (iel - 1)*Np2D*Neq
-                indufp = dd + (/(i, i=1, Np2D*Neq)/)
-                sol%u_tilde(indufp) = u2d
-             END DO
+             dd = ntorloc*(N2D*Np2D+(Mesh%Nfaces - Mesh%Ndir)*Nfl)*Neq + (iel - 1)*Np2D*Neq
+             indufp = dd + (/(i, i=1, Np2D*Neq)/)
+             sol%u_tilde(indufp) = u2D
           END DO
        ENDIF
 #endif
@@ -2007,6 +2054,41 @@ CONTAINS
        PRINT *, '        '
     END IF
 
+#ifdef TOR3D
+  CONTAINS
+
+    SUBROUTINE load_restart_arrays(u, q, u_tilde)
+      REAL*8, INTENT(OUT) :: u(:), q(:), u_tilde(:)
+      LOGICAL :: has_solution_group
+      CHARACTER(LEN=:), ALLOCATABLE :: prefix, dataset
+      INTEGER :: status
+
+      ! Older restart files stored the fields at the root.
+      CALL H5Lexists_f(file_id, 'solution', has_solution_group, status)
+      IF (status /= 0) THEN
+         WRITE (*, *) 'Cannot locate toroidal restart fields in ', TRIM(fname_complete)
+         ERROR STOP 1
+      END IF
+      prefix = ''
+      IF (has_solution_group) prefix = 'solution/'
+
+      read_arrays: BLOCK
+         dataset = prefix//'u'
+         CALL HDF5_array1D_reading(file_id, u, dataset, status, check_shape=.true.)
+         IF (status /= 0) EXIT read_arrays
+         dataset = prefix//'q'
+         CALL HDF5_array1D_reading(file_id, q, dataset, status, check_shape=.true.)
+         IF (status /= 0) EXIT read_arrays
+         dataset = prefix//'u_tilde'
+         CALL HDF5_array1D_reading(file_id, u_tilde, dataset, status, check_shape=.true.)
+         IF (status == 0) RETURN
+      END BLOCK read_arrays
+
+      WRITE (*, *) 'Cannot read toroidal restart field ', dataset, ' from ', TRIM(fname_complete)
+      ERROR STOP 1
+    END SUBROUTINE load_restart_arrays
+
+#endif
   ENDSUBROUTINE HDF5_load_solution
 
   SUBROUTINE save_equilibrium_position(time_group)

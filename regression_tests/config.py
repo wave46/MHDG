@@ -19,8 +19,20 @@ DEFAULT_MODEL = "NGammaTiTeNeutral"
 MODELS = {
     DEFAULT_MODEL: ("N-Gamma-Ti-Te-Neutral", ("rho", "Gamma", "nEi", "nEe", "rhon")),
     "NGammaTiTeNeutralGamma": ("N-Gamma-Ti-Te-NeutralGamma", ("rho", "Gamma", "nEi", "nEe", "rhon", "Gamman")),
+    "NGamma": ("N-Gamma", ("rho", "Gamma")),
+    "NGammaTiTe": ("N-Gamma-Ti-Te", ("rho", "Gamma", "nEi", "nEe")),
 }
 EXECUTIONS = {"serial": "serial", "mpi": "parall"}
+
+
+def solver_dimension(model):
+    """Dimension of each model supported by the regression catalog."""
+    return "3D" if model in ("NGamma", "NGammaTiTe") else "2D"
+
+
+def build_dimensions(artifact_keys):
+    dimensions = {solver_dimension(key.split("/", 1)[0]) for key in artifact_keys}
+    return "mixed" if len(dimensions) > 1 else dimensions.pop()
 
 
 def build_key(model, execution):
@@ -31,13 +43,14 @@ def build_key(model, execution):
 
 def executables_from_manifest(record):
     """Return model/execution executable records from current or existing manifests."""
-    if record.get("status") != "completed" or not isinstance(record.get("profile"), dict) or record["profile"].get("dimension") != "2D":
-        raise BundleError("build manifest must describe a completed 2D build")
+    profile = record.get("profile")
+    if record.get("status") != "completed" or not isinstance(profile, dict):
+        raise BundleError("build manifest must describe a completed build")
     artifacts = record.get("artifacts")
     if not isinstance(artifacts, dict) or not artifacts:
         raise BundleError("build manifest has no executables")
     if record.get("schema_version") == 2:
-        model = record["profile"].get("model")
+        model = profile.get("model")
         artifacts = {build_key(model, {"serial": "serial", "parallel": "mpi"}.get(name)): item
                      for name, item in artifacts.items()}
     elif record.get("schema_version") != 3:
@@ -46,6 +59,9 @@ def executables_from_manifest(record):
         parts = key.split("/")
         if len(parts) != 2 or build_key(*parts) != key:
             raise BundleError(f"invalid build key: {key}")
+    dimension = build_dimensions(artifacts)
+    if profile.get("dimension") != dimension:
+        raise BundleError(f"build manifest dimension does not match executable models: expected {dimension}")
     return artifacts
 MACHINE_KEYS = {
     "run_root": "MHDG_REGRESSION_RUN_ROOT",

@@ -8,6 +8,7 @@ import pytest
 
 
 from regression_tests.catalog import load_case_definition
+from regression_tests.config import solver_dimension
 from regression_tests.support import BundleError
 
 
@@ -22,6 +23,8 @@ def test_production_workflows_inherit_solver_defaults(case_id):
               "T_fluxlim_maxi": 150000., "T_fluxlim_maxe": 150000.,
               "core_heat_conduction_mode": "mean_free_path", "recycle_plasma_diffusion": False}
     for name, workflow in case["workflows"].items():
+        if solver_dimension(workflow["model"]) == "3D":
+            continue
         expected = dict(policy)
         if name.startswith("newton_"):
             expected["newton_formulation"] = name.removeprefix("newton_")
@@ -32,6 +35,30 @@ def test_production_workflows_inherit_solver_defaults(case_id):
         assert overrides["field_direction_from_element_flux"] is (name != "stored_field")
         assert all(not set(stage.get("parameter_overrides", {})) & set(policy)
                    for stage in workflow.get("stages", [])), name
+
+
+def test_3d_checks_extend_both_profiles_without_2d_golden_producers():
+    from regression_tests.catalog import load_selection
+    from regression_tests.golden import _recipe
+
+    def selection(profile):
+        _, checks = load_selection(profile, REGRESSION_ROOT / "suites.json",
+                                   REGRESSION_ROOT / "layouts.json", REGRESSION_ROOT / "cases")
+        return {check["suite_id"]: check for check in checks}
+
+    routine = selection("routine")
+    extended = selection("routine-extended")
+    assert set(routine) <= set(extended)
+    assert "cold_3d" not in routine
+    assert routine["warm_3d"]["layouts"] == ["mpi4_omp4"]
+    cold = extended["cold_3d"]
+    assert cold["layouts"] == ["serial_omp1", "mpi4_omp1", "mpi4_omp4"]
+    assert cold["workflow_ids"] == ["cold_3d_ngamma", "cold_3d_ngammatite"]
+    _, producers, checks, requirements, inputs = _recipe("diverted_case", REGRESSION_ROOT, {}, "3d")
+    assert [producer["workflow"] for producer in producers] == ["bootstrap_3d", "warm_3d"]
+    assert [check["suite_id"] for check in checks] == ["warm_3d"]
+    assert requirements == {("NGammaTiTe", "mpi")}
+    assert inputs["axisymmetric_3d_parameters"].is_file()
 
 
 def test_newton_pair_uses_same_restart_and_production_controls():

@@ -7,6 +7,7 @@ include Make.inc/arch.make
 
 HEAT_FLUX_OBJECTS = heat_fluxes.o heat_flux_classical.o heat_flux_core_corrections.o heat_flux_free_streaming.o
 HEAT_CONDUCTION_OBJECTS = $(HEAT_FLUX_OBJECTS) flux_surface_geometry.o magnetic_topology.o interpolation.o
+TRANSPORT_1D_DIR = $(SDIR)/Models/NGammaTiTe/transport_1d
 PHYSICS_CHECK_OBJECTS = neutral_wall_physics_check.o globals.o neutral_flux_limiter.o $(HEAT_CONDUCTION_OBJECTS)
 
 BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
@@ -26,6 +27,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 .PHONY : check-linear-solve-status
 .PHONY : check-newton-damping
 .PHONY : check-bdf-coefficients
+.PHONY : check-toroidal-gradient check-toroidal-trace
 .PHONY : check-strong-dirichlet
 .PHONY : check-amjuel-extrapolation
 .PHONY : check-neutral-energy-source
@@ -81,6 +83,7 @@ clean:
 	$(RM) divergence_refinement_check
 	$(RM) bdf_coefficients_check linear_solve_status_check
 	$(RM) newton_damping_check hdg_residual_check
+	$(RM) toroidal_gradient_check toroidal_trace_check
 	$(RM) strong_dirichlet_check
 	$(RM) amjuel_extrapolation_check
 	$(RM) neutral_energy_source_check
@@ -114,6 +117,21 @@ check-bdf-coefficients : MHDG bdf_coefficients_routine.F
 	printf '%s\n' "$$output" | grep -Fxq 'BDF1-6 coefficients, fresh/restart history and reseeding: PASS' || { \
 	  printf '%s\n' 'BDF check exited without reaching its completion marker' >&2; exit 1; \
 	}
+
+ifeq ($(DIM),$(DIM_3D))
+check-toroidal-gradient : compute_element_solution.o MPI_OMP.o globals.o types.o mod_splines.o matrices_types.o prec_const.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_toroidal_gradient.f90 $^ -o toroidal_gradient_check
+	OMP_NUM_THREADS=1 ./toroidal_gradient_check
+	OMP_NUM_THREADS=2 ./toroidal_gradient_check
+
+check-toroidal-trace : hdg_Assembly.o LinearAlgebra.o MPI_OMP.o globals.o types.o mod_splines.o matrices_types.o prec_const.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_toroidal_trace_assembly.f90 $^ -o toroidal_trace_check $(shell $(MHDG_PKG_CONFIG) --libs $(MHDG_BLAS_PACKAGES))
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./toroidal_trace_check
+else
+check-toroidal-gradient check-toroidal-trace :
+	@echo '$@ requires DIM=3D' >&2
+	@exit 1
+endif
 
 check-strong-dirichlet : MHDG
 	python3 ../unit_tests/extract_strong_dirichlet.py $(SDIR)/HDG/hdg_ComputeJacobian.f90 $(SDIR)/HDG/hdg_BC.f90
@@ -600,7 +618,7 @@ endif
 read_input.F : $(SDIR)/InOut/read_input.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o
+read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o solver_status.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
 reference_element.F : $(SDIR)/HDG/reference_element.f90
@@ -615,61 +633,61 @@ preprocess.F : $(SDIR)/HDG/preprocess.f90
 preprocess.o : preprocess.F globals.o PrintUtils.o types.o MPI_OMP.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-flux_surface_transport_data.F : $(SDIR)/Models/$(RMDL)/transport_1d/flux_surface_transport_data.f90
+flux_surface_transport_data.F : $(TRANSPORT_1D_DIR)/flux_surface_transport_data.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 flux_surface_transport_data.o : flux_surface_transport_data.F globals.o MPI_OMP.o HDF5_io.o interpolation.o magnetic_geometry_state.o transport_models_1d_config.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_config.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_config.f90
+transport_models_1d_config.F : $(TRANSPORT_1D_DIR)/transport_models_1d_config.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_config.o : transport_models_1d_config.F magnetic_topology.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
-transport_models_1d_derived.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_derived.f90
+transport_models_1d_derived.F : $(TRANSPORT_1D_DIR)/transport_models_1d_derived.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_derived.o : transport_models_1d_derived.F
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d.f90
+transport_models_1d.F : $(TRANSPORT_1D_DIR)/transport_models_1d.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d.o : transport_models_1d.F transport_models_1d_config.o transport_models_1d_derived.o flux_surface_transport_data.o globals.o physics.o smooth_transition.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_update.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_update.f90
+transport_models_1d_update.F : $(TRANSPORT_1D_DIR)/transport_models_1d_update.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_update.o : transport_models_1d_update.F magnetic_geometry_state.o transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_diffusion_bohm_gyrobohm.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_diffusion_bohm_gyrobohm.f90
+transport_models_1d_diffusion_bohm_gyrobohm.F : $(TRANSPORT_1D_DIR)/transport_models_1d_diffusion_bohm_gyrobohm.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_diffusion_bohm_gyrobohm.o : transport_models_1d_diffusion_bohm_gyrobohm.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_common.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_common.f90
+transport_models_1d_common.F : $(TRANSPORT_1D_DIR)/transport_models_1d_common.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_common.o : transport_models_1d_common.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o interpolation.o magnetic_geometry_state.o MPI_OMP.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
-transport_models_1d_io.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_io.f90
+transport_models_1d_io.F : $(TRANSPORT_1D_DIR)/transport_models_1d_io.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_io.o : transport_models_1d_io.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_runtime.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_runtime.f90
+transport_models_1d_runtime.F : $(TRANSPORT_1D_DIR)/transport_models_1d_runtime.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_runtime.o : transport_models_1d_runtime.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o interpolation.o magnetic_geometry_state.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_pinch.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_pinch.f90
+transport_models_1d_pinch.F : $(TRANSPORT_1D_DIR)/transport_models_1d_pinch.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_pinch.o : transport_models_1d_pinch.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
@@ -696,7 +714,7 @@ newton_predictor.o : newton_predictor.F
 initialization.F : $(SDIR)/HDG/initialization.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-initialization.o : initialization.F analytical.o globals.o physics.o MPI_OMP.o PrintUtils.o
+initialization.o : initialization.F analytical.o globals.o physics.o MPI_OMP.o PrintUtils.o magnetic_geometry_state.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
 hdg_PrecalculatedFirstEquation.F : $(SDIR)/HDG/hdg_PrecalculatedFirstEquation.f90
@@ -732,7 +750,7 @@ hdg_Mapping.o : hdg_Mapping.F globals.o LinearAlgebra.o MPI_OMP.o
 hdg_BC.F : $(SDIR)/HDG/hdg_BC.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-hdg_BC.o : hdg_BC.F density_diagnostics.o globals.o analytical.o LinearAlgebra.o physics.o balance_diagnostics.o bohm_boundary.o hdg_Stabilization.o
+hdg_BC.o : hdg_BC.F density_diagnostics.o globals.o analytical.o LinearAlgebra.o physics.o balance_diagnostics.o bohm_boundary.o hdg_Stabilization.o initialization.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
 hdg_Assembly.F : $(SDIR)/HDG/hdg_Assembly.f90

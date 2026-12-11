@@ -236,6 +236,7 @@ SUBROUTINE READ_input()
   saveTau = .FALSE. ! Compatibility input; Gauss-point text dumps are retired.
   saveNR = .FALSE.
   saveNR_debug = .FALSE.
+  transport_1d = .FALSE.
   ! Retired density-limiter inputs, accepted for old parameter files.
   limrho = 0
   minrho = 0.d0
@@ -328,6 +329,7 @@ SUBROUTINE READ_input()
   READ (uinput, PHYS_LST)
   READ (uinput, UTILS_LST)
   READ (uinput, LSSOLV_LST)
+  CALL read_prescribed_state_input(uinput, bcflags)
   CLOSE (uinput)
 
   IF (testcase >= 80 .AND. testcase <= 89) THEN
@@ -1407,6 +1409,131 @@ CONTAINS
   END SUBROUTINE invalid_time_input
 
 END SUBROUTINE READ_input
+
+SUBROUTINE read_prescribed_state_input(unit, bcflags)
+  USE globals, ONLY: phys, bc_dirichlet_weak_form, Prescribed_state
+  USE MPI_OMP, ONLY: MPIvar
+  USE solver_status, ONLY: finite_solver_values
+  INTEGER, INTENT(IN) :: unit, bcflags(:)
+  REAL*8, PARAMETER :: unset = -HUGE(0.d0)
+  REAL*8 :: density, parallel_velocity, ion_temperature, electron_temperature
+  REAL*8 :: neutral_density, neutral_parallel_flux, k, flux_gaussian_width
+  INTEGER :: i, ios, boundary_tag
+  CHARACTER(1024) :: line
+  CHARACTER(32) :: group_name
+  CHARACTER(256) :: message
+  NAMELIST /INITIAL_STATE_LST/ density, parallel_velocity, ion_temperature, electron_temperature, &
+       neutral_density, neutral_parallel_flux, k, flux_gaussian_width
+  NAMELIST /BOUNDARY_STATE_LST/ boundary_tag, density, parallel_velocity, ion_temperature, electron_temperature, &
+       neutral_density, neutral_parallel_flux, k
+
+  phys%initial_state = Prescribed_state()
+  phys%initial_flux_gaussian_width = 0.d0
+  phys%weak_boundary_state = Prescribed_state()
+  ! Locate optional groups independently of the required namelist order.
+  ! Reading the header first distinguishes a missing group from a truncated one.
+  REWIND (unit)
+  DO
+     READ (unit, '(A)', IOSTAT=ios, IOMSG=message) line
+     IF (IS_IOSTAT_END(ios)) EXIT
+     IF (ios /= 0) CALL state_input_error('param.txt', message)
+     i = VERIFY(line, ' '//ACHAR(9))
+     IF (i == 0) CYCLE
+     IF (line(i:i) /= '&' .AND. line(i:i) /= '$') CYCLE
+     line = line(i+1:)
+     i = SCAN(line, ' /!'//ACHAR(9))
+     IF (i == 0) CYCLE
+     group_name = line(:i-1)
+     DO i = 1, LEN_TRIM(group_name)
+        ios = IACHAR(group_name(i:i))
+        IF (ios >= IACHAR('a') .AND. ios <= IACHAR('z')) group_name(i:i) = ACHAR(ios - 32)
+     END DO
+     density = unset
+     parallel_velocity = unset
+     ion_temperature = unset
+     electron_temperature = unset
+     neutral_density = unset
+     neutral_parallel_flux = unset
+     k = unset
+     SELECT CASE (group_name)
+     CASE ('INITIAL_STATE_LST')
+        IF (phys%initial_state%active) CALL state_input_error(group_name, 'duplicate group')
+        flux_gaussian_width = 0.d0
+        BACKSPACE (unit)
+        READ (unit, NML=INITIAL_STATE_LST, IOSTAT=ios, IOMSG=message)
+        IF (ios /= 0) CALL state_input_error(group_name, message)
+        IF (.NOT. finite_solver_values([flux_gaussian_width])) &
+             CALL state_input_error(group_name, 'flux_gaussian_width must be finite')
+        IF (flux_gaussian_width < 0.d0) &
+             CALL state_input_error(group_name, 'flux_gaussian_width must be nonnegative')
+        phys%initial_flux_gaussian_width = flux_gaussian_width
+        CALL set_prescribed_state(phys%initial_state)
+     CASE ('BOUNDARY_STATE_LST')
+        boundary_tag = 0
+        BACKSPACE (unit)
+        READ (unit, NML=BOUNDARY_STATE_LST, IOSTAT=ios, IOMSG=message)
+        IF (ios /= 0) CALL state_input_error(group_name, message)
+        IF (boundary_tag < 1 .OR. boundary_tag > SIZE(bcflags)) &
+             CALL state_input_error(group_name, 'boundary_tag must index bcflags')
+        IF (bcflags(boundary_tag) /= bc_dirichlet_weak_form) &
+             CALL state_input_error(group_name, 'boundary_tag must select a weak Dirichlet boundary (bcflags = 2)')
+        IF (phys%weak_boundary_state(boundary_tag)%active) &
+             CALL state_input_error(group_name, 'duplicate boundary_tag')
+        CALL set_prescribed_state(phys%weak_boundary_state(boundary_tag))
+     END SELECT
+  END DO
+
+CONTAINS
+
+  SUBROUTINE set_prescribed_state(state)
+    TYPE(Prescribed_state), INTENT(OUT) :: state
+
+    IF (.NOT. finite_solver_values([density, parallel_velocity, ion_temperature, electron_temperature, &
+                                    neutral_density, neutral_parallel_flux, k])) &
+         CALL state_input_error(group_name, 'state values must be finite')
+    IF (density /= unset .AND. density <= 0.d0) CALL state_input_error(group_name, 'density must be positive [m^-3]')
+    IF (ion_temperature /= unset .AND. ion_temperature <= 0.d0) &
+         CALL state_input_error(group_name, 'ion_temperature must be positive [eV]')
+    IF (electron_temperature /= unset .AND. electron_temperature <= 0.d0) &
+         CALL state_input_error(group_name, 'electron_temperature must be positive [eV]')
+#ifndef TEMPERATURE
+    IF (ion_temperature /= unset .OR. electron_temperature /= unset) &
+         CALL state_input_error(group_name, 'ion_temperature and electron_temperature require a thermal model')
+#endif
+#ifdef NEUTRAL
+    IF (neutral_density /= unset .AND. neutral_density < 0.d0) &
+         CALL state_input_error(group_name, 'neutral_density must be nonnegative [m^-3]')
+#else
+    IF (neutral_density /= unset) CALL state_input_error(group_name, 'neutral_density requires a neutral density equation')
+#endif
+#ifdef NEUTRALGAMMA
+    IF (neutral_density == 0.d0) &
+         CALL state_input_error(group_name, 'neutral_density must be positive with a neutral momentum equation')
+#else
+    IF (neutral_parallel_flux /= unset) &
+         CALL state_input_error(group_name, 'neutral_parallel_flux requires a neutral momentum equation')
+#endif
+#ifdef KEQUATION
+    IF (k /= unset .AND. k < 0.d0) CALL state_input_error(group_name, 'k must be nonnegative [m^2/s^2]')
+#else
+    IF (k /= unset) CALL state_input_error(group_name, 'k requires a turbulent energy equation')
+#endif
+    state%active = .TRUE.
+    IF (density /= unset) state%density = density
+    IF (parallel_velocity /= unset) state%parallel_velocity = parallel_velocity
+    IF (ion_temperature /= unset) state%ion_temperature = ion_temperature
+    IF (electron_temperature /= unset) state%electron_temperature = electron_temperature
+    IF (neutral_density /= unset) state%neutral_density = neutral_density
+    IF (neutral_parallel_flux /= unset) state%neutral_parallel_flux = neutral_parallel_flux
+    IF (k /= unset) state%k = k
+  END SUBROUTINE set_prescribed_state
+
+  SUBROUTINE state_input_error(group, detail)
+    CHARACTER(LEN=*), INTENT(IN) :: group, detail
+    IF (MPIvar%glob_id == 0) WRITE (6, '(3A)') TRIM(group), ' - ', TRIM(detail)
+    STOP 1
+  END SUBROUTINE state_input_error
+END SUBROUTINE read_prescribed_state_input
 
 SUBROUTINE read_transport_model_input()
   USE transport_models_1d_config, ONLY: tm1d_validate_relaxation, transport_model_config_t, tm1d_config_apply

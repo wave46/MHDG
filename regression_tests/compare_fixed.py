@@ -26,6 +26,10 @@ def compare_hdf5_files(
         with h5py.File(reference_path, "r") as reference, h5py.File(
             candidate_path, "r"
         ) as candidate:
+            for handle in (reference, candidate):
+                if _is_toroidal(handle):
+                    read_discrete_mesh(handle)
+                    _validate_toroidal_state(handle, read_solution_field(handle, "u", _equation_count(handle)))
             report["mesh"] = compare_mesh(
                 reference,
                 candidate,
@@ -79,7 +83,10 @@ def validate_solution_file(path: Path) -> list[str]:
             read_discrete_mesh(handle)
             equations = _equation_count(handle)
             for name in ("u", "q", "u_tilde"):
-                finite(read_solution_field(handle, name, equations), f"solution/{name}")
+                values = read_solution_field(handle, name, equations)
+                finite(values, f"solution/{name}")
+                if name == "u" and _is_toroidal(handle):
+                    _validate_toroidal_state(handle, values)
             transport = optional_group(handle, "transport_1d")
             for name, dataset in transport_datasets(transport):
                 finite(np.asarray(dataset), f"transport_1d/{name}")
@@ -122,7 +129,7 @@ def optional_group(handle: h5py.File, path: str) -> h5py.Group | None:
 
 
 def read_discrete_mesh(handle: h5py.File) -> dict[str, Any]:
-    """Read a 2D triangular mesh after checking counts, connectivity and geometry."""
+    """Read and validate the triangular mesh, including the poloidal mesh of a 3D extrusion."""
     path = handle.filename
     values = {}
     for name in ("Ndim", "elemType", "Nnodes", "Nelems", "Nnodesperelem",
@@ -171,7 +178,44 @@ def read_discrete_mesh(handle: h5py.File) -> dict[str, Any]:
     area = first[0] * second[1] - first[1] * second[0]
     if not np.isfinite(area).all() or (area == 0).any():
         raise ComparisonError(f"mesh/Tlin contains degenerate triangles in {path}")
+    if _is_toroidal(handle):
+        sectors, nodes_per_sector = _toroidal_shape(handle)
+        coordinates = required_array(handle, "mesh", "toroidal")
+        if (coordinates.shape != (sectors * (nodes_per_sector - 1) + 1,)
+                or not _finite(coordinates) or np.any(np.diff(coordinates) <= 0)):
+            raise ComparisonError(f"invalid mesh/toroidal coordinates in {path}")
     return values
+
+
+def _is_toroidal(handle: h5py.File) -> bool:
+    key = "simulation_parameters/Ndim"
+    return key in handle and required_scalar(handle, "simulation_parameters", "Ndim") == 3
+
+
+def _toroidal_shape(handle: h5py.File) -> tuple[int, int]:
+    group = "simulation_parameters/numerics"
+    sectors = required_scalar(handle, group, "Number_of_elements_in_the_toroidal_direction")
+    degree = required_scalar(handle, group, "Polynomial_degree_in_the_toroidal_direction")
+    planes = required_scalar(handle, "mesh", "Nnodes_toroidal")
+    if (type(sectors) is not int or type(degree) is not int or min(sectors, degree) < 1
+            or planes != sectors * degree + 1):
+        raise ComparisonError(f"inconsistent toroidal mesh counts in {handle.filename}")
+    return sectors, degree + 1
+
+
+def _validate_toroidal_state(handle: h5py.File, state: np.ndarray) -> None:
+    if not _finite(state):
+        raise ComparisonError(f"non-finite 3D state in {handle.filename}")
+    density = state[..., 0]
+    logarithmic = optional_array(handle, "simulation_parameters/switches", "logrho")
+    if logarithmic is not None and logarithmic.item():
+        density = np.exp(density)
+    if np.any(density <= 0):
+        raise ComparisonError(f"nonpositive 3D density in {handle.filename}")
+    if state.shape[-1] == 4:
+        ion_thermal_energy = state[..., 2] - 0.5 * state[..., 1]**2 / density
+        if np.any(ion_thermal_energy <= 0) or np.any(state[..., 3] <= 0):
+            raise ComparisonError(f"nonpositive 3D temperature in {handle.filename}")
 
 
 def numeric_comparison(
@@ -242,12 +286,19 @@ def compare_mesh(
 ) -> dict[str, Any]:
     """Compare mesh coordinates and connectivity in storage order."""
     connectivity = {}
-    for name in ("T", "Tlin", "Tb", "F", "intfaces", "extfaces", "Ndim", "elemType",
-                 "Nnodes", "Nelems", "Nnodesperelem", "Nnodesperface", "Nfaces", "Nintfaces", "Nextfaces"):
+    toroidal = _is_toroidal(reference) or _is_toroidal(candidate)
+    names = ("T", "Tlin", "Tb", "F", "intfaces", "extfaces", "Ndim", "elemType",
+             "Nnodes", "Nelems", "Nnodesperelem", "Nnodesperface", "Nfaces", "Nintfaces", "Nextfaces")
+    if toroidal:
+        names += ("boundaryFlag", "periodic_faces", "Ndir", "Nnodes_toroidal")
+    for name in names:
         details = _compare_connectivity(reference, candidate, name)
         if details is None:
             continue
         connectivity[name] = details
+    if toroidal and _is_toroidal(reference) and _is_toroidal(candidate):
+        connectivity["toroidal"] = _compare_coordinates(reference, candidate, tolerances, name="toroidal")
+        connectivity["toroidal_shape"] = {"passed": _toroidal_shape(reference) == _toroidal_shape(candidate)}
 
     coordinates = _compare_coordinates(reference, candidate, tolerances)
     report = {
@@ -301,9 +352,10 @@ def _compare_coordinates(
     reference: h5py.File,
     candidate: h5py.File,
     tolerances: dict[str, Any],
+    *, name: str = "X",
 ) -> dict[str, Any]:
-    first = required_array(reference, "mesh", "X")
-    second = required_array(candidate, "mesh", "X")
+    first = required_array(reference, "mesh", name)
+    second = required_array(candidate, "mesh", name)
     finite = _finite(first) and _finite(second)
     same_shape = first.shape == second.shape
     maximum_error = (
@@ -414,7 +466,23 @@ def read_solution_field(
     nodes_per_element = int(
         required_scalar(handle, "mesh", "Nnodesperelem")
     )
-    if name == "u":
+    if _is_toroidal(handle):
+        sectors, nodes_per_sector = _toroidal_shape(handle)
+        if name == "u":
+            shape = (sectors * element_count, nodes_per_element * nodes_per_sector, equation_count)
+        elif name == "q":
+            shape = (sectors * element_count, nodes_per_element * nodes_per_sector, equation_count, 3)
+        else:
+            faces = int(required_scalar(handle, "mesh", "Nfaces"))
+            dirichlet = int(required_scalar(handle, "mesh", "Ndir"))
+            nodes_per_face = int(required_scalar(handle, "mesh", "Nnodesperface"))
+            if not 0 <= dirichlet <= faces:
+                raise ComparisonError(f"invalid mesh/Ndir in {handle.filename}")
+            # Each sector stores its cap traces, then the lateral traces.
+            cap_nodes = element_count * nodes_per_element
+            lateral_nodes = (faces - dirichlet) * nodes_per_face * nodes_per_sector
+            shape = (sectors, cap_nodes + lateral_nodes, equation_count)
+    elif name == "u":
         shape = (element_count, nodes_per_element, equation_count)
     elif name == "q":
         dimension = int(required_scalar(handle, "mesh", "Ndim"))
@@ -605,13 +673,13 @@ def _exact_comparison(
 
 def check_output_contract(path, directory, model, provenance, overrides):
     """Check the requested model, build provenance and explicit feature switches."""
-    from .config import MODELS
+    from .config import MODELS, solver_dimension
     from .parameters import read_selected_input_values
 
     names = {"impurity_radiation", "transport_1d", "neutral_wall_sources_in_elements",
              "neutral_perpendicular_diffusion", "neutralp_lambda", "neutral_flux_limiter_mode",
              "neutral_flux_limiter_tn_source", "neutral_flux_limiter_tn_ev", "compute_from_flux",
-             "re_n", "re_n_pump", "flux_limiter", "c_fli", "c_fle",
+             "re_n", "re_n_pump", "ohmicsrc", "flux_limiter", "c_fli", "c_fle",
              "t_fluxlim_maxi", "t_fluxlim_maxe", "core_heat_conduction_mode",
              "bohm_momentum_always_include_diffusion", "field_direction_from_element_flux",
              "align_mesh", "gradient_spacing_ratio", "mesh_size_max", "check_neutral_positivity",
@@ -619,7 +687,7 @@ def check_output_contract(path, directory, model, provenance, overrides):
     overrides = {**read_selected_input_values(directory / "param.txt", names),
                  **{key.lower(): value for key, value in overrides.items()}}
     label, equations = MODELS[model]
-    expected = {"simulation_parameters/model": label, "simulation_parameters/Ndim": 2,
+    expected = {"simulation_parameters/model": label, "simulation_parameters/Ndim": int(solver_dimension(model)[0]),
                 "simulation_parameters/Neq": len(equations),
                 "simulation_parameters/physics/conservative_variable_names": list(equations),
                 **{f"provenance/{key}": value for key, value in provenance.items()}}
@@ -642,7 +710,8 @@ def check_output_contract(path, directory, model, provenance, overrides):
         expected["simulation_parameters/physics/recycling_neutral"] = recycling
         expected["simulation_parameters/physics/recycling_neutral_pump"] = overrides.get("re_n_pump", recycling)
     if "compute_from_flux" in overrides:
-        expected["magnetic/jtor_source"] = "bicubic_psi" if overrides["compute_from_flux"] else "stored_hdf5"
+        jtor_source = "bicubic_psi" if overrides["compute_from_flux"] else "stored_hdf5"
+        expected["magnetic/jtor_source"] = "disabled" if overrides.get("ohmicsrc") is False else jtor_source
     if overrides.get("impurity_radiation") and (directory / "inputs/impurity_model.nml").is_file():
         impurity = read_selected_input_values(directory / "inputs/impurity_model.nml", {"impurity_names", "impurity_concentrations"})
         expected.update({f"simulation_parameters/physics/{name}": value for name, value in impurity.items()})

@@ -216,6 +216,17 @@ MODULE types
   ! Physical-variable column for the sound speed in the Ti/Te model.
   INTEGER, PARAMETER, PUBLIC :: pv_sound_speed = 9
 
+  TYPE Prescribed_state
+     LOGICAL :: active = .FALSE.
+     REAL*8 :: density = 0.d0
+     REAL*8 :: parallel_velocity = 0.d0
+     REAL*8 :: ion_temperature = 0.d0
+     REAL*8 :: electron_temperature = 0.d0
+     REAL*8 :: neutral_density = -1.d0
+     REAL*8 :: neutral_parallel_flux = 0.d0
+     REAL*8 :: k = -1.d0
+  END TYPE Prescribed_state
+
   TYPE Physics_type
      INTEGER                   :: neq ! Number of equations
      INTEGER                   :: npv ! Number of physical variables
@@ -230,6 +241,9 @@ MODULE types
      REAL*8                    :: dfcoef ! Constant related to the diamagnetic drift velocity
      REAL*8                    :: dexbcoef ! Constant related to the ExB drift velocity
      INTEGER*4                 :: bcflags(1:10) ! Set the correspondence between mesh boundary flag (Mesh%boundaryFlag) and the boundary condition
+     TYPE(Prescribed_state) :: initial_state
+     REAL*8 :: initial_flux_gaussian_width = 0.d0 ! Standard deviation in axis-to-LCFS normalized poloidal flux
+     TYPE(Prescribed_state) :: weak_boundary_state(10) ! Indexed by mesh boundary tag
      REAL*8                    :: diagsource(1:10) ! Diagonal implicit sources
      CHARACTER(LEN=20), POINTER:: phyVarNam(:) => NULL() ! Names of the physical variables (set in initPhys)
      CHARACTER(LEN=20), POINTER:: conVarNam(:) => NULL() ! Names of the conservative variables (set in initPhys)

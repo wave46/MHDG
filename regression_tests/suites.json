@@ -3,16 +3,16 @@
   "defaults": {"case": "diverted_case", "layout": "mpi4_omp4"},
   "profiles": {
     "routine": {
-      "description": "Diverted production warm solution and short adaptive/source golden",
-      "checks": [{"suite": "warm"}, {"suite": "adaptive"}]
+      "description": "Diverted 2D and 3D warm goldens and short adaptive/source golden",
+      "checks": [{"suite": "warm"}, {"suite": "adaptive"}, {"suite": "warm_3d"}]
     },
     "routine-extended": {
-      "description": "Diverted short feature goldens and adaptive detailed diagnostics",
+      "description": "Routine checks, short feature goldens, and 3D cold layout comparisons",
+      "include": ["routine"],
       "checks": [
-        {"suite": "warm"}, {"suite": "adaptive"},
         {"suite": "neutral_short"}, {"suite": "impurity_short"},
         {"suite": "moving_equilibrium_short"}, {"suite": "moving_equilibrium_parallel"},
-        {"suite": "diffusion_recovery"}, {"suite": "adaptive_aligned"}
+        {"suite": "diffusion_recovery"}, {"suite": "adaptive_aligned"}, {"suite": "cold_3d"}
       ]
     },
     "full": {
@@ -75,6 +75,22 @@
     "warm": {
       "description": "Transport-off warm baseline: convergence and own golden",
       "workflows": ["baseline_warm"]
+    },
+    "warm_3d": {
+      "description": "Diverted NGammaTiTe 3D restart, converged implicit step and golden",
+      "case": "diverted_case",
+      "workflows": ["warm_3d"],
+      "layouts": ["mpi4_omp4"]
+    },
+    "cold_3d": {
+      "description": "Diverted 3D cold starts across serial, MPI and hybrid layouts",
+      "case": "diverted_case",
+      "workflows": ["cold_3d_ngamma", "cold_3d_ngammatite"],
+      "layouts": ["serial_omp1", "mpi4_omp1", "mpi4_omp4"],
+      "relations": ["all_pairs"],
+      "reference_comparisons": false,
+      "tolerance_profile": "race_step",
+      "layout_comparison_policy": "fixed_hdf5"
     },
     "bootstrap": {
       "description": "Full three-stage adaptive bootstrap with stage acceptance and final golden",

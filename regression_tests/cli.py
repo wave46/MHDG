@@ -103,6 +103,7 @@ def parser() -> argparse.ArgumentParser:
     refresh.add_argument("--bootstrap-bundle", type=Path, help="limited bundle to use for the new moving references")
     refresh.add_argument("--workspace", required=True, type=Path)
     refresh.add_argument("--jobs", type=_positive_integer)
+    refresh.add_argument("--recipe", help="run a named subset of this case's golden producers and checks")
     continuation = command("continue", "Continue validation using completed producers and a new build.", parent=actions, settings=True)
     continuation.add_argument("workspace", type=Path)
     continuation.add_argument("--rerun", action="append", required=True, metavar="WORKFLOW",
@@ -225,7 +226,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                                      bootstrap_bundle=args.bootstrap_bundle)
             if not values.get("MHDG_REGRESSION_DATA_ROOT"):
                 raise BundleError("no source bundle selected; pass --bundle DIR or set defaults.bundles")
-            path, report = golden.refresh(args.case, values, args.workspace, args.jobs)
+            path, report = golden.refresh(args.case, values, args.workspace, args.jobs, recipe=args.recipe)
             reporting.golden_review(path, report)
         elif args.action == "continue":
             from .golden_continue import continue_refresh

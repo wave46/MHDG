@@ -41,6 +41,42 @@ def files(tmp_path):
     return reference, candidate
 
 
+def test_toroidal_fixed_comparison_checks_extruded_state_and_trace(files):
+    reference, candidate = files
+    with h5py.File(reference, "r+") as handle:
+        mesh = handle["mesh"]
+        numerics = handle.require_group("simulation_parameters/numerics")
+        dimension = "simulation_parameters/Ndim"
+        if dimension in handle:
+            handle[dimension][...] = 3
+        else:
+            handle[dimension] = 3
+        numerics["Number_of_elements_in_the_toroidal_direction"] = 2
+        numerics["Polynomial_degree_in_the_toroidal_direction"] = 1
+        for name, value in {
+            "Ndir": 0, "Nnodes_toroidal": 3, "toroidal": [0., .3, .6],
+            "periodic_faces": np.zeros(mesh["Nextfaces"][0], dtype=int),
+        }.items():
+            mesh[name] = value
+        volume_nodes = 4 * mesh["Nelems"][0] * mesh["Nnodesperelem"][0]
+        trace_nodes = 2 * (mesh["Nelems"][0] * mesh["Nnodesperelem"][0]
+                           + 2 * mesh["Nfaces"][0] * mesh["Nnodesperface"][0])
+        equations = int(np.asarray(handle["simulation_parameters/Neq"]).item())
+        for name, size in (("u", volume_nodes), ("q", 3 * volume_nodes), ("u_tilde", trace_nodes)):
+            del handle[f"solution/{name}"]
+            handle[f"solution/{name}"] = np.ones(size * equations)
+    shutil.copyfile(reference, candidate)
+    assert validate_solution_file(reference) == []
+    assert compare_hdf5_files(reference, candidate, TOLERANCES)["status"] == "passed"
+    with h5py.File(candidate, "r+") as handle:
+        handle["mesh/toroidal"][1] = .31
+    assert "mesh/toroidal" in compare_hdf5_files(reference, candidate, TOLERANCES)["failures"][0]
+    with h5py.File(candidate, "r+") as handle:
+        del handle["solution/u_tilde"]
+        handle["solution/u_tilde"] = np.ones((trace_nodes - 1) * equations)
+    assert "solution/u_tilde size is inconsistent" in validate_solution_file(candidate)[0]
+
+
 @pytest.mark.parametrize("wrong_dataset,wrong_value", [
     (None, None),
     ("switches/flux_limiter", 0),
@@ -88,6 +124,16 @@ def test_disabled_heat_limiter_does_not_require_saved_inactive_coefficients(tmp_
     (tmp_path / "param.txt").write_text("&SWITCH_LST\n flux_limiter=.false.\n/\n&PHYS_LST\n c_fli=0.2\n/\n")
     with h5py.File(candidate, "r+") as handle:
         handle["simulation_parameters/switches/flux_limiter"] = 0
+    assert check_output_contract(candidate, tmp_path, "NGammaTiTeNeutral", {}, {})["status"] == "passed"
+
+
+def test_stored_field_with_ohmic_heating_off_expects_disabled_toroidal_current(tmp_path):
+    candidate = tmp_path / "candidate.h5"
+    write_solver_output(path=candidate)
+    (tmp_path / "param.txt").write_text(
+        "&SWITCH_LST\n ohmicsrc=.false.\n/\n&INPUT_LST\n compute_from_flux=.false.\n/\n")
+    with h5py.File(candidate, "r+") as handle:
+        handle["magnetic/jtor_source"][...] = "disabled"
     assert check_output_contract(candidate, tmp_path, "NGammaTiTeNeutral", {}, {})["status"] == "passed"
 
 

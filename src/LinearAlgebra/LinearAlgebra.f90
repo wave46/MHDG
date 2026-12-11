@@ -358,8 +358,8 @@ CONTAINS
   !*******************************************
   ! Tensor sum for integers
   !*******************************************
-  FUNCTION TensorSumInt(Vl, Vr) RESULT(Tens)
-    INTEGER, DIMENSION(:)                  :: Vl, Vr
+  PURE FUNCTION TensorSumInt(Vl, Vr) RESULT(Tens)
+    INTEGER, DIMENSION(:), INTENT(IN)      :: Vl, Vr
     INTEGER, DIMENSION(SIZE(Vl), SIZE(Vr)) :: Tens
 
     INTEGER :: i, j, Nl, Nr

@@ -743,9 +743,18 @@ CONTAINS
      INTEGER, ALLOCATABLE, INTENT(OUT) :: wall_faces(:, :)
      INTEGER :: i, index, nwall
      INTEGER, ALLOCATABLE :: all_faces(:, :), keep_face(:)
+     LOGICAL :: physical_wall_face(Mesh%Nextfaces)
+     INTEGER, PARAMETER :: core_cutout_tag = 8 ! Tb_IN
 #ifdef PARALL
      INTEGER :: ierr
+#endif
 
+     physical_wall_face = .TRUE.
+     IF (ALLOCATED(Mesh%periodic_faces)) physical_wall_face = Mesh%periodic_faces == 0
+     ! The inner core cutout is a solver boundary outside the physical-wall search.
+     physical_wall_face = physical_wall_face .AND. Mesh%boundaryFlag /= core_cutout_tag
+
+#ifdef PARALL
      ALLOCATE(wall_coordinates(Mesh%Nno_glob, 2))
      ALLOCATE(all_faces(Mesh%Nextfaces_glob, Mesh%Nnodesperface))
      ALLOCATE(keep_face(Mesh%Nextfaces_glob))
@@ -760,10 +769,10 @@ CONTAINS
      ENDDO
      DO i = 1, Mesh%Nextfaces
         IF (Mesh%ghostFaces(Mesh%Nintfaces + i) /= 0) CYCLE
+        IF (.NOT. physical_wall_face(i)) CYCLE
         index = Mesh%loc2glob_fa(Mesh%Nintfaces + i) - Mesh%Nintfaces_glob
         all_faces(index, :) = Mesh%loc2glob_nodes(Mesh%Tb(i, :))
-        IF (.NOT. ALLOCATED(Mesh%periodic_faces) .OR. &
-             Mesh%periodic_faces(i) == 0) keep_face(index) = 1
+        keep_face(index) = 1
      ENDDO
      CALL MPI_ALLREDUCE(MPI_IN_PLACE, wall_coordinates, SIZE(wall_coordinates), &
           MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
@@ -777,10 +786,7 @@ CONTAINS
      ALLOCATE(keep_face(Mesh%Nextfaces))
      wall_coordinates = Mesh%X(:, 1:2)
      all_faces = Mesh%Tb
-     keep_face = 1
-     IF (ALLOCATED(Mesh%periodic_faces)) THEN
-        WHERE (Mesh%periodic_faces /= 0) keep_face = 0
-     ENDIF
+     keep_face = MERGE(1, 0, physical_wall_face)
 #endif
      nwall = COUNT(keep_face == 1)
      ALLOCATE(wall_faces(nwall, Mesh%Nnodesperface))

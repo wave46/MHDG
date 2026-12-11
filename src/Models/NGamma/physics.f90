@@ -22,7 +22,9 @@ CONTAINS
     ! number of equation of the problem
     phys%Neq = 2
 #ifdef NEUTRAL
-    phys%Neq = 3
+    phys%idx_rhon_eq = 3
+    phys%idx_rhon_pv = 4
+    phys%Neq = phys%idx_rhon_eq
 #endif
 
     ! number of physical variables
@@ -155,19 +157,21 @@ CONTAINS
   ! ******************************
   ! Split diffusion terms
   ! ******************************
-  SUBROUTINE compute_W2(U,W2)
+  SUBROUTINE compute_W2(U,W2,diff_n,diff_u)
     REAL*8, INTENT(IN) :: U(:)
-    REAL*8             :: W2(:)
+    REAL*8, INTENT(IN) :: diff_n, diff_u
+    REAL*8, INTENT(OUT) :: W2(:)
     W2 = 0.
-    W2(1) = (phys%diff_n-phys%diff_u)*U(2)/U(1)
+    W2(1) = (diff_n-diff_u)*U(2)/U(1)
   END SUBROUTINE compute_W2
 
-  SUBROUTINE compute_dW2_dU(U,res)
+  SUBROUTINE compute_dW2_dU(U,dW2_dU,diff_n,diff_u)
     REAL*8, INTENT(IN) :: U(:)
-    REAL*8             :: res(:,:)
-    res = 0.
-    res(1,1) = -U(2)*(phys%diff_n-phys%diff_u)/(U(1)**2)
-    res(1,2) = 1.*(phys%diff_n-phys%diff_u)/U(1)
+    REAL*8, INTENT(IN) :: diff_n, diff_u
+    REAL*8, INTENT(OUT) :: dW2_dU(:,:)
+    dW2_dU = 0.
+    dW2_dU(1,1) = -U(2)*(diff_n-diff_u)/(U(1)**2)
+    dW2_dU(1,2) = (diff_n-diff_u)/U(1)
   END SUBROUTINE compute_dW2_dU
 
   SUBROUTINE jacobianMatrices(U, A)
@@ -221,9 +225,8 @@ CONTAINS
   !*****************************************
   ! Set the perpendicular diffusion
   !****************************************
-  SUBROUTINE setLocalDiff(xy, u, d_iso, d_ani, Bmod)
+  SUBROUTINE setLocalDiff(xy, u, d_iso, d_ani)
     REAL*8, INTENT(in)  :: xy(:, :)
-    REAL*8, INTENT(in)  :: Bmod(:)
     REAL*8, INTENT(in)  :: u(:,:)
     REAL*8, INTENT(out) :: d_iso(:, :, :), d_ani(:, :, :)
     REAL*8              :: iperdiff(SIZE(xy, 1))
@@ -446,7 +449,7 @@ CONTAINS
 #else
     REAL*8              :: tau_aux(2),diff_iso(2,2,1),diff_ani(2,2,1)
 #endif
-    REAL*8              :: bn, bnorm,xyd(1,SIZE(xy)),uu(1,SIZE(uc)),bmod_d(1)
+    REAL*8              :: bn, bnorm,xyd(1,SIZE(xy)),uu(1,SIZE(uc))
 
 
     ndim = SIZE(n)
@@ -454,9 +457,7 @@ CONTAINS
     bnorm = NORM2(b(1:ndim))
     xyd(1,:) = xy(:)
     uu(1,:) = uc(:)
-    bmod_d = bmod
-
-    CALL setLocalDiff(xyd, uu, diff_iso, diff_ani, bmod_d)
+    CALL setLocalDiff(xyd, uu, diff_iso, diff_ani)
 
 
     !    write(6,*) "diff_iso", diff_iso(1,1,1),diff_iso(2,2,1),diff_iso(3,3,1), " phys%diff_n ", phys%diff_n, " phys%diff_u ",phys%diff_u,  " phys%diff_nn ",phys%diff_nn

@@ -12,7 +12,7 @@ PROGRAM test_stabilization_values
   REAL*8 :: u(1,5),b(3),n(ndim),xy(2),diffusion(5,5)
   REAL*8 :: tau(5,5),expected(5,5),original(5,5)
   REAL*8, ALLOCATABLE :: up(:,:)
-  REAL*8 :: advective,bn,length_factor,geometry
+  REAL*8 :: advective,bn,length_factor,heat_length_factor,geometry
   INTEGER :: i,checks
 
   CALL set_model_layout()
@@ -27,6 +27,7 @@ PROGRAM test_stabilization_values
   b=[.2d0,.4d0,SQRT(.8d0)];n=0.d0;n(1:2)=[.6d0,.8d0]
   xy=[2.1d0,-.3d0]
   length_factor=refElPol%ndeg/Mesh%elemSize(1)
+  heat_length_factor=length_factor
   diffusion=0.d0
   DO i=1,5
     diffusion(i,i)=.1d0*i
@@ -116,7 +117,7 @@ CONTAINS
     DO i=1,5
       expected(i,i)=advective+diffusion(i,i)*length_factor
     ENDDO
-    geometry=ABS(bn)*NORM2(b(1:ndim))*length_factor/state(1)
+    geometry=ABS(bn)*NORM2(b(1:ndim))*heat_length_factor/state(1)
     expected(3,3)=expected(3,3)+geometry*phys%diff_pari*MIN(up(1,7),phys%T_fluxlim_maxi)**2.5d0
     expected(4,4)=expected(4,4)+geometry*phys%diff_pare*MIN(up(1,8),phys%T_fluxlim_maxe)**2.5d0
     switch%flux_limiter=.FALSE.
@@ -132,16 +133,29 @@ CONTAINS
 
 #ifdef TOR3D
   SUBROUTINE check_toroidal_faces()
+    REAL*8 :: tau_at_original_angle(5,5)
+
     refElTor%ndeg=2;numer%ntor=8;numer%tmax=4.d0
     n=[0.d0,0.d0,1.d0]
-    length_factor=2.d0/(xy(1)*.5d0)
+    heat_length_factor=16.d0/xy(1)
     CALL check_state([.8d0,-.15d0,1.6d0,2.2d0,.1d0])
     n=-n
     CALL check_state([.8d0,-.15d0,1.6d0,2.2d0,.1d0])
-    ! All rows, including neutrals, scale with the toroidal cell length.
-    numer%ntor=16;length_factor=2.d0/(xy(1)*.25d0)
+    tau_at_original_angle=tau
+    numer%tmax=2.d0
     CALL check_state([.8d0,-.15d0,1.6d0,2.2d0,.1d0])
-    xy(1)=2.d0*xy(1);length_factor=2.d0/(xy(1)*.25d0)
+    IF (ANY(tau/=tau_at_original_angle)) ERROR STOP 'toroidal end-face tau depends on tmax'
+    checks=checks+1
+    ! Changing the sector count or radius changes only the parallel heat factor.
+    numer%ntor=16
+    heat_length_factor=32.d0/xy(1)
+    CALL check_state([.8d0,-.15d0,1.6d0,2.2d0,.1d0])
+    xy(1)=2.d0*xy(1)
+    heat_length_factor=32.d0/xy(1)
+    CALL check_state([.8d0,-.15d0,1.6d0,2.2d0,.1d0])
+    ! Cross-field stabilization uses the poloidal mesh scale on the end faces.
+    Mesh%elemSize=2.d0*Mesh%elemSize
+    length_factor=refElPol%ndeg/Mesh%elemSize(1)
     CALL check_state([.8d0,-.15d0,1.6d0,2.2d0,.1d0])
   END SUBROUTINE check_toroidal_faces
 #endif

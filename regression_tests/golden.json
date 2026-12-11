@@ -9,6 +9,13 @@
       "checks": ["warm", "transport", "transport_parallel", "neutralgamma", "initialization"]
     },
     "diverted_case": {
+      "recipes": {
+        "3d": {
+          "inputs": {"axisymmetric_3d_parameters": "cases/inputs/param_axisymmetric_3d.txt"},
+          "producers": ["bootstrap_3d", "warm_3d"],
+          "checks": ["warm_3d"]
+        }
+      },
       "producers": [
         "bootstrap_adaptive", "baseline_warm", "newton_absolute", "newton_incremental",
         "transport", "transport_short", "stored_field",

@@ -12,6 +12,7 @@ MODULE initialization
   USE physics
   USE MPI_OMP
   USE LinearAlgebra, ONLY: col,tensorProduct,solve_linear_system
+  USE magnetic_geometry_state, ONLY: magnetic_equilibrium, magnetic_geometry_cache
 
 
   IMPLICIT NONE
@@ -27,6 +28,12 @@ CONTAINS
     REAL,INTENT(out) :: dt
 
     CALL initPhys()
+    IF (phys%initial_state%active .OR. ANY(phys%weak_boundary_state%active)) THEN
+       IF (switch%testcase < 50) ERROR STOP 'Prescribed states are available for physical testcases (50 and above)'
+       IF (simpar%model /= 'N-Gamma' .AND. simpar%model /= 'N-Gamma-Neutral' .AND. &
+            INDEX(simpar%model, 'N-Gamma-Ti-Te') /= 1) &
+            ERROR STOP 'Prescribed states require an NGamma or NGammaTiTe model'
+    ENDIF
     IF (ALLOCATED(adapt%gradient_fields)) CALL initialize_gradient_fields(adapt%gradient_fields)
 
     ! the time is set to zero here but in case of a restart this value is
@@ -264,30 +271,90 @@ CONTAINS
     sol%q = 0.
     sol%u_tilde0 = 0.
 
-    IF (switch%init.EQ.1) THEN
-       ! The solution is intialized in each node to the analytical solution
-       IF (MPIvar%glob_id .EQ. 0) THEN
-          IF (utils%printint > 0) THEN
-             WRITE (6, *) '*      Initializing analytical solution         *'
-          END IF
-       ENDIF
+    IF (phys%initial_flux_gaussian_width > 0.d0) THEN
+       CALL initialize_flux_gaussian()
+    ELSE IF (phys%initial_state%active) THEN
+       CALL initialize_prescribed_state()
+    ELSE IF (switch%init == 1) THEN
+       IF (MPIvar%glob_id == 0 .AND. utils%printint > 0) &
+            WRITE (6, *) '*      Initializing analytical solution         *'
        CALL init_sol_analytic()
-    ELSEIF (switch%init.EQ.2) THEN
-       ! The solution is intialized in each node to the analytical solution
-       IF (MPIvar%glob_id .EQ. 0) THEN
-          IF (utils%printint > 0) THEN
-             WRITE (6, *) '* Initializing the solution with L2 projection  *'
-          END IF
-       ENDIF
+    ELSE IF (switch%init == 2) THEN
+       IF (MPIvar%glob_id == 0 .AND. utils%printint > 0) &
+            WRITE (6, *) '* Initializing the solution with L2 projection  *'
        CALL init_sol_l2proj()
     ELSE
-       WRITE(6,*) "Wrong initialization type. STOP."
+       WRITE (6, *) 'Wrong initialization type. STOP.'
        STOP
     ENDIF
     ! Extract the face solution from the elemental one
     CALL extractFaceSolution()
 
   CONTAINS
+
+    SUBROUTINE initialize_prescribed_state()
+      REAL*8 :: state(1,Neq)
+      INTEGER :: equation
+
+      CALL prescribe_state(state, phys%initial_state)
+      DO equation = 1, Neq
+         sol%u(equation::Neq) = state(1,equation)
+      END DO
+    END SUBROUTINE initialize_prescribed_state
+
+    SUBROUTINE initialize_flux_gaussian()
+      TYPE(Prescribed_state) :: local_state
+      REAL*8, ALLOCATABLE :: state(:,:), gradient(:,:,:)
+      REAL*8 :: u(1,Neq), psi, dpsi_dr, dpsi_dz, span, scaled_flux, factor
+      REAL*8 :: profile_gradient(2), derivative_wrt_log_profile(Neq), ion_thermal_energy
+      INTEGER :: inode, iel, poloidal_element, local_node, first, nodes_per_poloidal_element
+
+      IF (.NOT. magnetic_geometry_cache%is_initialized) &
+           ERROR STOP 'INITIAL_STATE_LST: flux_gaussian_width requires a grid equilibrium with a magnetic axis and LCFS'
+
+      span = magnetic_equilibrium%psi_lcfs - magnetic_equilibrium%psi_axis
+      nodes_per_poloidal_element = refElPol%Nnodes2D
+      ALLOCATE(state(Neq,Mesh%Nnodes), gradient(Ndim,Neq,Mesh%Nnodes))
+      gradient = 0.d0
+
+      DO inode = 1, Mesh%Nnodes
+         CALL magnetic_equilibrium%evaluate_flux(Mesh%X(inode,1), Mesh%X(inode,2), psi, dpsi_dr, dpsi_dz)
+         scaled_flux = ((psi - magnetic_equilibrium%psi_axis)/span)/phys%initial_flux_gaussian_width
+         factor = EXP(-0.5d0*scaled_flux**2)
+         IF (factor <= TINY(1.d0)) ERROR STOP 'INITIAL_STATE_LST: flux_gaussian_width is too small on this mesh'
+         profile_gradient = -scaled_flux*([dpsi_dr,dpsi_dz]/span)/phys%initial_flux_gaussian_width
+
+         local_state = phys%initial_state
+         local_state%density = local_state%density*factor
+         local_state%ion_temperature = local_state%ion_temperature*factor
+         local_state%electron_temperature = local_state%electron_temperature*factor
+         CALL prescribe_state(u, local_state)
+         state(:,inode) = u(1,:)
+
+         derivative_wrt_log_profile = 0.d0
+         derivative_wrt_log_profile(1:2) = u(1,1:2)
+#ifdef TEMPERATURE
+         ! Ion kinetic energy follows density. The thermal energies follow density times temperature.
+         ion_thermal_energy = local_state%density*1.5d0*phys%Mref*local_state%ion_temperature
+         derivative_wrt_log_profile(3) = u(1,3) + ion_thermal_energy
+         derivative_wrt_log_profile(4) = 2.d0*u(1,4)
+#else
+         IF (switch%logrho) derivative_wrt_log_profile(1) = 1.d0
+#endif
+         gradient(1:2,:,inode) = tensorProduct(profile_gradient, derivative_wrt_log_profile)
+      END DO
+
+      ! Use the same poloidal profile at every toroidal node of each prism.
+      DO iel = 1, Nel
+         poloidal_element = MOD(iel - 1, Mesh%Nelems) + 1
+         DO local_node = 1, Np
+            inode = Mesh%T(poloidal_element, MOD(local_node - 1, nodes_per_poloidal_element) + 1)
+            first = ((iel - 1)*Np + local_node - 1)*Neq
+            sol%u(first+1:first+Neq) = state(:,inode)
+            sol%q(first*Ndim+1:(first+Neq)*Ndim) = RESHAPE(gradient(:,:,inode), [Ndim*Neq])
+         END DO
+      END DO
+    END SUBROUTINE initialize_flux_gaussian
     !***********************************************************
     ! Initialization of the solution using the analytic solution
     !***********************************************************
@@ -524,6 +591,40 @@ CONTAINS
 
   ENDSUBROUTINE init_sol
 
+  SUBROUTINE check_prescribed_state_boundaries()
+    INTEGER :: tag
+
+    ! Startup calls this with the full mesh on each rank, before partitioning.
+    DO tag = 1, SIZE(phys%weak_boundary_state)
+       IF (.NOT. phys%weak_boundary_state(tag)%active) CYCLE
+       IF (ANY(Mesh%boundaryFlag == tag)) CYCLE
+       IF (MPIvar%glob_id == 0) WRITE (6, '(A,I0)') 'BOUNDARY_STATE_LST - boundary tag absent from the mesh: ', tag
+       STOP 1
+    END DO
+  END SUBROUTINE check_prescribed_state_boundaries
+
+  SUBROUTINE prescribe_state(u, state)
+    REAL*8, INTENT(OUT) :: u(:,:)
+    TYPE(Prescribed_state), INTENT(IN) :: state
+    REAL*8 :: primitive(1,phys%npv), conservative(1,phys%Neq)
+    INTEGER :: equation
+
+    primitive = 0.d0
+    primitive(1,1) = state%density
+    primitive(1,2) = state%parallel_velocity
+#ifdef TEMPERATURE
+    primitive(1,3) = 1.5d0*phys%Mref*state%ion_temperature + 0.5d0*state%parallel_velocity**2
+    primitive(1,4) = 1.5d0*phys%Mref*state%electron_temperature
+#endif
+    IF (phys%idx_rhon_pv > 0) primitive(1,phys%idx_rhon_pv) = state%neutral_density
+    IF (phys%idx_un_pv > 0) primitive(1,phys%idx_un_pv) = state%neutral_parallel_flux/state%neutral_density
+    IF (phys%idx_k_pv > 0) primitive(1,phys%idx_k_pv) = state%k
+    CALL phys2cons(primitive, conservative)
+    DO equation = 1, phys%Neq
+       u(:,equation) = conservative(1,equation)
+    END DO
+  END SUBROUTINE prescribe_state
+
   !***************************************************************
   ! Extract face solution: routine to define a nodal face solution
   ! equal to the elemental solution at face nodes
@@ -597,7 +698,7 @@ CONTAINS
           ifa = Mesh%intfaces(iFace,2)
           iElem = (itor - 1)*N2D+iel
           ind_ue = (iElem - 1)*Np + ind3
-          u_tilde(c + indl,:) = u(ind_ue(refElTor%faceNodes3(ifa,:)),:)
+          CALL copy_lateral_trace()
           c = c + Nfl
        END DO
 
@@ -608,7 +709,7 @@ CONTAINS
           IF (.NOT. Mesh%Fdir(iel,ifa)) THEN
              iElem = (itor - 1)*N2D+iel
              ind_ue = (iElem - 1)*Np + ind3
-             u_tilde(c + indl,:) = u(ind_ue(refElTor%faceNodes3(ifa,:)),:)
+             CALL copy_lateral_trace()
              c = c + Nfl
           END IF
        END DO
@@ -629,6 +730,28 @@ CONTAINS
     sol%u_tilde = RESHAPE(TRANSPOSE(u_tilde),(/nut*neq/))
 
     DEALLOCATE (u,u_tilde)
+
+  CONTAINS
+
+    SUBROUTINE copy_lateral_trace()
+#ifdef PARALL
+      INTEGER :: plane, node, source_node
+
+      ! MPI trace storage uses the global face order, including for ghost faces.
+      IF (Mesh%flipFace(iel,ifa)) THEN
+         DO plane = 0, Np1Dtor - 1
+            DO node = 1, Np1Dpol
+               source_node = plane*Np1Dpol + Np1Dpol + 1 - node
+               u_tilde(c + plane*Np1Dpol + node,:) = u(ind_ue(refElTor%faceNodes3(ifa,source_node)),:)
+            END DO
+         END DO
+      ELSE
+#endif
+         u_tilde(c + indl,:) = u(ind_ue(refElTor%faceNodes3(ifa,:)),:)
+#ifdef PARALL
+      END IF
+#endif
+    END SUBROUTINE copy_lateral_trace
   END SUBROUTINE extractFaceSolution
 #else
   SUBROUTINE extractFaceSolution

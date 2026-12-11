@@ -209,6 +209,7 @@ CONTAINS
 #endif
 
 #ifdef TOR3D
+#ifdef PARALL
   SUBROUTINE exchangeSol()
     INTEGER, PARAMETER  :: etq = 100
     INTEGER            :: Neq, Nfl, Np2d, i, j, Fi, itor, N2d, Nfdir
@@ -225,18 +226,11 @@ CONTAINS
     INTEGER :: Ntorloc,auxel(refElPol%Nnodes2D*phys%neq),auxfl(phys%Neq*refElTor%Nfl)
     ! integer            :: perm(1:refElPol%Nfacenodes*phys%Neq)
 
-#ifdef PARALL
     IF (MPIvar%ntor .GT. 1) THEN
        ntorloc = numer%ntor/MPIvar%ntor + 1
-       !       ntorass = ntorloc-1
     ELSE
        ntorloc = numer%ntor
-       !       ntorass = ntorloc
     ENDIF
-#else
-    ntorloc = numer%ntor
-    ntorass = ntorloc
-#endif
     Neq = phys%Neq
     Nfl = refElTor%Nfl
     Np2D = refElPol%Nnodes2D
@@ -535,6 +529,7 @@ CONTAINS
     END IF
 
   END SUBROUTINE exchangeSol
+#endif
 #else
 #ifdef PARALL
   SUBROUTINE exchangeSol()
@@ -988,6 +983,123 @@ CONTAINS
 
   ENDSUBROUTINE gather_solution
 
+#ifdef TOR3D
+  SUBROUTINE solution_maps_3d(mesh_in, u_map, q_map, trace_map, volume_stride, trace_stride)
+    TYPE(Mesh_type), INTENT(IN) :: mesh_in
+    INTEGER, ALLOCATABLE, INTENT(OUT) :: u_map(:), q_map(:), trace_map(:)
+    INTEGER, INTENT(OUT) :: volume_stride, trace_stride
+    INTEGER :: volume_dofs, cap_dofs, face_dofs, local_caps, global_caps
+    INTEGER :: element, face, local_start, global_start, j
+
+    volume_dofs = phys%neq * refElTor%Nnodes3D
+    cap_dofs = phys%neq * mesh_in%Nnodesperelem
+    face_dofs = phys%neq * refElTor%Nfl
+    local_caps = mesh_in%Nelems * cap_dofs
+    global_caps = mesh_in%Nel_glob * cap_dofs
+    volume_stride = mesh_in%Nel_glob * volume_dofs
+    trace_stride = global_caps + (mesh_in%Nfa_glob - mesh_in%Ndir_glob) * face_dofs
+    ALLOCATE(u_map(volume_dofs * mesh_in%Nelems), q_map(3 * volume_dofs * mesh_in%Nelems))
+    ALLOCATE(trace_map(local_caps + face_dofs * mesh_in%ukf))
+
+    ! Each toroidal layer stores elemental caps followed by the lateral traces.
+    ! The mesh lists the eliminated strong Dirichlet faces last.
+    DO element = 1, mesh_in%Nelems
+       local_start = (element - 1) * volume_dofs
+       global_start = (mesh_in%loc2glob_el(element) - 1) * volume_dofs
+       u_map(local_start+1:local_start+volume_dofs) = [(global_start+j, j=1,volume_dofs)]
+       q_map(3*local_start+1:3*(local_start+volume_dofs)) = [(3*global_start+j, j=1,3*volume_dofs)]
+       local_start = (element - 1) * cap_dofs
+       global_start = (mesh_in%loc2glob_el(element) - 1) * cap_dofs
+       trace_map(local_start+1:local_start+cap_dofs) = [(global_start+j, j=1,cap_dofs)]
+    END DO
+    DO face = 1, mesh_in%ukf
+       local_start = local_caps + (face - 1) * face_dofs
+       global_start = global_caps + (mesh_in%loc2glob_fa(face) - 1) * face_dofs
+       trace_map(local_start+1:local_start+face_dofs) = [(global_start+j, j=1,face_dofs)]
+    END DO
+  END SUBROUTINE solution_maps_3d
+
+  SUBROUTINE gather_solution_3d(mesh_in, u_in, q_in, trace_in, u_glob, q_glob, trace_glob)
+    TYPE(Mesh_type), INTENT(IN) :: mesh_in
+    REAL*8, INTENT(IN) :: u_in(:), q_in(:), trace_in(:)
+    REAL*8, POINTER, INTENT(OUT) :: u_glob(:), q_glob(:), trace_glob(:)
+    INTEGER, ALLOCATABLE :: u_map(:), q_map(:), trace_map(:)
+    LOGICAL, ALLOCATABLE :: owned_u(:), owned_q(:), owned_trace(:)
+    INTEGER :: volume_stride, trace_stride, trace_padding
+    INTEGER :: volume_dofs, cap_dofs, face_dofs
+
+    ! The current splitter distributes the poloidal mesh over MPI_COMM_WORLD.
+    ! An independent toroidal partition needs a copy of the poloidal partition.
+    IF (MPIvar%ntor /= 1) ERROR STOP '3D solution output requires npartor=1 with the current mesh decomposition'
+
+    CALL solution_maps_3d(mesh_in, u_map, q_map, trace_map, volume_stride, trace_stride)
+    volume_dofs = phys%neq * refElTor%Nnodes3D
+    cap_dofs = phys%neq * mesh_in%Nnodesperelem
+    face_dofs = phys%neq * refElTor%Nfl
+    owned_u = RESHAPE(SPREAD(mesh_in%ghostElems == 0, 1, volume_dofs), [SIZE(u_map)])
+    owned_q = RESHAPE(SPREAD(mesh_in%ghostElems == 0, 1, 3 * volume_dofs), [SIZE(q_map)])
+    owned_trace = [RESHAPE(SPREAD(mesh_in%ghostElems == 0, 1, cap_dofs), [mesh_in%Nelems*cap_dofs]), &
+         RESHAPE(SPREAD(mesh_in%ghostFaces(1:mesh_in%ukf) == 0, 1, face_dofs), [mesh_in%ukf*face_dofs])]
+    ! Retain the serial checkpoint allocation for eliminated face entries.
+    trace_padding = numer%ntor * mesh_in%Ndir_glob * face_dofs
+    CALL gather_layers(u_in, u_map, owned_u, volume_stride, 0, u_glob)
+    CALL gather_layers(q_in, q_map, owned_q, 3 * volume_stride, 0, q_glob)
+    CALL gather_layers(trace_in, trace_map, owned_trace, trace_stride, trace_padding, trace_glob)
+  END SUBROUTINE gather_solution_3d
+
+  SUBROUTINE gather_layers(values, indices, owned, global_stride, padding, gathered)
+    REAL*8, INTENT(IN) :: values(:)
+    INTEGER, INTENT(IN) :: indices(:), global_stride, padding
+    LOGICAL, INTENT(IN) :: owned(:)
+    REAL*8, POINTER, INTENT(OUT) :: gathered(:)
+    INTEGER, ALLOCATABLE :: owned_indices(:)
+    INTEGER :: layer, global_offset, local_offset, local_stride, ierr
+
+    local_stride = SIZE(indices)
+    owned_indices = PACK(indices, owned)
+    ALLOCATE(gathered(numer%ntor * global_stride + padding))
+    gathered = 0.d0
+    DO layer = 1, numer%ntor
+       local_offset = (layer - 1) * local_stride
+       global_offset = (layer - 1) * global_stride
+       gathered(global_offset + owned_indices) = &
+            PACK(values(local_offset+1:local_offset+local_stride), owned)
+    END DO
+    CALL MPI_Allreduce(MPI_IN_PLACE, gathered, SIZE(gathered), MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
+  END SUBROUTINE gather_layers
+
+  SUBROUTINE distribute_solution_3d(mesh_in, u_glob, q_glob, trace_glob, u_local, q_local, trace_local)
+    TYPE(Mesh_type), INTENT(IN) :: mesh_in
+    REAL*8, INTENT(IN) :: u_glob(:), q_glob(:), trace_glob(:)
+    REAL*8, POINTER, INTENT(OUT) :: u_local(:), q_local(:), trace_local(:)
+    INTEGER, ALLOCATABLE :: u_map(:), q_map(:), trace_map(:)
+    INTEGER :: volume_stride, trace_stride, trace_padding
+
+    IF (MPIvar%ntor /= 1) ERROR STOP '3D solution restart requires npartor=1 with the current mesh decomposition'
+
+    CALL solution_maps_3d(mesh_in, u_map, q_map, trace_map, volume_stride, trace_stride)
+    trace_padding = numer%ntor * phys%neq * mesh_in%Ndir * refElTor%Nfl
+    CALL distribute_layers(u_glob, u_map, volume_stride, 0, u_local)
+    CALL distribute_layers(q_glob, q_map, 3 * volume_stride, 0, q_local)
+    CALL distribute_layers(trace_glob, trace_map, trace_stride, trace_padding, trace_local)
+  END SUBROUTINE distribute_solution_3d
+
+  SUBROUTINE distribute_layers(gathered, indices, global_stride, padding, values)
+    REAL*8, INTENT(IN) :: gathered(:)
+    INTEGER, INTENT(IN) :: indices(:), global_stride, padding
+    REAL*8, POINTER, INTENT(OUT) :: values(:)
+    INTEGER :: layer, local_offset, local_stride
+
+    local_stride = SIZE(indices)
+    ALLOCATE(values(numer%ntor * local_stride + padding))
+    values = 0.d0
+    DO layer = 1, numer%ntor
+       local_offset = (layer - 1) * local_stride
+       values(local_offset+1:local_offset+local_stride) = gathered((layer - 1) * global_stride + indices)
+    END DO
+  END SUBROUTINE distribute_layers
+#endif
+
   SUBROUTINE gather_connectivity(Mesh_in, connectivity_glob,allgather)
    
       TYPE(Mesh_type)                         :: Mesh_in
@@ -1080,36 +1192,43 @@ CONTAINS
     TYPE(Mesh_type)                         :: Mesh_in
     REAL*8, POINTER, INTENT(OUT)            :: B_glob(:,:), magnetic_flux_glob(:)
     REAL*8, OPTIONAL, POINTER, INTENT(OUT)  :: magnetic_psi_glob(:), Bperturb_glob(:,:), Jtor_glob(:)
-    INTEGER                                 :: i, ierr
+    INTEGER                                 :: i, plane, nplanes, global_nodes, ierr
+    INTEGER                                 :: local_ids(Mesh_in%Nnodesperelem), global_ids(Mesh_in%Nnodesperelem)
 
-
-    !remove ghost elements from T, X, u and q
-    ALLOCATE(B_glob(Mesh_in%Nno_glob, 3))
-    ALLOCATE(magnetic_flux_glob(Mesh_in%Nno_glob))
+    nplanes = 1
+#ifdef TOR3D
+    nplanes = Mesh_in%Nnodes_toroidal
+#endif
+    global_nodes = Mesh_in%Nno_glob * nplanes
+    ALLOCATE(B_glob(global_nodes, 3))
+    ALLOCATE(magnetic_flux_glob(global_nodes))
     B_glob = -1.e30
     magnetic_flux_glob = -1.e30
 
     IF(PRESENT(magnetic_psi_glob)) THEN
-       ALLOCATE(magnetic_psi_glob(Mesh_in%Nno_glob))
+       ALLOCATE(magnetic_psi_glob(global_nodes))
        magnetic_psi_glob = -1.e30
     ENDIF
     IF(PRESENT(Jtor_glob)) THEN
-       ALLOCATE(Jtor_glob(Mesh_in%Nno_glob))
+       ALLOCATE(Jtor_glob(global_nodes))
        Jtor_glob = -1.e30
     ENDIF
     IF(PRESENT(Bperturb_glob)) THEN
-       ALLOCATE(Bperturb_glob(Mesh_in%Nno_glob,3))
+       ALLOCATE(Bperturb_glob(global_nodes,3))
        Bperturb_glob = -1.e30
     ENDIF
 
-    DO i = 1, SIZE(Mesh_in%T,1)
-       IF(Mesh_in%ghostElems(i) .NE. 1) THEN
-          B_glob(Mesh_in%loc2glob_nodes(Mesh_in%T(i,:)),:) = phys%B(Mesh_in%T(i,:),:)
-          magnetic_flux_glob(Mesh_in%loc2glob_nodes(Mesh_in%T(i,:))) = phys%magnetic_flux(Mesh_in%T(i,:))
-          IF(PRESENT(magnetic_psi_glob)) magnetic_psi_glob(Mesh_in%loc2glob_nodes(Mesh_in%T(i,:))) = phys%magnetic_psi(Mesh_in%T(i,:))
-          IF(PRESENT(Bperturb_glob))     Bperturb_glob(Mesh_in%loc2glob_nodes(Mesh_in%T(i,:)),:) = phys%Bperturb(Mesh_in%T(i,:),:)
-          IF(PRESENT(Jtor_glob))         Jtor_glob(Mesh_in%loc2glob_nodes(Mesh_in%T(i,:))) = phys%Jtor(Mesh_in%T(i,:))
-       ENDIF
+    DO plane = 1, nplanes
+       DO i = 1, SIZE(Mesh_in%T,1)
+          IF (Mesh_in%ghostElems(i) == 1) CYCLE
+          local_ids = Mesh_in%T(i,:) + (plane - 1) * Mesh_in%Nnodes
+          global_ids = Mesh_in%loc2glob_nodes(Mesh_in%T(i,:)) + (plane - 1) * Mesh_in%Nno_glob
+          B_glob(global_ids,:) = phys%B(local_ids,:)
+          magnetic_flux_glob(global_ids) = phys%magnetic_flux(local_ids)
+          IF (PRESENT(magnetic_psi_glob)) magnetic_psi_glob(global_ids) = phys%magnetic_psi(local_ids)
+          IF (PRESENT(Bperturb_glob)) Bperturb_glob(global_ids,:) = phys%Bperturb(local_ids,:)
+          IF (PRESENT(Jtor_glob)) Jtor_glob(global_ids) = phys%Jtor(local_ids)
+       END DO
     ENDDO
 
     ! reduce results over processes

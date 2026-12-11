@@ -31,6 +31,7 @@ MODULE HDF5_io_module
   USE HDF5
   USE prec_const
   IMPLICIT NONE
+  PRIVATE :: vector_dataset_length
 
   !******************************
 CONTAINS
@@ -124,19 +125,31 @@ CONTAINS
     IF (ierr /= 0 .AND. ALLOCATED(dimensions)) DEALLOCATE(dimensions)
   END SUBROUTINE HDF5_dataset_shape
 
+  ! Return -1 if the dataset is missing, unreadable, or not rank one.
+  FUNCTION vector_dataset_length(file_id, dsetname) RESULT(length)
+    INTEGER(HID_T), INTENT(IN) :: file_id
+    CHARACTER(LEN=*), INTENT(IN) :: dsetname
+    INTEGER(HSIZE_T) :: length
+    INTEGER(HSIZE_T), ALLOCATABLE :: dimensions(:)
+    INTEGER :: ierr
+
+    length = -1_HSIZE_T
+    CALL HDF5_dataset_shape(file_id, dsetname, dimensions, ierr)
+    IF (ierr /= 0) RETURN
+    IF (SIZE(dimensions) == 1) length = dimensions(1)
+  END FUNCTION vector_dataset_length
+
   SUBROUTINE HDF5_real_vector_reading(file_id, dsetname, values, ierr)
     INTEGER(HID_T), INTENT(IN) :: file_id
     CHARACTER(LEN=*), INTENT(IN) :: dsetname
     REAL(float), ALLOCATABLE, INTENT(OUT) :: values(:)
     INTEGER, INTENT(OUT) :: ierr
-    INTEGER(HSIZE_T), ALLOCATABLE :: dimensions(:)
+    INTEGER(HSIZE_T) :: length
 
-    CALL HDF5_dataset_shape(file_id, dsetname, dimensions, ierr)
-    IF (ierr /= 0) RETURN
+    length = vector_dataset_length(file_id, dsetname)
     ierr = -1
-    IF (SIZE(dimensions) /= 1) RETURN
-    IF (dimensions(1) < 1 .OR. dimensions(1) > INT(HUGE(1), HSIZE_T)) RETURN
-    ALLOCATE(values(INT(dimensions(1))))
+    IF (length < 1 .OR. length > INT(HUGE(1), HSIZE_T)) RETURN
+    ALLOCATE(values(INT(length)))
     CALL HDF5_array1D_reading(file_id, values, dsetname, ierr)
   END SUBROUTINE HDF5_real_vector_reading
 
@@ -986,18 +999,26 @@ CONTAINS
 
   !----------------------------------------
   ! HDF5 reading for an array 1D
+  ! With check_shape, require the stored vector to match the supplied buffer.
   !----------------------------------------
-  SUBROUTINE HDF5_array1D_reading(file_id, array1D, dsetname, ierr)
+  SUBROUTINE HDF5_array1D_reading(file_id, array1D, dsetname, ierr, check_shape)
     INTEGER(HID_T), INTENT(IN) :: file_id
     REAL(float), INTENT(OUT) :: array1D(:)
     CHARACTER(LEN=*), INTENT(IN) :: dsetname
     INTEGER, OPTIONAL, INTENT(OUT) :: ierr
+    LOGICAL, OPTIONAL, INTENT(IN) :: check_shape
     INTEGER(HSIZE_T) :: dimensions(1)
     INTEGER(HID_T) :: dataset
     INTEGER :: error, close_error
 
     dimensions = INT(SHAPE(array1D), HSIZE_T)
-    CALL H5Dopen_f(file_id, TRIM(dsetname), dataset, error)
+    error = 0
+    IF (PRESENT(check_shape)) THEN
+       IF (check_shape) THEN
+          IF (vector_dataset_length(file_id, dsetname) /= dimensions(1)) error = -1
+       ENDIF
+    ENDIF
+    IF (error == 0) CALL H5Dopen_f(file_id, TRIM(dsetname), dataset, error)
     IF (error == 0) THEN
        CALL H5Dread_f(dataset, H5T_NATIVE_DOUBLE, array1D, dimensions, error)
        CALL H5Dclose_f(dataset, close_error)

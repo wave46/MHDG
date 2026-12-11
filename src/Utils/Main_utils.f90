@@ -129,9 +129,6 @@ MODULE Main_utils
                                   & boundaryFlag_glob(:) => NULL(), extFaces_Glob(:,:) => NULL(), intFaces_Glob(:,:) => NULL()
   CHARACTER(70)                :: npr, nid
 #endif
-#ifdef TOR3D
-  INTEGER                      :: Neq, ntorloc,Nfl, Np1dPol, Np1dTor, Ng1dPol, Ng1dTor,
-#endif
   TYPE(Reference_element_type) :: refElPol_prec
   TYPE(newton_predictor_t), PRIVATE :: predictor_history
 
@@ -1301,6 +1298,11 @@ CONTAINS
       Mesh_glob%X = Mesh_glob%X*phys%lscale
       CALL split_mesh(MPIvar%glob_size, 3 , .FALSE.)
       CALL mesh_preprocess(ierr)
+#ifdef TOR3D
+      Mesh%Ndir_glob = Mesh_glob%Ndir
+      ! The partition replacement frees the old mesh's toroidal coordinates.
+      IF (.NOT. ASSOCIATED(Mesh%toroidal)) CALL define_toroidal_discretization()
+#endif
 
       ! The repaired mesh is saved with the solution. Keep the input partitions intact.
       IF (PRESENT(write_partitions)) THEN
@@ -1336,6 +1338,9 @@ CONTAINS
        Mesh%Nno_glob = Mesh%Nnodes
        Mesh%Nintfaces_glob = Mesh%Nintfaces
        Mesh%Nextfaces_glob = Mesh%Nextfaces
+#ifdef TOR3D
+       Mesh%Ndir_glob = Mesh%Ndir
+#endif
 
        ! The initial global-mesh preprocess skips MPI boundary areas. Ghost
        ! ownership is now defined, so compute them for this one-rank partition.
@@ -1347,10 +1352,15 @@ CONTAINS
   ENDSUBROUTINE domain_decomposition
 
   SUBROUTINE solution_decomposition()
+#ifdef TOR3D
+    USE communications, ONLY: distribute_solution_3d
+#endif
     REAL*8, POINTER         :: u_glob(:), u_tilde_glob(:), q_glob(:)
+#ifndef TOR3D
     REAL*8, ALLOCATABLE     :: u_3d(:,:,:), u_tilde_3d(:,:,:), q_4D(:,:,:,:)
     REAL*8, ALLOCATABLE     :: u_3d_local(:,:,:), u_tilde_3d_local(:,:,:), q_4d_local(:,:,:,:)
     INTEGER                 :: i, index
+#endif
 
     IF(MPIvar%glob_id .EQ. 0) THEN
        WRITE(*,*) "*************************************************"
@@ -1362,6 +1372,12 @@ CONTAINS
     u_tilde_glob => sol%u_tilde
     q_glob => sol%q
 
+#ifdef TOR3D
+    CALL distribute_solution_3d(Mesh, u_glob, q_glob, u_tilde_glob, sol%u, sol%q, sol%u_tilde)
+    DEALLOCATE(u_glob, q_glob, u_tilde_glob, sol%u_tilde0)
+    ALLOCATE(sol%u_tilde0(SIZE(sol%u_tilde)))
+    sol%u_tilde0 = 0.d0
+#else
     ALLOCATE(u_3d(Mesh%Nel_glob, Mesh%Nnodesperelem, phys%neq))
     ALLOCATE(u_tilde_3d(Mesh%Nfa_glob, Mesh%Nnodesperface, phys%neq))
     ALLOCATE(q_4d(Mesh%Nel_glob, Mesh%Nnodesperelem, phys%neq, Mesh%Ndim))
@@ -1407,6 +1423,7 @@ CONTAINS
     DEALLOCATE(u_3d, u_tilde_3d, q_4d)
     DEALLOCATE(u_3d_local, u_tilde_3d_local, q_4d_local)
     NULLIFY(u_glob, u_tilde_glob, q_glob)
+#endif
 
   ENDSUBROUTINE solution_decomposition
 #endif
@@ -2228,6 +2245,10 @@ CONTAINS
 
 
   SUBROUTINE set_parameters()
+#ifdef TOR3D
+    INTEGER :: ntorloc,Nfl
+#endif
+
     order = refElPol%nDeg
 #ifdef TOR3D
     Ndim = 3                                               ! Number of dimensions
