@@ -360,6 +360,12 @@ An explicit selection requires `PCLU` and an available backend; an unavailable
 backend stops the run. See the [build instructions](../../README.md#building)
 for selecting the linked solver libraries.
 
+PETSc (`sollib = 3`) defaults to `coo_assembly = .true.` in `LSSOLV_LST`. This
+registers trace matrix coordinates once and updates the coefficients in
+subsequent Newton iterations. The solver rebuilds the coordinate pattern when
+it recreates the matrix after a mesh change. Set `coo_assembly = .false.` to
+use row-wise insertion. Other solver libraries ignore this setting.
+
 ## Bohm wall recycling
 
 In `PHYS_LST`, `recycle_plasma_diffusion = .false.` is the default;

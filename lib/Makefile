@@ -25,6 +25,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 .PHONY : check-divergence-refinement
 .PHONY : check-equilibrium-series
 .PHONY : check-linear-solve-status
+.PHONY : check-petsc-coo
 .PHONY : check-newton-damping
 .PHONY : check-bdf-coefficients
 .PHONY : check-toroidal-gradient check-toroidal-trace
@@ -82,6 +83,7 @@ clean:
 	$(RM) field_repair_check adaptive_element_limit_check projection_recovery_check
 	$(RM) divergence_refinement_check
 	$(RM) bdf_coefficients_check linear_solve_status_check
+	$(RM) petsc_coo_check
 	$(RM) newton_damping_check hdg_residual_check
 	$(RM) toroidal_gradient_check toroidal_trace_check
 	$(RM) strong_dirichlet_check
@@ -105,6 +107,16 @@ check-smooth-transition : smooth_transition.o
 check-linear-algebra : LinearAlgebra.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all -ffpe-trap=invalid,zero,overflow ../unit_tests/fortran/test_linear_algebra.f90 LinearAlgebra.o -o linear_algebra_check $(shell $(MHDG_PKG_CONFIG) --libs $(MHDG_BLAS_PACKAGES))
 	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./linear_algebra_check
+
+ifeq ($(PETSC),$(LIB_YES))
+check-petsc-coo : solve_petsc.o globals.o MPI_OMP.o prec_const.o types.o mod_splines.o matrices_types.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_petsc_coo.f90 $^ -o petsc_coo_check $(shell $(MHDG_PKG_CONFIG) --libs PETSc)
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./petsc_coo_check
+else
+check-petsc-coo :
+	@echo '$@ requires PETSC=yes' >&2
+	@exit 1
+endif
 
 bdf_coefficients_routine.F : $(SDIR)/HDG/hdg_ComputeJacobian.f90
 	sed -n '/^  SUBROUTINE setTimeIntegrationCoefficients(/,/^  ENDSUBROUTINE setTimeIntegrationCoefficients/p' $< > $@
