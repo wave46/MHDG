@@ -236,6 +236,7 @@ SUBROUTINE READ_input()
   saveTau = .FALSE. ! Compatibility input; Gauss-point text dumps are retired.
   saveNR = .FALSE.
   saveNR_debug = .FALSE.
+  transport_1d = .FALSE.
   ! Retired density-limiter inputs, accepted for old parameter files.
   limrho = 0
   minrho = 0.d0
