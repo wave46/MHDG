@@ -366,6 +366,14 @@ subsequent Newton iterations. The solver rebuilds the coordinate pattern when
 it recreates the matrix after a mesh change. Set `coo_assembly = .false.` to
 use row-wise insertion. Other solver libraries ignore this setting.
 
+For a two-level polynomial multigrid solve on one rank in 2D, use
+`pctype = 'PCMG'`, `kspmethd = 'KSPFGMRES'`, `kspnorm = 2`,
+`mglevels = 2` and `mgtypeform = 1` with `sollib = 3`. Leave
+`petsc_factor_solver` empty. The coarse level uses half the fine trace
+polynomial degree rounded down. The fine degree must be at least two.
+Both levels use the same mesh geometry. The fine-level Schwarz smoother
+uses direct LU on each subdomain.
+
 ## Bohm wall recycling
 
 In `PHYS_LST`, `recycle_plasma_diffusion = .false.` is the default;

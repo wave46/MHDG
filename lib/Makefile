@@ -25,7 +25,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 .PHONY : check-divergence-refinement
 .PHONY : check-equilibrium-series
 .PHONY : check-linear-solve-status
-.PHONY : check-petsc-coo
+.PHONY : check-petsc-coo check-petsc-multigrid
 .PHONY : check-newton-damping
 .PHONY : check-bdf-coefficients
 .PHONY : check-toroidal-gradient check-toroidal-trace
@@ -109,12 +109,24 @@ check-linear-algebra : LinearAlgebra.o
 	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./linear_algebra_check
 
 ifeq ($(PETSC),$(LIB_YES))
-check-petsc-coo : solve_petsc.o globals.o MPI_OMP.o prec_const.o types.o mod_splines.o matrices_types.o
-	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_petsc_coo.f90 $^ -o petsc_coo_check $(shell $(MHDG_PKG_CONFIG) --libs PETSc)
+PETSC_CHECK_OBJECTS = solve_petsc.o globals.o MPI_OMP.o prec_const.o types.o mod_splines.o matrices_types.o reference_element.o LinearAlgebra.o PrintUtils.o HDF5_io.o
+
+check-petsc-coo : $(PETSC_CHECK_OBJECTS)
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_petsc_coo.f90 $^ -o petsc_coo_check $(LIB)
 	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./petsc_coo_check
 else
 check-petsc-coo :
 	@echo '$@ requires PETSC=yes' >&2
+	@exit 1
+endif
+
+ifeq ($(PETSC)-$(DIM),$(LIB_YES)-2D)
+check-petsc-multigrid : $(PETSC_CHECK_OBJECTS)
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_petsc_multigrid.f90 $^ -o petsc_multigrid_check $(LIB)
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./petsc_multigrid_check
+else
+check-petsc-multigrid :
+	@echo '$@ requires PETSC=yes DIM=2D' >&2
 	@exit 1
 endif
 
@@ -609,7 +621,7 @@ ifeq ($(PETSC),$(LIB_YES))
 solve_petsc.F : $(SDIR)/LinearAlgebra/solve_petsc.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-solve_petsc.o : solve_petsc.F matrices_types.o matrices_tools.o globals.o types.o initialization.o
+solve_petsc.o : solve_petsc.F matrices_types.o matrices_tools.o globals.o types.o initialization.o reference_element.o LinearAlgebra.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 endif
 

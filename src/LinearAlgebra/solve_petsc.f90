@@ -16,6 +16,9 @@ MODULE solve_petsc
   IMPLICIT NONE
 
   PRIVATE :: mat_set_preallocation_coo_c, preallocate_matrix_coo_PETSC
+#ifndef TOR3D
+  PRIVATE :: setup_polynomial_multigrid, set_multigrid_smoother_lu, create_trace_transfer_matrix
+#endif
 
   ! Some PETSc versions expose this routine only through the C interface.
   INTERFACE
@@ -394,16 +397,26 @@ CONTAINS
     ! in case of PCMG set the additional info
     SELECT CASE (lssolver%pctype)
     CASE ('PCMG')
-       CALL PCMGSetLevels(matPETSC%pc,lssolver%mglevels,MPI_COMM_WORLD, ierr)
-       IF    (lssolver%mgtypeform .EQ. 1) THEN
-          CALL PCMGSetType(matPETSC%pc,PC_MG_MULTIPLICATIVE, ierr)
-       ELSEIF(lssolver%mgtypeform .EQ. 2) THEN
-          CALL PCMGSetType(matPETSC%pc,PC_MG_ADDITIVE, ierr)
-       ELSEIF(lssolver%mgtypeform .EQ. 3) THEN
-          CALL PCMGSetType(matPETSC%pc,PC_MG_FULL, ierr)
-       ELSEIF(lssolver%mgtypeform .EQ. 4) THEN
-          CALL PCMGSetType(matPETSC%pc,PC_MG_KASKADE, ierr)
+#ifndef TOR3D
+       IF (lssolver%mglevels == 2) THEN
+          CALL setup_polynomial_multigrid(matPETSC)
+       ELSE
+#endif
+          CALL PCMGSetLevels(matPETSC%pc, INT(lssolver%mglevels, KIND=KIND(matPETSC%n)), PETSC_NULL_MPI_COMM, ierr)
+          CHKERRA(ierr)
+          SELECT CASE (lssolver%mgtypeform)
+          CASE (1)
+             CALL PCMGSetType(matPETSC%pc, PC_MG_MULTIPLICATIVE, ierr); CHKERRA(ierr)
+          CASE (2)
+             CALL PCMGSetType(matPETSC%pc, PC_MG_ADDITIVE, ierr); CHKERRA(ierr)
+          CASE (3)
+             CALL PCMGSetType(matPETSC%pc, PC_MG_FULL, ierr); CHKERRA(ierr)
+          CASE (4)
+             CALL PCMGSetType(matPETSC%pc, PC_MG_KASKADE, ierr); CHKERRA(ierr)
+          END SELECT
+#ifndef TOR3D
        ENDIF
+#endif
     END SELECT
 
     ! set preconditioner up
@@ -411,6 +424,9 @@ CONTAINS
     CHKERRA(ierr)
     CALL KSPSetUp(matPETSC%ksp, ierr);
     CHKERRA(ierr)
+#ifndef TOR3D
+    IF (lssolver%pctype == 'PCMG' .AND. lssolver%mglevels == 2) CALL set_multigrid_smoother_lu(matPETSC%pc)
+#endif
 
     ! print out the residue
     IF(lssolver%kspitrace .EQ. 1) THEN
@@ -482,6 +498,168 @@ CONTAINS
     END IF
   END SUBROUTINE solve_mat_PETSC
 
+#ifndef TOR3D
+  SUBROUTINE setup_polynomial_multigrid(system)
+    TYPE(PETSC_STRUC), INTENT(IN) :: system
+    KSP :: coarse, smoother
+    PC :: coarse_pc, smoother_pc
+    Mat :: prolongation, restriction
+    PetscInt :: levels
+    PetscErrorCode :: ierr
+
+    CALL PCMGGetLevels(system%pc, levels, ierr); CHKERRA(ierr)
+    IF (levels > 0) RETURN
+    CALL PCMGSetLevels(system%pc, INT(2,KIND=KIND(levels)), PETSC_NULL_MPI_COMM, ierr); CHKERRA(ierr)
+    CALL PCMGSetType(system%pc, PC_MG_MULTIPLICATIVE, ierr); CHKERRA(ierr)
+    CALL create_trace_transfers_2d(system, prolongation, restriction)
+    CALL PCMGSetInterpolation(system%pc, 1, prolongation, ierr); CHKERRA(ierr)
+    CALL PCMGSetRestriction(system%pc, 1, restriction, ierr); CHKERRA(ierr)
+    CALL MatDestroy(prolongation, ierr); CHKERRA(ierr)
+    CALL MatDestroy(restriction, ierr); CHKERRA(ierr)
+    CALL PCMGSetGalerkin(system%pc, PC_MG_GALERKIN_BOTH, ierr); CHKERRA(ierr)
+
+    CALL PCMGGetCoarseSolve(system%pc, coarse, ierr); CHKERRA(ierr)
+    CALL KSPSetType(coarse, KSPPREONLY, ierr); CHKERRA(ierr)
+    CALL KSPGetPC(coarse, coarse_pc, ierr); CHKERRA(ierr)
+    CALL PCSetType(coarse_pc, PCLU, ierr); CHKERRA(ierr)
+#if defined(PARALL) && defined(PETSC_HAVE_MUMPS)
+    CALL PCFactorSetMatSolverType(coarse_pc, MATSOLVERMUMPS, ierr); CHKERRA(ierr)
+#endif
+
+    CALL PCMGGetSmoother(system%pc, 1, smoother, ierr); CHKERRA(ierr)
+    CALL KSPSetOperators(smoother, system%matK, system%matK, ierr); CHKERRA(ierr)
+    CALL KSPSetType(smoother, KSPGMRES, ierr); CHKERRA(ierr)
+    CALL KSPSetInitialGuessNonzero(smoother, PETSC_TRUE, ierr); CHKERRA(ierr)
+    CALL KSPSetTolerances(smoother, PETSC_DEFAULT_REAL, PETSC_DEFAULT_REAL, PETSC_DEFAULT_REAL, 5, ierr)
+    CHKERRA(ierr)
+    CALL KSPGetPC(smoother, smoother_pc, ierr); CHKERRA(ierr)
+    CALL PCSetType(smoother_pc, PCASM, ierr); CHKERRA(ierr)
+    CALL PCASMSetOverlap(smoother_pc, INT(3,KIND=KIND(levels)), ierr); CHKERRA(ierr)
+  END SUBROUTINE setup_polynomial_multigrid
+
+  SUBROUTINE set_multigrid_smoother_lu(multigrid)
+    PC, INTENT(IN) :: multigrid
+    KSP :: smoother
+    KSP, POINTER :: subdomain_solvers(:)
+    PC :: schwarz, subdomain_pc
+    PetscInt :: local_count, first_local
+    PetscErrorCode :: ierr
+    INTEGER :: block
+
+    ! PETSc creates the Schwarz subdomain solvers during setup.
+    NULLIFY(subdomain_solvers)
+    CALL PCMGGetSmoother(multigrid, 1, smoother, ierr); CHKERRA(ierr)
+    CALL KSPGetPC(smoother, schwarz, ierr); CHKERRA(ierr)
+    CALL PCASMGetSubKSP(schwarz, local_count, first_local, subdomain_solvers, ierr); CHKERRA(ierr)
+    DO block = 1, local_count
+       CALL KSPSetType(subdomain_solvers(block), KSPPREONLY, ierr); CHKERRA(ierr)
+       CALL KSPGetPC(subdomain_solvers(block), subdomain_pc, ierr); CHKERRA(ierr)
+       CALL PCSetType(subdomain_pc, PCLU, ierr); CHKERRA(ierr)
+#if defined(PETSC_HAVE_MUMPS)
+       CALL PCFactorSetMatSolverType(subdomain_pc, MATSOLVERMUMPS, ierr); CHKERRA(ierr)
+#endif
+    END DO
+    CALL PCASMRestoreSubKSP(schwarz, local_count, first_local, subdomain_solvers, ierr); CHKERRA(ierr)
+  END SUBROUTINE set_multigrid_smoother_lu
+
+  SUBROUTINE create_trace_transfers_2d(system, prolongation, restriction)
+    USE reference_element, ONLY: feketeNodes1D, vandermonde_1d, orthopoly1D
+    USE LinearAlgebra, ONLY: solve_linear_system
+    TYPE(PETSC_STRUC), INTENT(IN) :: system
+    Mat, INTENT(OUT) :: prolongation, restriction
+    TYPE(Reference_element_type) :: coarse_edge
+    INTEGER :: face, element_face(2), fine_nodes, coarse_nodes, gauss_nodes, equations, node, equation
+    PetscInt :: fine_size, coarse_size, fine_offset, coarse_offset
+    PetscInt, ALLOCATABLE :: fine_rows(:), coarse_rows(:)
+    REAL*8, ALLOCATABLE :: vandermonde(:,:), polynomial(:,:), interpolation(:,:), coarse_basis(:,:)
+    REAL*8, ALLOCATABLE :: coordinates(:,:), tangent(:,:), weights(:), weighted_basis(:,:), projection(:,:)
+    MatType :: matrix_type
+    PetscErrorCode :: ierr
+
+    IF (refElPol%Ndeg < 2) ERROR STOP 'PETSc polynomial multigrid requires a fine order of at least two'
+    fine_nodes = refElPol%Nfacenodes
+    ! Match revival's first coarsening step.
+    coarse_edge%Ndeg = refElPol%Ndeg / 2
+    coarse_nodes = coarse_edge%Ndeg + 1
+    coarse_edge%Nfacenodes = coarse_nodes
+    equations = phys%Neq
+    gauss_nodes = refElPol%NGauss1D
+    fine_size = Mesh%ukf * fine_nodes * equations
+    coarse_size = Mesh%ukf * coarse_nodes * equations
+    IF (fine_size /= system%n) ERROR STOP 'PETSc multigrid trace size does not match the assembled system'
+
+    CALL feketeNodes1D(coarse_edge)
+    ALLOCATE(vandermonde(coarse_nodes,coarse_nodes), polynomial(coarse_nodes,fine_nodes))
+    ALLOCATE(interpolation(coarse_nodes,fine_nodes), coarse_basis(gauss_nodes,coarse_nodes))
+    CALL vandermonde_1d(vandermonde, coarse_edge)
+    DO node = 1, fine_nodes
+       CALL orthopoly1D(refElPol%coord1d(node), coarse_edge%Ndeg, polynomial(:,node))
+    END DO
+    ! The low-order basis is nested in the fine one, so nodal evaluation gives exact prolongation.
+    CALL solve_linear_system(TRANSPOSE(vandermonde), polynomial, interpolation)
+    coarse_basis = MATMUL(refElPol%N1D, TRANSPOSE(interpolation))
+    DEALLOCATE(coarse_edge%coord1d)
+
+    CALL MatGetType(system%matK, matrix_type, ierr); CHKERRA(ierr)
+    CALL create_trace_transfer_matrix(prolongation, matrix_type, fine_size, coarse_size, INT(coarse_nodes,KIND=KIND(coarse_size)))
+    CALL create_trace_transfer_matrix(restriction, matrix_type, coarse_size, fine_size, INT(fine_nodes,KIND=KIND(fine_size)))
+    ALLOCATE(fine_rows(fine_nodes), coarse_rows(coarse_nodes))
+    ALLOCATE(coordinates(fine_nodes,2), tangent(gauss_nodes,2), weights(gauss_nodes))
+    ALLOCATE(weighted_basis(coarse_nodes,gauss_nodes), projection(coarse_nodes,fine_nodes))
+
+    ! Follow the trace orientation of the first element and skip prescribed Dirichlet faces.
+    DO face = 1, Mesh%ukf
+       IF (face <= Mesh%Nintfaces) THEN
+          element_face = Mesh%intfaces(face,1:2)
+       ELSE
+          element_face = Mesh%extfaces(face-Mesh%Nintfaces,1:2)
+       END IF
+       coordinates = Mesh%X(Mesh%T(element_face(1),refElPol%Face_nodes(element_face(2),:)),:)
+       tangent = MATMUL(refElPol%Nxi1D, coordinates)
+       weights = refElPol%gauss_weights1D * NORM2(tangent, DIM=2)
+       IF (switch%axisym) weights = weights * MATMUL(refElPol%N1D, coordinates(:,1))
+       weighted_basis = TRANSPOSE(coarse_basis * SPREAD(weights, 2, coarse_nodes))
+       ! L2 restriction weights the face integral by its geometry, including the cylindrical radius.
+       CALL solve_linear_system(MATMUL(weighted_basis, coarse_basis), &
+            MATMUL(weighted_basis, refElPol%N1D), projection)
+
+       fine_offset = system%loc2glob((face-1)*fine_nodes*equations+1) - 1
+       coarse_offset = (fine_offset / fine_nodes) * coarse_nodes
+       DO equation = 1, equations
+          fine_rows = fine_offset + [(node*equations+equation-1, node=0,fine_nodes-1)]
+          coarse_rows = coarse_offset + [(node*equations+equation-1, node=0,coarse_nodes-1)]
+          CALL MatSetValues(prolongation, SIZE(fine_rows,KIND=KIND(fine_size)), fine_rows, &
+               SIZE(coarse_rows,KIND=KIND(coarse_size)), coarse_rows, interpolation, INSERT_VALUES, ierr)
+          CHKERRA(ierr)
+          CALL MatSetValues(restriction, SIZE(coarse_rows,KIND=KIND(coarse_size)), coarse_rows, &
+               SIZE(fine_rows,KIND=KIND(fine_size)), fine_rows, TRANSPOSE(projection), INSERT_VALUES, ierr)
+          CHKERRA(ierr)
+       END DO
+    END DO
+
+    CALL MatAssemblyBegin(prolongation, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
+    CALL MatAssemblyEnd(prolongation, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
+    CALL MatAssemblyBegin(restriction, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
+    CALL MatAssemblyEnd(restriction, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
+    PRINT '(A,I0,A,I0)', ' PETSc multigrid trace orders: ', coarse_edge%Ndeg, ' -> ', refElPol%Ndeg
+  END SUBROUTINE create_trace_transfers_2d
+
+  SUBROUTINE create_trace_transfer_matrix(matrix, matrix_type, rows, columns, entries_per_row)
+    Mat, INTENT(OUT) :: matrix
+    MatType, INTENT(IN) :: matrix_type
+    PetscInt, INTENT(IN) :: rows, columns, entries_per_row
+    PetscInt :: zero
+    PetscErrorCode :: ierr
+
+    zero = 0
+    CALL MatCreate(PETSC_COMM_WORLD, matrix, ierr); CHKERRA(ierr)
+    CALL MatSetSizes(matrix, rows, columns, rows, columns, ierr); CHKERRA(ierr)
+    CALL MatSetType(matrix, matrix_type, ierr); CHKERRA(ierr)
+    CALL MatSeqAIJSetPreallocation(matrix, entries_per_row, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
+    CALL MatMPIAIJSetPreallocation(matrix, entries_per_row, PETSC_NULL_INTEGER_ARRAY, &
+         zero, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
+  END SUBROUTINE create_trace_transfer_matrix
+#endif
 
   SUBROUTINE get_petsc_pc_failure(code,mumps_info)
     INTEGER, INTENT(OUT) :: code, mumps_info(2)
@@ -566,6 +744,8 @@ CONTAINS
        ksp_type = KSPBCGS
     CASE ('KSPGMRES')
        ksp_type = KSPGMRES
+    CASE ('KSPFGMRES')
+       ksp_type = KSPFGMRES
     CASE ('KSPMINRES')
        ksp_type = KSPMINRES
     CASE ('KSPPREONLY')
