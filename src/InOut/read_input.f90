@@ -391,7 +391,6 @@ SUBROUTINE READ_input()
 #ifdef TOR3D
      ERROR STOP 'PETSc polynomial multigrid currently requires a 2D build'
 #else
-     IF (MPIvar%glob_size /= 1) ERROR STOP 'PETSc polynomial multigrid currently requires one rank'
      IF (mglevels /= 2 .OR. mgtypeform /= 1) &
           ERROR STOP 'PETSc polynomial multigrid requires mglevels = 2 and mgtypeform = 1'
      IF (kspmethd /= 'KSPFGMRES' .OR. kspnorm /= 2) &

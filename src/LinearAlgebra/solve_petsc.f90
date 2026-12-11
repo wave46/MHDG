@@ -569,6 +569,7 @@ CONTAINS
     Mat, INTENT(OUT) :: prolongation, restriction
     TYPE(Reference_element_type) :: coarse_edge
     INTEGER :: face, element_face(2), fine_nodes, coarse_nodes, gauss_nodes, equations, node, equation
+    INTEGER :: owned_faces, owned_face
     PetscInt :: fine_size, coarse_size, fine_offset, coarse_offset
     PetscInt, ALLOCATABLE :: fine_rows(:), coarse_rows(:)
     REAL*8, ALLOCATABLE :: vandermonde(:,:), polynomial(:,:), interpolation(:,:), coarse_basis(:,:)
@@ -584,8 +585,12 @@ CONTAINS
     coarse_edge%Nfacenodes = coarse_nodes
     equations = phys%Neq
     gauss_nodes = refElPol%NGauss1D
-    fine_size = Mesh%ukf * fine_nodes * equations
-    coarse_size = Mesh%ukf * coarse_nodes * equations
+    owned_faces = Mesh%ukf
+#ifdef PARALL
+    owned_faces = owned_faces - COUNT(Mesh%ghostfaces(1:Mesh%ukf) == 1)
+#endif
+    fine_size = INT(owned_faces, KIND=KIND(fine_size)) * fine_nodes * equations
+    coarse_size = INT(owned_faces, KIND=KIND(coarse_size)) * coarse_nodes * equations
     IF (fine_size /= system%n) ERROR STOP 'PETSc multigrid trace size does not match the assembled system'
 
     CALL feketeNodes1D(coarse_edge)
@@ -607,8 +612,12 @@ CONTAINS
     ALLOCATE(coordinates(fine_nodes,2), tangent(gauss_nodes,2), weights(gauss_nodes))
     ALLOCATE(weighted_basis(coarse_nodes,gauss_nodes), projection(coarse_nodes,fine_nodes))
 
-    ! Follow the trace orientation of the first element and skip prescribed Dirichlet faces.
+    ! Follow the trace orientation of the first element and assemble only owned, unknown faces.
+    owned_face = 0
     DO face = 1, Mesh%ukf
+#ifdef PARALL
+       IF (Mesh%ghostfaces(face) == 1) CYCLE
+#endif
        IF (face <= Mesh%Nintfaces) THEN
           element_face = Mesh%intfaces(face,1:2)
        ELSE
@@ -623,8 +632,11 @@ CONTAINS
        CALL solve_linear_system(MATMUL(weighted_basis, coarse_basis), &
             MATMUL(weighted_basis, refElPol%N1D), projection)
 
-       fine_offset = system%loc2glob((face-1)*fine_nodes*equations+1) - 1
+       ! The local CSR rows pack owned faces in mesh order. The global trace ID
+       ! determines where the block is inserted even if PETSc owns it on another rank.
+       fine_offset = system%loc2glob(owned_face*fine_nodes*equations+1) - 1
        coarse_offset = (fine_offset / fine_nodes) * coarse_nodes
+       owned_face = owned_face + 1
        DO equation = 1, equations
           fine_rows = fine_offset + [(node*equations+equation-1, node=0,fine_nodes-1)]
           coarse_rows = coarse_offset + [(node*equations+equation-1, node=0,coarse_nodes-1)]
@@ -641,22 +653,26 @@ CONTAINS
     CALL MatAssemblyEnd(prolongation, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
     CALL MatAssemblyBegin(restriction, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
     CALL MatAssemblyEnd(restriction, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
-    PRINT '(A,I0,A,I0)', ' PETSc multigrid trace orders: ', coarse_edge%Ndeg, ' -> ', refElPol%Ndeg
+    IF (MPIvar%glob_id == 0) &
+         PRINT '(A,I0,A,I0)', ' PETSc multigrid trace orders: ', coarse_edge%Ndeg, ' -> ', refElPol%Ndeg
   END SUBROUTINE create_trace_transfers_2d
 
-  SUBROUTINE create_trace_transfer_matrix(matrix, matrix_type, rows, columns, entries_per_row)
+  SUBROUTINE create_trace_transfer_matrix(matrix, matrix_type, local_rows, local_columns, entries_per_row)
     Mat, INTENT(OUT) :: matrix
     MatType, INTENT(IN) :: matrix_type
-    PetscInt, INTENT(IN) :: rows, columns, entries_per_row
-    PetscInt :: zero
+    PetscInt, INTENT(IN) :: local_rows, local_columns, entries_per_row
+    PetscInt :: diagonal_entries, zero
     PetscErrorCode :: ierr
 
     zero = 0
+    diagonal_entries = MIN(entries_per_row, local_columns)
     CALL MatCreate(PETSC_COMM_WORLD, matrix, ierr); CHKERRA(ierr)
-    CALL MatSetSizes(matrix, rows, columns, rows, columns, ierr); CHKERRA(ierr)
+    ! Both ownership ranges are multiples of a face block. Each transfer row
+    ! couples to columns of the same face and therefore stays in the diagonal block.
+    CALL MatSetSizes(matrix, local_rows, local_columns, PETSC_DETERMINE, PETSC_DETERMINE, ierr); CHKERRA(ierr)
     CALL MatSetType(matrix, matrix_type, ierr); CHKERRA(ierr)
-    CALL MatSeqAIJSetPreallocation(matrix, entries_per_row, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
-    CALL MatMPIAIJSetPreallocation(matrix, entries_per_row, PETSC_NULL_INTEGER_ARRAY, &
+    CALL MatSeqAIJSetPreallocation(matrix, diagonal_entries, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
+    CALL MatMPIAIJSetPreallocation(matrix, diagonal_entries, PETSC_NULL_INTEGER_ARRAY, &
          zero, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
   END SUBROUTINE create_trace_transfer_matrix
 #endif
