@@ -1,4 +1,4 @@
-"""Build the required 2-D solver models/execution variants and record their provenance."""
+"""Build the required solver models and execution variants and record their provenance."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .documents import write_json_atomic
-from .config import source_environment, RUNTIME_FILE, EXECUTIONS, build_key
+from .config import source_environment, RUNTIME_FILE, EXECUTIONS, build_key, solver_dimension, build_dimensions
 from .support import BundleError, utc_now
 from .files import file_identity
 
@@ -91,10 +91,12 @@ def build_solver(
     )
     for model, execution in selected:
         variant, mode = build_key(model, execution), EXECUTIONS[execution]
-        target = f"MHDG-{model}-{mode}-2D"
+        dimension = solver_dimension(model)
+        target = f"MHDG-{model}-{mode}-{dimension}"
+        libraries = ["PETSC=yes", "PASTIX=no"] if dimension == "3D" else []
         compile_command = [
             "make", f"-j{jobs}", f"MODE={mode}", "COMPTYPE=opt",
-            f"MDL={model}", "DIM=2D",
+            f"MDL={model}", f"DIM={dimension}", *libraries,
             f"MHDG_GIT_COMMIT={revision}", f"MHDG_GIT_DIRTY={'true' if changes else 'false'}",
             f"MHDG_BUILD_ID={build_id}", target,
         ]
@@ -132,7 +134,8 @@ def build_solver(
             "dirty": bool(changes), "changes": changes,
         },
         "profile": {
-            "dimension": "2D", "compile_type": "opt", "jobs": jobs,
+            "dimension": build_dimensions(executables),
+            "compile_type": "opt", "jobs": jobs,
         },
         "commands": commands,
         "environment_script": _file_record(script) if script else None,
@@ -150,6 +153,7 @@ def build_solver(
         observed_manifest = directory / "newton" / "build_metadata.json"
         observation = {
             **metadata,
+            "profile": {**metadata["profile"], "dimension": build_dimensions(observed_executables)},
             "artifacts": {name: _file_record(path) for name, path in observed_executables.items()},
             "runtime_files": {RUNTIME_FILE: _file_record(observed_runtime)},
             "newton_probe": {"kind": "mixed_linear_residual_observation", "variants": probe_records},

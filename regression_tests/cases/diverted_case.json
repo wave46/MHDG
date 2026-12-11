@@ -38,12 +38,19 @@
       "transport_configuration": "transport_model.nml",
       "impurity_configuration": "impurity_model_w.nml",
       "coarse_mesh": "mesh_adaptive_initial.msh",
-      "cold_fixed_time_init_parameters": "param_cold_fixed_time_init.txt"
+      "cold_fixed_time_init_parameters": "param_cold_fixed_time_init.txt",
+      "axisymmetric_3d_parameters": "param_axisymmetric_3d.txt",
+      "bootstrap_3d_reference": "reference_bootstrap_3d.h5",
+      "warm_3d_reference": "reference_warm_3d.h5"
     }
   },
   "workflows": {
     "bootstrap_adaptive": {},
     "baseline_warm": {},
+    "cold_3d_ngamma": {},
+    "cold_3d_ngammatite": {},
+    "bootstrap_3d": {},
+    "warm_3d": {},
     "transport": {},
     "transport_short": {},
     "diffusion_recovery": {},

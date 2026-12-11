@@ -79,8 +79,8 @@ used in the coverage table mean:
 
 | Selection | Purpose |
 | --- | --- |
-| `routine` | Diverted production warm golden and one short adaptive/source run with detailed balance diagnostics. |
-| `routine-extended` | Routine checks, short neutral/impurity and moving-equilibrium checks, diffusion recovery, and a coarse aligned remesh. |
+| `routine` | Diverted 2D warm golden, 3D NGammaTiTe warm golden on `mpi4_omp4`, and one short adaptive/source run with detailed balance diagnostics. |
+| `routine-extended` | Routine checks plus 3D cold starts and comparisons, short neutral/impurity and moving-equilibrium checks, diffusion recovery, and a coarse aligned remesh. |
 | `full` | Both topologies, complete cold bootstraps and transport activation, distinct diverted features, diffusion recovery and aligned remeshing, parallel comparisons, and full/short moving equilibrium. |
 
 `full` selects its own evidence; it does not run the other profiles first. Its
@@ -463,6 +463,28 @@ the workspace. Retain the workspace separately for detailed campaign audits.
 The output can be a case directory in an independent external data repository;
 it must be new and outside the refresh workspace. Publication does not create
 a Git commit, upload data, or change local bundle settings.
+
+### Add 3D references to an accepted diverted bundle
+
+The 3D checks reuse the diverted coarse mesh and stored equilibrium. The warm
+check restarts from a thermal checkpoint, converges one implicit timestep, and
+compares `u`, `q`, and `u_tilde` to its golden. The cold check compares one
+Newton update for each of the two models across `serial_omp1`, `mpi4_omp1`,
+and `mpi4_omp4`.
+
+The named recipe reads the accepted diverted bundle, adds the 3D parameter file
+from the solver checkout, and produces only the 3D checkpoint and warm reference.
+It carries the existing 2D roles and their data forward. Configure the machine
+environment for Open MPI and PETSc with MUMPS for the 3D builds.
+
+```bash
+python -m regression_tests golden refresh diverted_case --recipe 3d \
+  --bundle "$accepted_diverted" --workspace "$work/refresh-3d"
+```
+
+Review the two producer runs and the warm comparison in the refresh workspace.
+Use the ordinary `golden publish` command with a new bundle version after
+approval. Diverted bundle 6.1.0 supplies the 3D inputs for both routine profiles.
 
 ## Extending and maintaining the harness
 

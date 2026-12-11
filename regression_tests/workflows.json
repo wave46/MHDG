@@ -168,6 +168,47 @@
         "profile": "cold_fixed_reference"
       }
     },
+    "cold_3d_ngammatite": {
+      "model": "NGammaTiTe",
+      "type": "staged_fixed_mesh",
+      "description": "Take one Newton update from a nonuniform axisymmetric 3D start",
+      "inputs": ["geometry", "equilibrium_magnetic_field"],
+      "mesh": "coarse_mesh",
+      "layout": "serial_omp1",
+      "stages": [{
+        "id": "single_update",
+        "parameters": "axisymmetric_3d_parameters",
+        "newton_check": "finite_only"
+      }],
+      "comparison": {"method": "fixed_hdf5", "profile": "race_step", "cross_layout_profile": "race_step"}
+    },
+    "cold_3d_ngamma": {
+      "extends": "cold_3d_ngammatite",
+      "model": "NGamma",
+      "parameter_overrides": {"stab": 5}
+    },
+    "bootstrap_3d": {
+      "extends": "cold_3d_ngammatite",
+      "description": "Converge one implicit step from the diverted 3D Gaussian start",
+      "layout": "mpi4_omp4",
+      "outputs": ["bootstrap_3d_reference"],
+      "stages": [{
+        "id": "implicit_step",
+        "parameters": "axisymmetric_3d_parameters",
+        "newton_check": "solver_tolerance",
+        "parameter_overrides": {"steady": false, "nrp": 12, "tNR": 1e-8, "dumpnr_min": 1.0, "dumpnr_max": 1.0}
+      }],
+      "comparison": {"method": "fixed_hdf5", "profile": "feature_converged"}
+    },
+    "warm_3d": {
+      "extends": "bootstrap_3d",
+      "description": "Restart from the diverted 3D checkpoint and converge the next implicit step",
+      "restart": "bootstrap_3d_reference",
+      "reference": "warm_3d_reference",
+      "outputs": ["warm_3d_reference"],
+      "comparison": {"method": "fixed_hdf5", "profile": "warm_3d_converged"},
+      "parameter_overrides": {"readMeshFromSol": true}
+    },
     "warm_restart": {
       "extends": "plasma_baseline",
       "type": "warm_same_state",

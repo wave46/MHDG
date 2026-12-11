@@ -1,0 +1,256 @@
+! Axisymmetric extrusion for the diverted regression mesh and stored equilibrium.
+
+&SWITCH_LST
+  external_heating = .false.
+  import_diffusion_1D = .false.
+  diff_reverse_Ip = .false.
+  flux_limiter = .false.
+  transport_1d = .false.
+  impurity_radiation = .false.
+  steady = .true.
+  read_gmsh = .true.
+  readMeshFromSol = .false.
+  set_2d_order = .false.
+  order_2d = 4
+  axisym = .true.
+  init = 1
+  driftdia = .false.
+  driftexb = .false.
+  testcase = 54
+  OhmicSrc = .false.
+  ME = .false.
+  RMP = .false.
+  Ripple = .false.
+  psdtime = .false.
+  diffred = 0.741134449106948
+  diffmin = 0.001
+  shockcp = 0
+  limrho = 0
+  difcor = 0
+  thresh = 2
+  filter = .false.
+  ckeramp = .false.
+  saveNR = .false.
+  saveTau = .false.
+  gmsh2h5 = .false.
+  fixdPotLim = .false.
+  dirivortcore = .false.
+  dirivortlim = .false.
+  convvort = .false.
+  pertini = 0
+  logrho = .false.
+  bxgradb = .false.
+/
+
+&INPUT_LST
+  field_path = 'equilibrium.h5'
+  field_dimensions(1) = 200
+  field_dimensions(2) = 200
+  field_from_grid = .true.
+  compute_from_flux = .false.
+  divide_by_2pi = .false.
+  jtor_path = ''
+  jtor_dimensions(1) = 457
+  jtor_dimensions(2) = 457
+  save_folder = './'
+  puff_path = ''
+  puff_dimension = 1000
+/
+
+&NUMER_LST
+  tau(1) = 1.E+0
+  tau(2) = 1.E+0
+  tau(3) = 1.E+0
+  tau(4) = 1.E+0
+  tau(5) = 1.E-0
+  nrp = 1
+  tNR = 1e-4
+  tTM = 1e-8
+  div = 1e5
+  sc_coe = 0
+  sc_sen = 1.4
+  minrho = 1.e-12
+  so_coe = 0.01
+  df_coe = 100.
+  dc_coe = 100
+  thr = 1.e-12
+  thrpre = 1.e-12
+  stab = 2
+  dumpnr_min = 0.1
+  dumpnr_max = 1
+  dumpnr_width = 10.
+  dumpnr_n0 = 10.
+  ntor = 2
+  ptor = 1
+  tmax = 0.698131700797732
+  npartor = 1
+  bohmtypebc = 0
+  exbdump = 1.
+/
+
+&ADAPT_LST
+  adaptivity = .false.
+  shockcp_adapt = 2
+  evaluator = 0
+  param_est = 0
+  thr_ind = 1e-40
+  quant_ind = 1
+  n_quant_ind = 2
+  tol_est = 1e-1
+  difference = 1
+  time_adapt = .false.
+  NR_adapt = .false.
+  freq_t_adapt = 1
+  freq_NR_adapt = 2
+  div_adapt = .false.
+  rest_adapt = .false.
+  osc_adapt = .false.
+  osc_tol = -0.8
+  osc_check = -2.
+  geometry_path = 'geometry.geo'
+/
+
+&GEOM_LST
+  R0 = 3.4
+  q = 3.5
+/
+
+&MAGN_LST
+  amp_RMP = 5.e-5
+  nbCoils_RMP = 8
+  torElongCoils_RMP = 0.3926991
+  parite = -1
+  nbRow = 2
+  amp_Ripple = 5e-4
+  nbCoils_Ripple = 18
+  triang = 0.0
+  ellip = 1.0
+/
+
+&TIME_LST
+  dt0 = 0.01
+  nts = 1
+  tsw = 0
+  tis = 1
+/
+
+&PHYS_LST
+  T_fluxlim_maxi = 50.
+  T_fluxlim_maxe = 50.
+  diff_n = 20
+  diff_u = 20
+  diff_e = 20
+  diff_ee = 20
+  diff_vort = 1
+  diff_nn = 20e3
+  heating_power = 0.
+  heating_dr = 0.0
+  heating_dz = 0.
+  heating_sigmar = 0.15
+  heating_sigmaz = 0.15
+  heating_equation = 3
+  Re = 0.998
+  Re_pump = 0.998
+  apply_trim = .false.
+  puff = 4e18
+  cryopump_power = 10.
+  density_source = 1.59
+  ener_source_e = 150.
+  ener_source_ee = 150.
+  sigma_source = 0.05
+  fluxg_trunc = 0.2
+  Zeff = 1.
+  Pohmic = 4.8e-14
+  Tbg = 50
+  bcflags(1:4) = 1 1 1 1
+  bcflags(5) = 55
+  bcflags(6) = 56
+  bcflags(7) = 50
+  bcflags(8) = 2
+  bcflags(9) = 50
+  bcflags(10) = 50
+  bohmth = 0.009
+  bohm_energy_thresh = 2e-4
+  Gmbohm = 2.5
+  Gmbohme = 4.5
+  a = 25
+  Mref = 12.4926
+  tie = -579.6657
+  diff_pari = 10
+  diff_pare = 20
+  diff_pot = 4
+  epn = 2.5
+  etapar = 1e-5
+  Potfloat = 3.
+  diagsource = 0. 0. 0. 0. 0. 0. 0. 0. 0. 0.
+/
+
+&UTILS_LST
+  printint = 1
+  dotiming = .true.
+  freqdisp = 1
+  freqsave = 1
+/
+
+&LSSOLV_LST
+  petsc_factor_solver = 'mumps'
+  sollib = 3
+  lstiming = .true.
+  kspitrace = 0
+  rtol = 1e-8
+  atol = 1e-50
+  kspitmax = 50
+  igz = .false.
+  rprecond = 1
+  Nrprecond = 2
+  kspnorm = 2
+  kspmethd = 'KSPPREONLY'
+  pctype = 'PCLU'
+  gmresres = 50
+  mglevels = 2
+  mgtypeform = 1
+  itmax = 500
+  itrace = 0
+  rest = 0
+  istop = 1
+  tol = 1e-5
+  kmethd = 'BICGSTAB'
+  ptype = 'JACOBI'
+  smther = 'JACOBI'
+  jsweeps = 1
+  novr = 0
+  restr = 'HALO'
+  prol = 'NONE'
+  solve = 'ILU'
+  fill = 0
+  thrsol = 1.d-4
+  smther2 = 'NONE'
+  jsweeps2 = 1
+  novr2 = 0
+  restr2 = 'HALO'
+  prol2 = 'NONE'
+  solve2 = 'ILU'
+  fill2 = 0
+  thrsol2 = 1.d-4
+  mlcycle = 'VCYCLE'
+  outer_sweeps = 4
+  maxlevs = -3
+  csize = -3
+  aggr_prol = 'SMOOTHED'
+  par_aggr_alg = 'DEC'
+  aggr_ord = 'NATURAL'
+  aggr_filter = 'NOFILTER'
+  mncrratio = -1.5
+  athres = -2
+  csolve = 'BJAC'
+  csbsolve = 'ILU'
+  cmat = 'DIST'
+  cfill = 1
+  cthres = 1.d-4
+  cjswp = 1
+/
+
+&INITIAL_STATE_LST
+  flux_gaussian_width = 1.4
+  density = 3e+19
+/

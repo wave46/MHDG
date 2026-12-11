@@ -105,6 +105,18 @@ def test_failed_build_keeps_log_without_a_completed_manifest(setup, monkeypatch)
     assert len(list(root.rglob("bin/MHDG-*"))) == 1  # Earlier serial copy is only partial evidence.
 
 
+def test_mixed_manifest_builds_3d_with_petsc_and_loads_both_dimensions(setup):
+    requirements = {(config.DEFAULT_MODEL, "mpi"), ("NGammaTiTe", "mpi")}
+    result = build.build_solver(setup.settings, setup.repository, requirements=requirements)
+    manifest = json.loads(result.metadata_path.read_text())
+    assert manifest["profile"]["dimension"] == "mixed"
+    command = next(command for command in manifest["commands"] if "DIM=3D" in command)
+    assert {"PETSC=yes", "PASTIX=no"} <= set(command)
+    selected = config.build_settings(result.metadata_path)
+    assert config.solver_executable(selected, "mpi", "NGammaTiTe").name.endswith("-3D")
+    assert config.solver_executable(selected, "mpi").name.endswith("-2D")
+
+
 @pytest.mark.parametrize('observed', [True, {(config.DEFAULT_MODEL, 'mpi')}])
 def test_observation_build_records_each_variant_separately(setup, monkeypatch, observed):
     from regression_tests import newton_probe

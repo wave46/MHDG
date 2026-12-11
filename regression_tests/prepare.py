@@ -13,7 +13,7 @@ from typing import Any
 from .catalog import load_case_definition, workflow_required_roles, load_layout
 from .documents import write_json_direct
 from .config import (bundle_root_from_settings, absolute_setting, solver_executable,
-                     runtime_files, selected_mpi_launcher)
+                     runtime_files, selected_mpi_launcher, solver_dimension)
 from .bundles import validate_bundle_root, load_manifest, artifact_path
 from .support import BundleError, IDENTIFIER_RE, utc_now, utc_run_id
 from .parameters import render_parameter_file, read_selected_input_values
@@ -73,12 +73,18 @@ def openmp_environment(threads: int) -> dict[str, str]:
     }
 
 
+def restart_path(dimension: str) -> Path:
+    # The 3D reader recognizes Sol3D at the start of the command argument.
+    return Path("Sol3D_restart.h5") if dimension == "3D" else Path("inputs/restart.h5")
+
+
 def solver_command(
     run_directory: Path,
     executable: Path,
     launcher: Path | None,
     layout: dict[str, Any],
     restart: bool,
+    dimension: str = "2D",
 ) -> list[str]:
     """Build the serial or MPI solver command for one prepared run."""
     arguments = [
@@ -86,7 +92,8 @@ def solver_command(
         str(run_directory / "inputs" / "mesh"),
     ]
     if restart:
-        arguments.append(str(run_directory / "inputs" / "restart"))
+        path = restart_path(dimension)
+        arguments.append(str(path) if dimension == "3D" else str(run_directory / path.with_suffix("")))
     if launcher is None:
         return arguments
     return [
@@ -261,7 +268,7 @@ def _populate_run(staging: Path, inputs: PreparationInputs, overrides, stage=Non
         if role:
             sources[filename] = artifacts[role]
     if stage is None or stage["restart_from"] == "bundle":
-        sources["restart.h5"] = artifacts[workflow["restart"]]
+        (staging / restart_path(solver_dimension(workflow["model"]))).symlink_to(artifacts[workflow["restart"]])
     if stage is None:
         if workflow.get("reference") in artifacts:
             sources["reference.h5"] = artifacts[workflow["reference"]]
@@ -634,6 +641,7 @@ def prepare_warm_run(inputs: PreparationInputs) -> PreparedRun:
         inputs.launcher,
         inputs.layout,
         restart=True,
+        dimension=solver_dimension(inputs.workflow["model"]),
     )
     with temporary_run_directory(inputs.run_directory) as staging:
         applied, preparation = _populate_run(staging, inputs, overrides)
@@ -673,6 +681,7 @@ def _prepare_stage(
         inputs.launcher,
         inputs.layout,
         restart=stage["restart_from"] != "analytical",
+        dimension=solver_dimension(inputs.workflow["model"]),
     )
     overrides = parameter_overrides(
         inputs.workflow,
