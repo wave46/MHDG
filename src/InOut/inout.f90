@@ -1687,6 +1687,9 @@ CONTAINS
 
 #ifdef TOR3D
     CHARACTER(70)  :: nip, nit, ngd, nid, npr
+    CHARACTER(5)   :: restart_kind
+    CHARACTER(LEN(fname)) :: restart_stem
+    INTEGER :: stem_length
     INTEGER :: ntorloc, iel, ifa, iface, Fi, itor, dd, iel3, i, j, N2d, Nfl, Np1d, Np2d
     INTEGER, ALLOCATABLE :: ind_q_add(:), indu2D(:), indq2D(:), indu3D(:), indq3D(:), indufp(:), induf2D(:), induf3D(:), indul(:), indql(:), indutl(:)
     REAL*8, ALLOCATABLE    :: u2D(:), q2D(:), ut2D(:), q2D_add(:, :)
@@ -1700,6 +1703,14 @@ CONTAINS
     Neq = phys%Neq
     mod_ptr => model_string
 #ifdef TOR3D
+    restart_kind = ADJUSTL(fname(SCAN(fname, '/', BACK=.TRUE.)+1:))
+    IF (restart_kind /= 'Sol3D' .AND. restart_kind /= 'Sol2D') THEN
+       IF (MPIvar%glob_id == 0) WRITE (6,*) 'Toroidal restart filename must start with Sol3D or Sol2D: ', TRIM(fname)
+       ERROR STOP 1
+    ENDIF
+    restart_stem = ADJUSTL(fname)
+    stem_length = LEN_TRIM(restart_stem)
+    IF (restart_stem(stem_length-2:stem_length) == '.h5') restart_stem(stem_length-2:) = ''
 #ifdef PARALL
     IF (MPIvar%ntor .GT. 1) THEN
        ntorloc = numer%ntor/MPIvar%ntor + 1
@@ -1747,7 +1758,7 @@ CONTAINS
     !              3D case
     !*************************************
 
-    IF ((fname(1:5) == 'Sol3D') .OR. (fname(1:7) == './Sol3D')) THEN
+    IF (restart_kind == 'Sol3D') THEN
        ! Initialization with a 3D solution
        WRITE (6, *) "3D initial solution"
 
@@ -1756,7 +1767,7 @@ CONTAINS
           WRITE (nip, *) MPIvar%ipol
           WRITE (nit, *) MPIvar%itor
           WRITE (ngd, *) MPIvar%glob_size
-          fname_complete = TRIM(ADJUSTL(fname))//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
+          fname_complete = TRIM(restart_stem)//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
        END IF
 
        CALL HDF5_open(fname_complete, file_id, IERR)
@@ -1788,19 +1799,22 @@ CONTAINS
        CALL load_restart_arrays(sol%u, sol%q, sol%u_tilde)
        IF (time%legacy_input) CALL HDF5_integer_reading(file_id, time%it, 'it')
        CALL HDF5_close(file_id)
-    ELSEIF ((fname(1:5) == 'Sol2D' .OR. fname(1:7) == './Sol2D')) THEN
+    ELSE
        ! Initialization with a 2D solution
        WRITE (6, *) "2D initial solution: propagating in the torus..."
 
-       IF (MPIvar%glob_size .GT. 1) THEN
+       CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+       IF (ierr /= 0 .AND. MPIvar%glob_size .GT. 1) THEN
           WRITE (nid, *) MPIvar%ipol
           WRITE (npr, *) MPIvar%npol
-          fname_complete = TRIM(ADJUSTL(fname))//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
-       ELSE
-          fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+          fname_complete = TRIM(restart_stem)//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
        END IF
 
        CALL HDF5_open(fname_complete, file_id, IERR)
+       IF (IERR /= 0) THEN
+          IF (MPIvar%glob_id == 0) WRITE(6,*) '2D seed solution not found: ', TRIM(fname_complete)
+          ERROR STOP 1
+       END IF
        CALL HDF5_group_open(file_id, 'simulation_parameters', group_id, ierr)
        CALL HDF5_string_reading(group_id, mod_ptr, 'model')
 #ifndef TEMPERATURE
