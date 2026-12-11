@@ -12,7 +12,22 @@ MODULE solve_petsc
   USE globals
   USE petsc
   USE initialization
+  USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_PTR, C_NULL_PTR, C_PTRDIFF_T, C_INT, C_INT32_T, C_INT64_T
   IMPLICIT NONE
+
+  PRIVATE :: mat_set_preallocation_coo_c, preallocate_matrix_coo_PETSC
+
+  ! Some PETSc versions expose this routine only through the C interface.
+  INTERFACE
+     FUNCTION mat_set_preallocation_coo_c(matrix, count, rows, columns) &
+          BIND(C, NAME='MatSetPreallocationCOO') RESULT(ierr)
+       IMPORT :: C_PTR, C_PTRDIFF_T, C_INT, C_INT32_T, C_INT64_T
+       TYPE(C_PTR), VALUE :: matrix
+       INTEGER(C_PTRDIFF_T), VALUE :: count
+       PetscInt, INTENT(INOUT) :: rows(*), columns(*)
+       INTEGER(C_INT) :: ierr
+     END FUNCTION mat_set_preallocation_coo_c
+  END INTERFACE
 
 
   TYPE PETSC_STRUC ! A type to store structures for the PETSC library
@@ -139,6 +154,11 @@ CONTAINS
     PetscInt               :: istart, iend, r, rr, rrr,  M, N, I, J
     PetscErrorCode         :: ierr
 
+    IF (lssolver%coo_assembly) THEN
+       CALL preallocate_matrix_coo_PETSC(matPETSC)
+       RETURN
+    ENDIF
+
     ! Get global sizes
     CALL MatGetSize(matPETSC%matK,M,N, ierr)
 
@@ -200,6 +220,34 @@ CONTAINS
     DEALLOCATE(iend_vec)
   END SUBROUTINE preallocate_matrix_PETSC
 
+  SUBROUTINE preallocate_matrix_coo_PETSC(matPETSC)
+    TYPE(PETSC_STRUC), INTENT(INOUT) :: matPETSC
+    PetscInt, ALLOCATABLE :: rows(:), columns(:), last_entry(:)
+    PetscInt :: global_rows, global_columns, row, first, last, entry, column, previous
+    PetscErrorCode :: ierr
+
+    CALL MatGetSize(matPETSC%matK, global_rows, global_columns, ierr); CHKERRA(ierr)
+    ALLOCATE(rows(matPETSC%nnz), columns(matPETSC%nnz), last_entry(global_columns))
+    columns = matPETSC%cols - 1
+    last_entry = 0
+    DO row = 1, matPETSC%n
+       first = matPETSC%rowptr(row)
+       last = matPETSC%rowptr(row + 1) - 1
+       rows(first:last) = matPETSC%loc2glob(row) - 1
+       DO entry = first, last
+          column = matPETSC%cols(entry)
+          IF (column < 1 .OR. column > global_columns) CYCLE
+          previous = last_entry(column)
+          ! Row insertion keeps the last value. COO sums duplicates, so mask earlier entries.
+          IF (previous >= first) columns(previous) = -1
+          last_entry(column) = entry
+       END DO
+    END DO
+    ierr = mat_set_preallocation_coo_c(TRANSFER(matPETSC%matK%v, C_NULL_PTR), &
+         INT(matPETSC%nnz, C_PTRDIFF_T), rows, columns)
+    CHKERRA(ierr)
+  END SUBROUTINE preallocate_matrix_coo_PETSC
+
   !***********************************************
   ! From the generic CSR storage, fills the PETSC
   ! instance of the matrix
@@ -207,7 +255,9 @@ CONTAINS
   SUBROUTINE build_mat_PETSC(matPETSC)
     TYPE(PETSC_STRUC)     :: matPETSC
     PetscErrorCode        :: ierr
-    PetscInt              :: one = 1, r, rr
+    PetscInt, PARAMETER   :: one = 1
+    PetscInt              :: row, first, last
+    PetscInt, ALLOCATABLE :: columns(:)
     REAL*8                :: tps, tpe
     INTEGER               :: cks, clock_rate, cke
 
@@ -219,17 +269,22 @@ CONTAINS
        CALL system_CLOCK(cks, clock_rate)
     ENDIF
 
-    ! set the values in the matrix
-    DO r = 1, matPETSC%n
-       DO rr = matPETSC%rowptr(r), (matPETSC%rowptr(r+1)-1)
-          CALL MatSetValues(matPETSC%matK, one, [matPETSC%loc2glob(r)-1], &
-               one, [matPETSC%cols(rr)-1], [matPETSC%vals_matK(rr)], INSERT_VALUES, ierr)
+    IF (lssolver%coo_assembly) THEN
+       CALL MatSetValuesCOO(matPETSC%matK, matPETSC%vals_matK, INSERT_VALUES, ierr); CHKERRA(ierr)
+    ELSE
+       ! Submit each assembled CSR row in its existing column order.
+       columns = matPETSC%cols - 1
+       DO row = 1, matPETSC%n
+          first = matPETSC%rowptr(row)
+          last = matPETSC%rowptr(row + 1) - 1
+          IF (last < first) CYCLE
+          CALL MatSetValues(matPETSC%matK, one, [matPETSC%loc2glob(row)-1], &
+               last-first+1, columns(first:last), matPETSC%vals_matK(first:last), INSERT_VALUES, ierr)
           CHKERRA(ierr)
        END DO
-    END DO
-
-    CALL MatAssemblyBegin(matPETSC%matK,MAT_FINAL_ASSEMBLY, ierr)
-    CALL MatAssemblyEnd(matPETSC%matK,MAT_FINAL_ASSEMBLY, ierr)
+       CALL MatAssemblyBegin(matPETSC%matK,MAT_FINAL_ASSEMBLY, ierr)
+       CALL MatAssemblyEnd(matPETSC%matK,MAT_FINAL_ASSEMBLY, ierr)
+    ENDIF
 
     IF (lssolver%timing) THEN
        CALL cpu_TIME(tpe)

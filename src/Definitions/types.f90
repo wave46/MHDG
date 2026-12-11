@@ -690,6 +690,7 @@ MODULE types
 
      LOGICAL           :: timing    ! timing of the linear solver
      ! Parameters relative to the library PETSc
+     LOGICAL           :: coo_assembly = .TRUE. ! Reuse coordinate indices for PETSc matrix updates
      INTEGER           :: kspitrace     ! Display convergence at each iteration
      REAL*8            :: rtol       ! Relative tolerance
      REAL*8            :: atol       ! Absolute tolerance

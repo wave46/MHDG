@@ -73,6 +73,7 @@ SUBROUTINE READ_input()
   CHARACTER(100)        :: msg
   CHARACTER(20)         :: kmethd, ptype, kspmethd, pctype
   CHARACTER(80)         :: petsc_factor_solver
+  LOGICAL               :: coo_assembly
 
   CHARACTER(len=20)     :: smther, smther2, prol, restr, solve, restr2, prol2, solve2, mlcycle
   CHARACTER(len=20)     :: aggr_prol, par_aggr_alg, aggr_ord, aggr_filter, csolve, csbsolve, cmat
@@ -180,7 +181,7 @@ SUBROUTINE READ_input()
 #endif
   NAMELIST /UTILS_LST/ PRINTint, dotiming, freqdisp, freqsave, balance_diagnostics_mode,residual_diagnostics_mode, line_integrated_density_diagnostics
   NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,mglevels, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
-       &petsc_factor_solver,&
+       &petsc_factor_solver, coo_assembly,&
        &smther, jsweeps,&
        &novr, restr, prol, solve, fill, thrsol, smther2, jsweeps2, novr2, restr2, prol2, solve2, fill2, thrsol2, mlcycle,&
        &outer_sweeps, maxlevs, csize, aggr_prol, par_aggr_alg, aggr_ord, aggr_filter, mncrratio, athres,&
@@ -279,6 +280,7 @@ SUBROUTINE READ_input()
   newton_formulation = 'absolute'
   residual_atol=1.d-6;residual_rtol=1.d-4;residual_scales=1.d0
   petsc_factor_solver = ''
+  coo_assembly = .TRUE.
   ME = .FALSE.
   puff_slope = 0.d0 ! Accepted only for old namelist compatibility.
   dt0 = 0.d0
@@ -930,6 +932,7 @@ SUBROUTINE READ_input()
   lssolver%kspmethd       = kspmethd
   lssolver%pctype         = pctype
   lssolver%petsc_factor_solver = TRIM(petsc_factor_solver)
+  lssolver%coo_assembly   = sollib == 3 .AND. coo_assembly
   lssolver%gmresres       = gmresres
   lssolver%mglevels       = mglevels
   lssolver%mgtypeform     = mgtypeform
@@ -1286,6 +1289,7 @@ SUBROUTINE READ_input()
         PRINT *, '                - Restart:                                          ', lssolver%rest
      ELSEIF (lssolver%sollib == 3) THEN
         PRINT *, '                - Library used for the linear system:   PETSc      '
+        PRINT *, '                - COO matrix assembly:                              ', lssolver%coo_assembly
         PRINT *, '                - Iterative method:                                 ', lssolver%kspmethd
         PRINT *, '                - Preconditioner:                                   ', lssolver%pctype
         IF (LEN_TRIM(lssolver%petsc_factor_solver) > 0) THEN
