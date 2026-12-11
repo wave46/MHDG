@@ -207,7 +207,9 @@ CONTAINS
   SUBROUTINE build_mat_PETSC(matPETSC)
     TYPE(PETSC_STRUC)     :: matPETSC
     PetscErrorCode        :: ierr
-    PetscInt              :: one = 1, r, rr
+    PetscInt, PARAMETER   :: one = 1
+    PetscInt              :: row, first, last
+    PetscInt, ALLOCATABLE :: columns(:)
     REAL*8                :: tps, tpe
     INTEGER               :: cks, clock_rate, cke
 
@@ -219,13 +221,15 @@ CONTAINS
        CALL system_CLOCK(cks, clock_rate)
     ENDIF
 
-    ! set the values in the matrix
-    DO r = 1, matPETSC%n
-       DO rr = matPETSC%rowptr(r), (matPETSC%rowptr(r+1)-1)
-          CALL MatSetValues(matPETSC%matK, one, [matPETSC%loc2glob(r)-1], &
-               one, [matPETSC%cols(rr)-1], [matPETSC%vals_matK(rr)], INSERT_VALUES, ierr)
-          CHKERRA(ierr)
-       END DO
+    ! Submit each assembled CSR row in its existing column order.
+    columns = matPETSC%cols - 1
+    DO row = 1, matPETSC%n
+       first = matPETSC%rowptr(row)
+       last = matPETSC%rowptr(row + 1) - 1
+       IF (last < first) CYCLE
+       CALL MatSetValues(matPETSC%matK, one, [matPETSC%loc2glob(row)-1], &
+            last-first+1, columns(first:last), matPETSC%vals_matK(first:last), INSERT_VALUES, ierr)
+       CHKERRA(ierr)
     END DO
 
     CALL MatAssemblyBegin(matPETSC%matK,MAT_FINAL_ASSEMBLY, ierr)
