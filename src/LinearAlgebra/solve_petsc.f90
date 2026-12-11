@@ -16,8 +16,10 @@ MODULE solve_petsc
   IMPLICIT NONE
 
   PRIVATE :: mat_set_preallocation_coo_c, preallocate_matrix_coo_PETSC
-#ifndef TOR3D
   PRIVATE :: setup_polynomial_multigrid, set_multigrid_smoother_lu, create_trace_transfer_matrix
+  PRIVATE :: edge_prolongation, trace_projection, insert_trace_transfers
+#ifdef TOR3D
+  PRIVATE :: lateral_trace_product
 #endif
 
   ! Some PETSc versions expose this routine only through the C interface.
@@ -397,11 +399,9 @@ CONTAINS
     ! in case of PCMG set the additional info
     SELECT CASE (lssolver%pctype)
     CASE ('PCMG')
-#ifndef TOR3D
        IF (lssolver%mglevels == 2) THEN
           CALL setup_polynomial_multigrid(matPETSC)
        ELSE
-#endif
           CALL PCMGSetLevels(matPETSC%pc, INT(lssolver%mglevels, KIND=KIND(matPETSC%n)), PETSC_NULL_MPI_COMM, ierr)
           CHKERRA(ierr)
           SELECT CASE (lssolver%mgtypeform)
@@ -414,9 +414,7 @@ CONTAINS
           CASE (4)
              CALL PCMGSetType(matPETSC%pc, PC_MG_KASKADE, ierr); CHKERRA(ierr)
           END SELECT
-#ifndef TOR3D
        ENDIF
-#endif
     END SELECT
 
     ! set preconditioner up
@@ -424,9 +422,7 @@ CONTAINS
     CHKERRA(ierr)
     CALL KSPSetUp(matPETSC%ksp, ierr);
     CHKERRA(ierr)
-#ifndef TOR3D
     IF (lssolver%pctype == 'PCMG' .AND. lssolver%mglevels == 2) CALL set_multigrid_smoother_lu(matPETSC%pc)
-#endif
 
     ! print out the residue
     IF(lssolver%kspitrace .EQ. 1) THEN
@@ -498,7 +494,6 @@ CONTAINS
     END IF
   END SUBROUTINE solve_mat_PETSC
 
-#ifndef TOR3D
   SUBROUTINE setup_polynomial_multigrid(system)
     TYPE(PETSC_STRUC), INTENT(IN) :: system
     KSP :: coarse, smoother
@@ -511,7 +506,11 @@ CONTAINS
     IF (levels > 0) RETURN
     CALL PCMGSetLevels(system%pc, INT(2,KIND=KIND(levels)), PETSC_NULL_MPI_COMM, ierr); CHKERRA(ierr)
     CALL PCMGSetType(system%pc, PC_MG_MULTIPLICATIVE, ierr); CHKERRA(ierr)
+#ifdef TOR3D
+    CALL create_trace_transfers_3d(system, prolongation, restriction)
+#else
     CALL create_trace_transfers_2d(system, prolongation, restriction)
+#endif
     CALL PCMGSetInterpolation(system%pc, 1, prolongation, ierr); CHKERRA(ierr)
     CALL PCMGSetRestriction(system%pc, 1, restriction, ierr); CHKERRA(ierr)
     CALL MatDestroy(prolongation, ierr); CHKERRA(ierr)
@@ -562,27 +561,23 @@ CONTAINS
     CALL PCASMRestoreSubKSP(schwarz, local_count, first_local, subdomain_solvers, ierr); CHKERRA(ierr)
   END SUBROUTINE set_multigrid_smoother_lu
 
+#ifndef TOR3D
   SUBROUTINE create_trace_transfers_2d(system, prolongation, restriction)
-    USE reference_element, ONLY: feketeNodes1D, vandermonde_1d, orthopoly1D
-    USE LinearAlgebra, ONLY: solve_linear_system
     TYPE(PETSC_STRUC), INTENT(IN) :: system
     Mat, INTENT(OUT) :: prolongation, restriction
-    TYPE(Reference_element_type) :: coarse_edge
-    INTEGER :: face, element_face(2), fine_nodes, coarse_nodes, gauss_nodes, equations, node, equation
+    INTEGER :: face, element_face(2), fine_nodes, coarse_nodes, coarse_degree, gauss_nodes, equations
     INTEGER :: owned_faces, owned_face
     PetscInt :: fine_size, coarse_size, fine_offset, coarse_offset
-    PetscInt, ALLOCATABLE :: fine_rows(:), coarse_rows(:)
-    REAL*8, ALLOCATABLE :: vandermonde(:,:), polynomial(:,:), interpolation(:,:), coarse_basis(:,:)
-    REAL*8, ALLOCATABLE :: coordinates(:,:), tangent(:,:), weights(:), weighted_basis(:,:), projection(:,:)
+    REAL*8, ALLOCATABLE :: interpolation(:,:), coarse_basis(:,:)
+    REAL*8, ALLOCATABLE :: coordinates(:,:), tangent(:,:), weights(:), projection(:,:)
     MatType :: matrix_type
     PetscErrorCode :: ierr
 
     IF (refElPol%Ndeg < 2) ERROR STOP 'PETSc polynomial multigrid requires a fine order of at least two'
     fine_nodes = refElPol%Nfacenodes
     ! Match revival's first coarsening step.
-    coarse_edge%Ndeg = refElPol%Ndeg / 2
-    coarse_nodes = coarse_edge%Ndeg + 1
-    coarse_edge%Nfacenodes = coarse_nodes
+    coarse_degree = refElPol%Ndeg / 2
+    coarse_nodes = coarse_degree + 1
     equations = phys%Neq
     gauss_nodes = refElPol%NGauss1D
     owned_faces = Mesh%ukf
@@ -593,24 +588,14 @@ CONTAINS
     coarse_size = INT(owned_faces, KIND=KIND(coarse_size)) * coarse_nodes * equations
     IF (fine_size /= system%n) ERROR STOP 'PETSc multigrid trace size does not match the assembled system'
 
-    CALL feketeNodes1D(coarse_edge)
-    ALLOCATE(vandermonde(coarse_nodes,coarse_nodes), polynomial(coarse_nodes,fine_nodes))
     ALLOCATE(interpolation(coarse_nodes,fine_nodes), coarse_basis(gauss_nodes,coarse_nodes))
-    CALL vandermonde_1d(vandermonde, coarse_edge)
-    DO node = 1, fine_nodes
-       CALL orthopoly1D(refElPol%coord1d(node), coarse_edge%Ndeg, polynomial(:,node))
-    END DO
-    ! The low-order basis is nested in the fine one, so nodal evaluation gives exact prolongation.
-    CALL solve_linear_system(TRANSPOSE(vandermonde), polynomial, interpolation)
-    coarse_basis = MATMUL(refElPol%N1D, TRANSPOSE(interpolation))
-    DEALLOCATE(coarse_edge%coord1d)
+    CALL edge_prolongation(refElPol, coarse_degree, interpolation, coarse_basis)
 
     CALL MatGetType(system%matK, matrix_type, ierr); CHKERRA(ierr)
     CALL create_trace_transfer_matrix(prolongation, matrix_type, fine_size, coarse_size, INT(coarse_nodes,KIND=KIND(coarse_size)))
     CALL create_trace_transfer_matrix(restriction, matrix_type, coarse_size, fine_size, INT(fine_nodes,KIND=KIND(fine_size)))
-    ALLOCATE(fine_rows(fine_nodes), coarse_rows(coarse_nodes))
     ALLOCATE(coordinates(fine_nodes,2), tangent(gauss_nodes,2), weights(gauss_nodes))
-    ALLOCATE(weighted_basis(coarse_nodes,gauss_nodes), projection(coarse_nodes,fine_nodes))
+    ALLOCATE(projection(coarse_nodes,fine_nodes))
 
     ! Follow the trace orientation of the first element and assemble only owned, unknown faces.
     owned_face = 0
@@ -627,26 +612,15 @@ CONTAINS
        tangent = MATMUL(refElPol%Nxi1D, coordinates)
        weights = refElPol%gauss_weights1D * NORM2(tangent, DIM=2)
        IF (switch%axisym) weights = weights * MATMUL(refElPol%N1D, coordinates(:,1))
-       weighted_basis = TRANSPOSE(coarse_basis * SPREAD(weights, 2, coarse_nodes))
        ! L2 restriction weights the face integral by its geometry, including the cylindrical radius.
-       CALL solve_linear_system(MATMUL(weighted_basis, coarse_basis), &
-            MATMUL(weighted_basis, refElPol%N1D), projection)
+       CALL trace_projection(refElPol%N1D, coarse_basis, weights, projection)
 
        ! The local CSR rows pack owned faces in mesh order. The global trace ID
        ! determines where the block is inserted even if PETSc owns it on another rank.
        fine_offset = system%loc2glob(owned_face*fine_nodes*equations+1) - 1
        coarse_offset = (fine_offset / fine_nodes) * coarse_nodes
        owned_face = owned_face + 1
-       DO equation = 1, equations
-          fine_rows = fine_offset + [(node*equations+equation-1, node=0,fine_nodes-1)]
-          coarse_rows = coarse_offset + [(node*equations+equation-1, node=0,coarse_nodes-1)]
-          CALL MatSetValues(prolongation, SIZE(fine_rows,KIND=KIND(fine_size)), fine_rows, &
-               SIZE(coarse_rows,KIND=KIND(coarse_size)), coarse_rows, interpolation, INSERT_VALUES, ierr)
-          CHKERRA(ierr)
-          CALL MatSetValues(restriction, SIZE(coarse_rows,KIND=KIND(coarse_size)), coarse_rows, &
-               SIZE(fine_rows,KIND=KIND(fine_size)), fine_rows, TRANSPOSE(projection), INSERT_VALUES, ierr)
-          CHKERRA(ierr)
-       END DO
+       CALL insert_trace_transfers(prolongation, restriction, fine_offset, coarse_offset, interpolation, projection)
     END DO
 
     CALL MatAssemblyBegin(prolongation, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
@@ -654,28 +628,247 @@ CONTAINS
     CALL MatAssemblyBegin(restriction, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
     CALL MatAssemblyEnd(restriction, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
     IF (MPIvar%glob_id == 0) &
-         PRINT '(A,I0,A,I0)', ' PETSc multigrid trace orders: ', coarse_edge%Ndeg, ' -> ', refElPol%Ndeg
+         PRINT '(A,I0,A,I0)', ' PETSc multigrid trace orders: ', coarse_degree, ' -> ', refElPol%Ndeg
   END SUBROUTINE create_trace_transfers_2d
+#else
+  SUBROUTINE create_trace_transfers_3d(system, prolongation, restriction)
+    USE reference_element, ONLY: create_reference_element, compute_shape_functions_at_interp_points
+    TYPE(PETSC_STRUC), INTENT(IN) :: system
+    Mat, INTENT(OUT) :: prolongation, restriction
+    TYPE(Reference_element_type) :: coarse_pol
+    INTEGER :: pol_degree, tor_degree, coarse_end_nodes, fine_end_nodes, coarse_side_nodes, fine_side_nodes
+    INTEGER :: pol_nodes, coarse_pol_nodes, tor_nodes, coarse_tor_nodes, gauss_end, gauss_edge
+    INTEGER :: owned_elements, owned_faces, global_elements, global_faces
+    INTEGER :: element, face, element_face(2), sector, local_face
+    PetscInt :: fine_end_block, fine_side_block, coarse_end_block, coarse_side_block
+    PetscInt :: local_sector, global_coarse_sector, local_fine, local_coarse, global_coarse, global_fine
+    PetscInt :: fine_offset, coarse_offset, global_entity, local_offset
+    REAL*8, ALLOCATABLE :: end_interpolation(:,:), end_basis(:,:), end_projection(:,:)
+    REAL*8, ALLOCATABLE :: edge_interpolation(:,:), edge_basis(:,:), edge_projection(:,:)
+    REAL*8, ALLOCATABLE :: tor_interpolation(:,:), tor_basis(:,:), tor_projection(:,:)
+    REAL*8, ALLOCATABLE :: side_interpolation(:,:), side_projection(:,:)
+    REAL*8, ALLOCATABLE :: end_coordinates(:,:), edge_coordinates(:,:), dxi(:,:), deta(:,:), tangent(:,:)
+    REAL*8, ALLOCATABLE :: end_weights(:), edge_weights(:)
+    MatType :: matrix_type
+    PetscErrorCode :: ierr
 
-  SUBROUTINE create_trace_transfer_matrix(matrix, matrix_type, local_rows, local_columns, entries_per_row)
+    IF (Mesh%elemType /= 0) ERROR STOP '3D PETSc polynomial multigrid currently requires triangular poloidal elements'
+    IF (refElPol%Ndeg < 2) ERROR STOP 'PETSc polynomial multigrid requires a fine poloidal order of at least two'
+    pol_degree = refElPol%Ndeg / 2
+    tor_degree = MAX(1, refElTor%Ndeg / 2)
+    CALL create_reference_element(coarse_pol, 2, pol_degree, verbose=0)
+
+    fine_end_nodes = refElPol%Nnodes2D
+    coarse_end_nodes = coarse_pol%Nnodes2D
+    pol_nodes = refElPol%Nfacenodes
+    coarse_pol_nodes = coarse_pol%Nfacenodes
+    tor_nodes = refElTor%Nnodes1D
+    coarse_tor_nodes = tor_degree + 1
+    fine_side_nodes = pol_nodes * tor_nodes
+    coarse_side_nodes = coarse_pol_nodes * coarse_tor_nodes
+    gauss_end = refElPol%NGauss2D
+    gauss_edge = refElPol%NGauss1D
+
+    owned_elements = Mesh%Nelems
+    owned_faces = Mesh%ukf
+    global_elements = Mesh%Nelems
+    global_faces = Mesh%ukf
+#ifdef PARALL
+    owned_elements = owned_elements - COUNT(Mesh%ghostelems == 1)
+    owned_faces = owned_faces - COUNT(Mesh%ghostfaces(1:Mesh%ukf) == 1)
+    global_elements = Mesh%Nel_glob
+    global_faces = Mesh%Nfa_glob - Mesh%Ndir_glob
+#endif
+    fine_end_block = fine_end_nodes * phys%Neq
+    fine_side_block = fine_side_nodes * phys%Neq
+    coarse_end_block = coarse_end_nodes * phys%Neq
+    coarse_side_block = coarse_side_nodes * phys%Neq
+    local_sector = owned_elements * fine_end_block + owned_faces * fine_side_block
+    global_coarse_sector = global_elements * coarse_end_block + global_faces * coarse_side_block
+    local_fine = numer%ntor * local_sector
+    local_coarse = numer%ntor * (owned_elements * coarse_end_block + owned_faces * coarse_side_block)
+    global_fine = numer%ntor * (global_elements * fine_end_block + global_faces * fine_side_block)
+    global_coarse = numer%ntor * global_coarse_sector
+    IF (local_fine /= system%n) ERROR STOP '3D PETSc multigrid trace size does not match the assembled system'
+
+    CALL MatGetType(system%matK, matrix_type, ierr); CHKERRA(ierr)
+    ! Sector-major numbering can split a face block across PETSc ownership ranges.
+    CALL create_trace_transfer_matrix(prolongation, matrix_type, local_fine, local_coarse, &
+         INT(MAX(coarse_end_nodes,coarse_side_nodes),KIND=KIND(local_coarse)), global_coarse-local_coarse)
+    CALL create_trace_transfer_matrix(restriction, matrix_type, local_coarse, local_fine, &
+         INT(MAX(fine_end_nodes,fine_side_nodes),KIND=KIND(local_fine)), global_fine-local_fine)
+
+    ALLOCATE(end_interpolation(fine_end_nodes,coarse_end_nodes), end_basis(gauss_end,coarse_end_nodes))
+    ALLOCATE(end_projection(coarse_end_nodes,fine_end_nodes))
+    CALL compute_shape_functions_at_interp_points(coarse_pol, refElPol, end_interpolation)
+    end_basis = MATMUL(refElPol%N2D, end_interpolation)
+    CALL free_reference_element_pol(coarse_pol)
+
+    ALLOCATE(edge_interpolation(coarse_pol_nodes,pol_nodes), edge_basis(gauss_edge,coarse_pol_nodes))
+    ALLOCATE(edge_projection(coarse_pol_nodes,pol_nodes))
+    CALL edge_prolongation(refElPol, pol_degree, edge_interpolation, edge_basis)
+    ALLOCATE(tor_interpolation(coarse_tor_nodes,tor_nodes), tor_basis(refElTor%NGauss1D,coarse_tor_nodes))
+    ALLOCATE(tor_projection(coarse_tor_nodes,tor_nodes))
+    CALL edge_prolongation(refElTor, tor_degree, tor_interpolation, tor_basis)
+    CALL trace_projection(refElTor%N1D, tor_basis, refElTor%gauss_weights1D, tor_projection)
+    ALLOCATE(side_interpolation(coarse_side_nodes,fine_side_nodes), side_projection(coarse_side_nodes,fine_side_nodes))
+    side_interpolation = lateral_trace_product(edge_interpolation, tor_interpolation)
+
+    ALLOCATE(end_coordinates(fine_end_nodes,2), dxi(gauss_end,2), deta(gauss_end,2), end_weights(gauss_end))
+    ALLOCATE(edge_coordinates(pol_nodes,2), tangent(gauss_edge,2), edge_weights(gauss_edge))
+    local_face = 0
+    DO element = 1, Mesh%Nelems
+#ifdef PARALL
+       IF (Mesh%ghostelems(element) == 1) CYCLE
+       global_entity = Mesh%loc2glob_el(element) - 1
+#else
+       global_entity = element - 1
+#endif
+       end_coordinates = Mesh%X(Mesh%T(element,:),:)
+       dxi = MATMUL(refElPol%Nxi2D, end_coordinates)
+       deta = MATMUL(refElPol%Neta2D, end_coordinates)
+       end_weights = refElPol%gauss_weights2D * ABS(dxi(:,1)*deta(:,2) - dxi(:,2)*deta(:,1))
+       ! Retain revival's cylindrical weight in the projection on both face types.
+       IF (switch%axisym) end_weights = end_weights * MATMUL(refElPol%N2D, end_coordinates(:,1))
+       CALL trace_projection(refElPol%N2D, end_basis, end_weights, end_projection)
+
+       local_offset = local_face * fine_end_block
+       local_face = local_face + 1
+       DO sector = 0, numer%ntor-1
+          fine_offset = system%loc2glob(sector*local_sector + local_offset + 1) - 1
+          coarse_offset = sector*global_coarse_sector + global_entity*coarse_end_block
+          CALL insert_trace_transfers(prolongation, restriction, fine_offset, coarse_offset, &
+               TRANSPOSE(end_interpolation), end_projection)
+       END DO
+    END DO
+
+    local_face = 0
+    DO face = 1, Mesh%ukf
+#ifdef PARALL
+       IF (Mesh%ghostfaces(face) == 1) CYCLE
+       global_entity = Mesh%loc2glob_fa(face) - 1
+#else
+       global_entity = face - 1
+#endif
+       IF (face <= Mesh%Nintfaces) THEN
+          element_face = Mesh%intfaces(face,1:2)
+       ELSE
+          element_face = Mesh%extfaces(face-Mesh%Nintfaces,1:2)
+       ENDIF
+       edge_coordinates = Mesh%X(Mesh%T(element_face(1),refElPol%Face_nodes(element_face(2),:)),:)
+       tangent = MATMUL(refElPol%Nxi1D, edge_coordinates)
+       edge_weights = refElPol%gauss_weights1D * NORM2(tangent, DIM=2)
+       IF (switch%axisym) edge_weights = edge_weights * MATMUL(refElPol%N1D, edge_coordinates(:,1))
+       CALL trace_projection(refElPol%N1D, edge_basis, edge_weights, edge_projection)
+       ! The lateral measure separates into edge and toroidal factors. The
+       ! constant angular width cancels from each sector's projection.
+       side_projection = lateral_trace_product(edge_projection, tor_projection)
+
+       local_offset = owned_elements*fine_end_block + local_face*fine_side_block
+       local_face = local_face + 1
+       DO sector = 0, numer%ntor-1
+          fine_offset = system%loc2glob(sector*local_sector + local_offset + 1) - 1
+          coarse_offset = sector*global_coarse_sector + global_elements*coarse_end_block + global_entity*coarse_side_block
+          CALL insert_trace_transfers(prolongation, restriction, fine_offset, coarse_offset, side_interpolation, side_projection)
+       END DO
+    END DO
+
+    CALL MatAssemblyBegin(prolongation, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
+    CALL MatAssemblyEnd(prolongation, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
+    CALL MatAssemblyBegin(restriction, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
+    CALL MatAssemblyEnd(restriction, MAT_FINAL_ASSEMBLY, ierr); CHKERRA(ierr)
+    IF (MPIvar%glob_id == 0) PRINT '(2(A,I0,A,I0))', ' PETSc multigrid poloidal orders: ', pol_degree, ' -> ', refElPol%Ndeg, &
+         ', toroidal orders: ', tor_degree, ' -> ', refElTor%Ndeg
+  END SUBROUTINE create_trace_transfers_3d
+
+  FUNCTION lateral_trace_product(poloidal, toroidal) RESULT(product)
+    REAL*8, INTENT(IN) :: poloidal(:,:), toroidal(:,:)
+    REAL*8 :: product(SIZE(poloidal,1)*SIZE(toroidal,1), SIZE(poloidal,2)*SIZE(toroidal,2))
+    INTEGER :: row, column, rows, columns
+
+    rows = SIZE(poloidal,1)
+    columns = SIZE(poloidal,2)
+    ! Poloidal nodes vary fastest in the HDG lateral trace.
+    DO column = 1, SIZE(toroidal,2)
+       DO row = 1, SIZE(toroidal,1)
+          product((row-1)*rows+1:row*rows,(column-1)*columns+1:column*columns) = toroidal(row,column)*poloidal
+       END DO
+    END DO
+  END FUNCTION lateral_trace_product
+#endif
+
+  SUBROUTINE create_trace_transfer_matrix(matrix, matrix_type, local_rows, local_columns, entries_per_row, remote_columns)
     Mat, INTENT(OUT) :: matrix
     MatType, INTENT(IN) :: matrix_type
     PetscInt, INTENT(IN) :: local_rows, local_columns, entries_per_row
-    PetscInt :: diagonal_entries, zero
+    PetscInt, OPTIONAL, INTENT(IN) :: remote_columns
+    PetscInt :: diagonal_entries, off_diagonal_entries
     PetscErrorCode :: ierr
 
-    zero = 0
+    off_diagonal_entries = 0
+    IF (PRESENT(remote_columns)) off_diagonal_entries = MIN(entries_per_row, remote_columns)
     diagonal_entries = MIN(entries_per_row, local_columns)
     CALL MatCreate(PETSC_COMM_WORLD, matrix, ierr); CHKERRA(ierr)
-    ! Both ownership ranges are multiples of a face block. Each transfer row
-    ! couples to columns of the same face and therefore stays in the diagonal block.
     CALL MatSetSizes(matrix, local_rows, local_columns, PETSC_DETERMINE, PETSC_DETERMINE, ierr); CHKERRA(ierr)
     CALL MatSetType(matrix, matrix_type, ierr); CHKERRA(ierr)
     CALL MatSeqAIJSetPreallocation(matrix, diagonal_entries, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
     CALL MatMPIAIJSetPreallocation(matrix, diagonal_entries, PETSC_NULL_INTEGER_ARRAY, &
-         zero, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
+         off_diagonal_entries, PETSC_NULL_INTEGER_ARRAY, ierr); CHKERRA(ierr)
   END SUBROUTINE create_trace_transfer_matrix
-#endif
+
+  SUBROUTINE edge_prolongation(fine_edge, coarse_degree, interpolation, coarse_basis)
+    USE reference_element, ONLY: feketeNodes1D, vandermonde_1d, orthopoly1D
+    USE LinearAlgebra, ONLY: solve_linear_system
+    TYPE(Reference_element_type), INTENT(IN) :: fine_edge
+    INTEGER, INTENT(IN) :: coarse_degree
+    REAL*8, INTENT(OUT) :: interpolation(:,:), coarse_basis(:,:)
+    TYPE(Reference_element_type) :: coarse_edge
+    REAL*8 :: vandermonde(coarse_degree+1,coarse_degree+1), polynomial(coarse_degree+1,fine_edge%Nfacenodes)
+    INTEGER :: node
+
+    coarse_edge%Ndeg = coarse_degree
+    coarse_edge%Nfacenodes = coarse_degree + 1
+    CALL feketeNodes1D(coarse_edge)
+    CALL vandermonde_1d(vandermonde, coarse_edge)
+    DO node = 1, fine_edge%Nfacenodes
+       CALL orthopoly1D(fine_edge%coord1d(node), coarse_degree, polynomial(:,node))
+    END DO
+    ! A coarse polynomial is exactly representable at the fine nodes.
+    CALL solve_linear_system(TRANSPOSE(vandermonde), polynomial, interpolation)
+    coarse_basis = MATMUL(fine_edge%N1D, TRANSPOSE(interpolation))
+    DEALLOCATE(coarse_edge%coord1d)
+  END SUBROUTINE edge_prolongation
+
+  SUBROUTINE trace_projection(fine_basis, coarse_basis, weights, projection)
+    USE LinearAlgebra, ONLY: solve_linear_system
+    REAL*8, INTENT(IN) :: fine_basis(:,:), coarse_basis(:,:), weights(:)
+    REAL*8, INTENT(OUT) :: projection(:,:)
+    REAL*8 :: weighted_basis(SIZE(coarse_basis,2),SIZE(coarse_basis,1))
+
+    weighted_basis = TRANSPOSE(coarse_basis * SPREAD(weights, 2, SIZE(coarse_basis,2)))
+    CALL solve_linear_system(MATMUL(weighted_basis, coarse_basis), MATMUL(weighted_basis, fine_basis), projection)
+  END SUBROUTINE trace_projection
+
+  SUBROUTINE insert_trace_transfers(prolongation, restriction, fine_offset, coarse_offset, interpolation, projection)
+    Mat, INTENT(IN) :: prolongation, restriction
+    PetscInt, INTENT(IN) :: fine_offset, coarse_offset
+    REAL*8, INTENT(IN) :: interpolation(:,:), projection(:,:)
+    PetscInt :: fine_rows(SIZE(interpolation,2)), coarse_rows(SIZE(interpolation,1))
+    PetscInt :: fine_nodes, coarse_nodes
+    INTEGER :: equation, node
+    PetscErrorCode :: ierr
+
+    fine_nodes = SIZE(fine_rows)
+    coarse_nodes = SIZE(coarse_rows)
+    DO equation = 1, phys%Neq
+       fine_rows = fine_offset + [(node*phys%Neq+equation-1, node=0,fine_nodes-1)]
+       coarse_rows = coarse_offset + [(node*phys%Neq+equation-1, node=0,coarse_nodes-1)]
+       CALL MatSetValues(prolongation, fine_nodes, fine_rows, coarse_nodes, coarse_rows, interpolation, INSERT_VALUES, ierr)
+       CHKERRA(ierr)
+       CALL MatSetValues(restriction, coarse_nodes, coarse_rows, fine_nodes, fine_rows, TRANSPOSE(projection), INSERT_VALUES, ierr)
+       CHKERRA(ierr)
+    END DO
+  END SUBROUTINE insert_trace_transfers
 
   SUBROUTINE get_petsc_pc_failure(code,mumps_info)
     INTEGER, INTENT(OUT) :: code, mumps_info(2)

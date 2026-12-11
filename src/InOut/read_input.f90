@@ -389,13 +389,12 @@ SUBROUTINE READ_input()
 
   IF (sollib == 3 .AND. pctype == 'PCMG' .AND. mglevels > 1) THEN
 #ifdef TOR3D
-     ERROR STOP 'PETSc polynomial multigrid currently requires a 2D build'
-#else
+     IF (npartor /= 1) ERROR STOP '3D PETSc polynomial multigrid currently requires npartor = 1'
+#endif
      IF (mglevels /= 2 .OR. mgtypeform /= 1) &
           ERROR STOP 'PETSc polynomial multigrid requires mglevels = 2 and mgtypeform = 1'
      IF (kspmethd /= 'KSPFGMRES' .OR. kspnorm /= 2) &
           ERROR STOP 'PETSc polynomial multigrid requires KSPFGMRES with kspnorm = 2'
-#endif
   ENDIF
 
   ! In moving-equilibrium runs nts is the final global step, not a count of

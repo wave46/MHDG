@@ -120,13 +120,19 @@ check-petsc-coo :
 	@exit 1
 endif
 
-ifeq ($(PETSC)-$(DIM),$(LIB_YES)-2D)
-check-petsc-multigrid : $(PETSC_CHECK_OBJECTS)
-	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_petsc_multigrid.f90 $^ -o petsc_multigrid_check $(LIB)
+ifeq ($(PETSC),$(LIB_YES))
+ifeq ($(DIM),3D)
+PETSC_MULTIGRID_TEST = ../unit_tests/fortran/test_petsc_multigrid_3d.f90
+else
+PETSC_MULTIGRID_TEST = ../unit_tests/fortran/test_petsc_multigrid.f90
+endif
+
+check-petsc-multigrid : $(PETSC_MULTIGRID_TEST) $(PETSC_CHECK_OBJECTS)
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all $^ -o petsc_multigrid_check $(LIB)
 	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./petsc_multigrid_check
 else
 check-petsc-multigrid :
-	@echo '$@ requires PETSC=yes DIM=2D' >&2
+	@echo '$@ requires PETSC=yes' >&2
 	@exit 1
 endif
 
