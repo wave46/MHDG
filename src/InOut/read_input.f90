@@ -33,6 +33,7 @@ SUBROUTINE READ_input()
 #endif
   IMPLICIT NONE
 
+  LOGICAL               :: dd_metis
   LOGICAL               :: driftdia,driftexb, axisym, steady,dotiming,psdtime,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt
   LOGICAL               :: ckeramp,saveNR,filter,saveTau,transport_1d,lstiming,fixdPotLim,dirivortcore,dirivortlim,convvort,logrho
   LOGICAL               :: check_neutral_positivity, saveNR_debug
@@ -149,7 +150,7 @@ SUBROUTINE READ_input()
   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym,external_heating, impurity_radiation, init, driftdia, driftexb, testcase, OhmicSrc, ME,diff_reverse_Ip, target_variable, RMP, Ripple, psdtime, diffred, diffred_min_decrement, diffmin, &
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
        & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
-       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d,saveNR_debug
+       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d,saveNR_debug,dd_metis
   NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,field_direction_from_element_flux,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
@@ -281,6 +282,7 @@ SUBROUTINE READ_input()
   residual_atol=1.d-6;residual_rtol=1.d-4;residual_scales=1.d0
   petsc_factor_solver = ''
   coo_assembly = .TRUE.
+  dd_metis = .TRUE.
   mglevels = 1
   mgtypeform = 1
   ME = .FALSE.
@@ -623,6 +625,13 @@ SUBROUTINE READ_input()
 
   ! Storing at the right place
   switch%steady           = steady
+#ifdef WITH_METIS
+  switch%dd_metis         = dd_metis .AND. MPIvar%glob_size > 1
+#else
+  switch%dd_metis         = .FALSE.
+  IF (dd_metis .AND. MPIvar%glob_size > 1 .AND. MPIvar%glob_id == 0 .AND. printint > 0) &
+       WRITE(*,'(A)') 'METIS support is unavailable in this build. Using geometric partitioning.'
+#endif
   switch%read_gmsh        = read_gmsh
   switch%readMeshFromSol  = readMeshFromSol
   switch%set_2d_order     = set_2d_order

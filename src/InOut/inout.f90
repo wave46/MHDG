@@ -1303,6 +1303,8 @@ CONTAINS
       CALL HDF5_logical_saving(group_id2, switch%driftdia, 'diamagnetic_drift')
       CALL HDF5_logical_saving(group_id2, switch%driftexb, 'ExB_drift')
       CALL HDF5_logical_saving(group_id2, switch%steady, 'steady')
+      IF (switch%dd_metis .AND. MPIvar%glob_size > 1) &
+           CALL HDF5_logical_saving(group_id2, switch%dd_metis, 'dd_metis')
       CALL HDF5_integer_saving(group_id2, switch%testcase, 'testcase')
       CALL HDF5_logical_saving(group_id2, switch%ohmicsrc, 'ohmicsrc')
       CALL HDF5_logical_saving(group_id2, switch%ME, 'ME')
