@@ -5,7 +5,7 @@ PROGRAM test_adaptive_checkpoint
   USE Main_utils, ONLY: begin_diffusion_stage, retry_diffusion_stage, newton_refinement_required, &
        accept_newton_update, physical_iterate_valid, ir, errNR, max_osc, restart_adapt, uiter, it, nts, &
        advance_time_step, prepare_time_step, solve_time_step_trial, diffusion_backoff_needed, newton_result_t, setSolName
-  USE time_stepping, ONLY: schedule_half_step, update_timestep_growth
+  USE time_stepping, ONLY: next_physical_time, schedule_half_step, update_timestep_growth, reset_timestep_growth
   USE globals, ONLY: sol, time, switch, phys, adapt, numer, matK, simpar, input, refElPol
   USE MPI_OMP, ONLY: MPIvar
   USE solver_status, ONLY: solve_retry, solve_success
@@ -55,7 +55,49 @@ PROGRAM test_adaptive_checkpoint
   DEALLOCATE(best_u,best_q,sol%u,sol%q,sol%u_conv,sol%q_conv)
   WRITE(*,*) 'adaptive checkpoint: repeated updates, remeshing, independent copies and completed-state refresh PASS'
   CALL check_diffusion_continuation()
+  CALL check_growth_at_nonzero_start()
 CONTAINS
+  SUBROUTINE check_growth_at_nonzero_start()
+    REAL*8, PARAMETER :: time_scale = 1.374d-7
+    REAL*8 :: endpoint, proposal
+    INTEGER :: step, status
+    LOGICAL :: finished, grew
+    CHARACTER(160) :: message
+
+    switch%psdtime = .FALSE.
+    time%legacy_input = .FALSE.
+    time%mode = 'adaptive'
+    time%dt_grow_on_easy = .TRUE.
+    time%dt_reduce_on_failure = .TRUE.
+    time%dt_min = 1.d-6/time_scale
+    time%dt_max = 1.d0/time_scale
+    time%dt_growth_factor = 1.2d0
+    time%dt_growth_easy_steps = 2
+    time%t = 33.9d0/time_scale
+    time%t_final = 57.9d0/time_scale
+    proposal = 1.d-3/time_scale
+    time%dt_next = proposal
+    CALL reset_timestep_growth()
+    DO step = 1,3
+       CALL next_physical_time(endpoint,finished,status,message)
+       IF (finished .OR. status /= 0) ERROR STOP 'could not select full physical step'
+       time%dt = endpoint-time%t
+       time%t = endpoint
+       CALL update_timestep_growth(12,1.d0/step,.TRUE.,grew)
+       IF (grew .NEQV. (step == 3)) ERROR STOP 'physical step growth at nonzero start'
+    END DO
+    IF (time%dt_next /= proposal*time%dt_growth_factor) ERROR STOP 'wrong physical step growth factor'
+
+    time%t_final = time%t+0.5d0*time%dt_next
+    CALL next_physical_time(endpoint,finished,status,message)
+    IF (finished .OR. status /= 0 .OR. endpoint /= time%t_final) ERROR STOP 'could not select clipped final step'
+    time%dt = endpoint-time%t
+    time%t = endpoint
+    CALL update_timestep_growth(10,0.1d0,.TRUE.,grew)
+    IF (grew .OR. time%growth%nr_iterations /= 0) ERROR STOP 'clipped final step retained growth history'
+    WRITE(*,*) 'adaptive checkpoint: physical step growth at nonzero start and clipped final step PASS'
+  END SUBROUTINE check_growth_at_nonzero_start
+
   SUBROUTINE check_diffusion_continuation()
     TYPE(newton_result_t) :: result
     CHARACTER(160) :: message
