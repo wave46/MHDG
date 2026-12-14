@@ -220,6 +220,17 @@ current inputs: exact values/orientation and attributes, untouched sources,
 non-overwrite, late grid/time rejection without a partial output, and sampling
 converted files with the Fortran reader.
 
+The 3D field fixture checks packed `(time,phi,R,Z)` output, ignores auxiliary
+timestamps on a stationary input, rejects changing toroidal coordinates, and
+checks the Fortran hyperslab reader at a chosen time and angle, including
+out-of-range indices.
+
+`make check-moving-3d-field DIM=3D MODE=parall MDL=NGammaTiTe PETSC=yes`
+runs a cold step on a generated two-element mesh with a packed 3D field. It
+checks the interpolated field, the toroidal seam, and the time bracket
+recorded in the checkpoint. The parallel target uses two ranks and accepts
+the `MPIEXEC` launcher override.
+
 The same target checks the [heating provider](../docs/inputs/heating.md#implementation-notes)
 with its own non-square grid and timestamps: both power channels, forward and
 reverse sampling, stationary/one-frame equivalence, endpoint coverage, cache

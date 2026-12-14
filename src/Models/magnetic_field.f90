@@ -11,7 +11,7 @@ MODULE magnetic_field
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   USE adaptivity_field, ONLY: retain_repair_field,clear_repair_field
   USE input_files, ONLY: resolve_input_filename, numbered_stem, numbered_filename, last_numbered_frame
-  USE rectangular_series_io, ONLY: locate_series_time
+  USE rectangular_series_io, ONLY: locate_series_time, rectangular_series_t
   USE equilibrium_series, ONLY: equilibrium_series_t, equilibrium_sample_t
   USE prec_const
   USE flux_surface_geometry, ONLY: core_surface_geometry
@@ -37,11 +37,15 @@ MODULE magnetic_field
   PRIVATE :: core_surface_geometry
   PRIVATE :: identify_equilibrium_grid
 #ifdef TOR3D
-  PRIVATE :: load_3d_field_grid, read_3d_field_nodes
+  PRIVATE :: load_3d_field_grid, open_3d_field_input, read_3d_field_nodes
   PRIVATE :: read_3d_frame_grid, read_3d_grid_coordinates, sample_toroidal_plane
   PRIVATE :: toroidal_plane_interval, check_3d_grid_axes, check_3d_field_shape
   CHARACTER(LEN=6), PARAMETER, PRIVATE :: field_3d_datasets(4) = ['Br3D  ', 'Bz3D  ', 'Bphi3D', 'flux3D']
-  INTEGER, SAVE, PRIVATE :: field_3d_frame_shape(3) = 0
+  CHARACTER(LEN=16), PARAMETER, PRIVATE :: field_3d_series_datasets(4) = &
+       [CHARACTER(LEN=16) :: 'equilibrium/Br', 'equilibrium/Bz', 'equilibrium/Bphi', 'equilibrium/psi']
+  TYPE(rectangular_series_t), SAVE, PRIVATE :: field_3d_series
+  REAL(float), ALLOCATABLE, SAVE, PRIVATE :: field_3d_phi(:), field_3d_r(:), field_3d_z(:)
+  CHARACTER(LEN=1000), SAVE, PRIVATE :: field_3d_stem = ''
 #endif
 
   REAL*8, PARAMETER :: field_fit_accepted_rms = 0.10d0
@@ -53,6 +57,7 @@ MODULE magnetic_field
   REAL(float), ALLOCATABLE, SAVE, PRIVATE :: equilibrium_times(:)
   LOGICAL, SAVE, PRIVATE :: equilibrium_input_open = .FALSE.
   LOGICAL, SAVE, PRIVATE :: equilibrium_grid_identified = .FALSE., field_grid_3d = .FALSE.
+  LOGICAL, SAVE, PRIVATE :: field_3d_trajectory = .FALSE.
   TYPE, PRIVATE :: control_curve_t
      CHARACTER(LEN=1000) :: path = ''
      REAL(float), ALLOCATABLE :: times(:), values(:)
@@ -78,6 +83,7 @@ CONTAINS
        CALL configure_legacy_equilibrium_input(filename, current_path, ierr, message)
        CALL abort_on_equilibrium_error(ierr, message)
     ENDIF
+    CALL equilibrium_input%time_points(equilibrium_times)
     CALL configure_magnetic_clock()
     equilibrium_input_open = .TRUE.
     IF (MPIvar%glob_id == 0) WRITE(6,*) 'Equilibrium provider opened: ', TRIM(input%field_path)
@@ -113,7 +119,6 @@ CONTAINS
     REAL(float) :: actual_time, weight
     CHARACTER(LEN=256) :: message
 
-    CALL equilibrium_input%time_points(equilibrium_times)
     IF (.NOT. time%legacy_input) THEN
        switch%ME = SIZE(equilibrium_times) > 1
        IF (time%mode == 'prescribed' .AND. .NOT. switch%ME) &
@@ -135,8 +140,8 @@ CONTAINS
   END SUBROUTINE configure_magnetic_clock
 
   LOGICAL FUNCTION magnetic_field_is_time_dependent()
-    IF (uses_equilibrium_grid()) THEN
-       CALL open_magnetic_input()
+    IF (uses_equilibrium_grid()) CALL open_magnetic_input()
+    IF (equilibrium_input_open) THEN
        magnetic_field_is_time_dependent = SIZE(equilibrium_times) > 1
     ELSE
        IF (.NOT. time%legacy_input .AND. switch%ME) &
@@ -172,9 +177,9 @@ CONTAINS
     INTEGER(HID_T) :: file_id
     CHARACTER(LEN=1000) :: filename
 
-    IF (uses_equilibrium_grid()) THEN
-       CALL open_magnetic_input()
-       CALL equilibrium_input%time_points(times)
+    IF (uses_equilibrium_grid()) CALL open_magnetic_input()
+    IF (equilibrium_input_open) THEN
+       times = equilibrium_times
     ELSE
        ! Legacy nodal input has the same frame clock without a rectangular grid.
        IF (.NOT. ALLOCATED(equilibrium_times)) THEN
@@ -223,12 +228,15 @@ CONTAINS
     CALL clear_repair_field()
     CALL equilibrium_input%clear()
 #ifdef TOR3D
-    field_3d_frame_shape = 0
+    CALL field_3d_series%clear()
+    IF (ALLOCATED(field_3d_phi)) DEALLOCATE(field_3d_phi, field_3d_r, field_3d_z)
+    field_3d_stem = ''
 #endif
     IF (ALLOCATED(equilibrium_times)) DEALLOCATE(equilibrium_times)
     equilibrium_input_open = .FALSE.
     equilibrium_grid_identified = .FALSE.
     field_grid_3d = .FALSE.
+    field_3d_trajectory = .FALSE.
   END SUBROUTINE close_magnetic_input
 
   LOGICAL FUNCTION uses_equilibrium_grid()
@@ -244,7 +252,7 @@ CONTAINS
     CHARACTER(LEN=1000) :: filename
     INTEGER(HID_T) :: file_id
     INTEGER :: ierr
-    LOGICAL :: has_field, has_flux
+    LOGICAL :: has_field, has_flux, has_grid
 
     IF (equilibrium_grid_identified) RETURN
     IF (switch%testcase < 50 .OR. switch%testcase > 59 .OR. .NOT. input%field_from_grid) RETURN
@@ -256,8 +264,14 @@ CONTAINS
     CALL abort_on_equilibrium_error(ierr, 'Checking the equilibrium field datasets')
     CALL H5Lexists_f(file_id, 'flux3D', has_flux, ierr)
     CALL abort_on_equilibrium_error(ierr, 'Checking the equilibrium flux datasets')
+    CALL H5Lexists_f(file_id, 'grid', has_grid, ierr)
+    CALL abort_on_equilibrium_error(ierr, 'Checking the equilibrium grid group')
+    IF (has_grid) THEN
+       CALL H5Lexists_f(file_id, 'grid/phi', field_3d_trajectory, ierr)
+       CALL abort_on_equilibrium_error(ierr, 'Checking the 3D trajectory grid')
+    ENDIF
     CALL HDF5_close(file_id)
-    field_grid_3d = has_field .OR. has_flux
+    field_grid_3d = has_field .OR. has_flux .OR. field_3d_trajectory
     IF (.NOT. field_grid_3d .AND. input%field_dimensions(3) /= 0) &
          CALL abort_on_equilibrium_error(-1, 'A third field_dimensions entry requires a 3D grid in '//TRIM(filename))
     IF (field_grid_3d) THEN
@@ -268,10 +282,8 @@ CONTAINS
             CALL abort_on_equilibrium_error(-1, 'The 3D field grid requires compute_from_flux=F')
        IF (switch%ohmicsrc) &
             CALL abort_on_equilibrium_error(-1, 'Ohmic heating and diffusion scaled by current require equilibrium current data')
-       IF (.NOT. time%legacy_input .AND. time%mode == 'prescribed') &
-            CALL abort_on_equilibrium_error(-1, 'Prescribed time stepping requires a physical-time provider for 3D field grids')
-       IF (switch%ME .AND. (.NOT. time%legacy_input .OR. switch%steady)) &
-            CALL abort_on_equilibrium_error(-1, 'Moving 3D fields require legacy stepping and steady=F')
+       IF (switch%ME .AND. switch%steady) &
+            CALL abort_on_equilibrium_error(-1, 'Moving 3D fields require steady=F')
        IF (phys%initial_flux_gaussian_width > 0.d0 .OR. phys%heating_power > 0.d0 .OR. &
            switch%transport_1d .OR. switch%import_diffusion_1D) &
             CALL abort_on_equilibrium_error(-1, 'Flux Gaussian initialization, Gaussian heating and 1D profiles require surface data')
@@ -748,24 +760,97 @@ CONTAINS
   END SUBROUTINE load_magnetic_field_grid
 
 #ifdef TOR3D
+  SUBROUTINE open_3d_field_input(filename)
+    CHARACTER(LEN=*), INTENT(IN) :: filename
+    CHARACTER(LEN=1000) :: message, numbered_file
+    INTEGER(HID_T) :: file_id
+    INTEGER :: last_frame, frame, ierr
+
+    IF (equilibrium_input_open) RETURN
+    IF (field_3d_trajectory) THEN
+       CALL field_3d_series%open(filename, 'equilibrium', ierr, message, '3D equilibrium')
+       CALL abort_on_equilibrium_error(ierr, message)
+       file_id = field_3d_series%file()
+       CALL field_3d_series%time_points(equilibrium_times)
+       CALL field_3d_series%grid(field_3d_r, field_3d_z)
+       CALL HDF5_real_vector_reading(file_id, 'grid/phi', field_3d_phi, ierr)
+       CALL abort_on_equilibrium_error(ierr, 'Reading the toroidal angles grid/phi')
+       CALL check_3d_grid_axes(field_3d_phi, field_3d_r, field_3d_z)
+       CALL check_3d_field_shape(file_id, field_3d_series_datasets, &
+            [SIZE(field_3d_z),SIZE(field_3d_r),SIZE(field_3d_phi),SIZE(equilibrium_times)])
+    ELSE
+       last_frame = last_numbered_frame(filename)
+       ALLOCATE(equilibrium_times(last_frame+1))
+       equilibrium_times = 0.d0
+       IF (last_frame > 0) THEN
+          CALL numbered_stem(filename, field_3d_stem, ierr, message)
+          CALL abort_on_equilibrium_error(ierr, message)
+          DO frame = 0, last_frame
+             numbered_file = numbered_filename(field_3d_stem, frame)
+             CALL HDF5_open(numbered_file, file_id, ierr)
+             CALL abort_on_equilibrium_error(ierr, 'Opening 3D field '//TRIM(numbered_file))
+             IF (frame == 0) CALL read_3d_frame_grid(file_id, field_3d_phi, field_3d_r, field_3d_z)
+             CALL HDF5_real_reading(file_id, equilibrium_times(frame+1), 'time', ierr)
+             CALL abort_on_equilibrium_error(ierr, 'Reading time from 3D field frame '//TRIM(numbered_file))
+             CALL HDF5_close(file_id)
+          ENDDO
+          IF (.NOT. ALL(ieee_is_finite(equilibrium_times)) .OR. &
+               ANY(equilibrium_times(2:) <= equilibrium_times(:last_frame))) &
+               CALL abort_on_equilibrium_error(-1, '3D equilibrium times must be finite and strictly increasing')
+       ENDIF
+    ENDIF
+    CALL configure_magnetic_clock()
+    equilibrium_input_open = .TRUE.
+  END SUBROUTINE open_3d_field_input
+
   SUBROUTINE load_3d_field_grid(frame)
     INTEGER, OPTIONAL, INTENT(IN) :: frame
     CHARACTER(LEN=1000) :: filename, stem, message
-    INTEGER :: ierr
-    REAL(float), ALLOCATABLE :: values(:,:)
+    INTEGER :: ierr, left, right
+    REAL(float) :: actual_time, weight
+    REAL(float), ALLOCATABLE :: values(:,:), next_values(:,:)
 
-    IF (switch%ME) THEN
-       IF (switch%diff_reverse_Ip) &
-            CALL abort_on_equilibrium_error(-1, 'Diffusion scaled by current requires equilibrium current data')
+    filename = equilibrium_input_filename(input%field_path, 0)
+    IF (field_3d_trajectory .OR. .NOT. time%legacy_input) CALL open_3d_field_input(filename)
+    IF (switch%ME .AND. switch%diff_reverse_Ip) &
+         CALL abort_on_equilibrium_error(-1, 'Diffusion scaled by current requires equilibrium current data')
+
+    left = 1
+    right = 1
+    weight = 0.d0
+    IF (.NOT. time%legacy_input) THEN
+       CALL locate_series_time(equilibrium_times, time%t_target*simpar%refval_time, &
+            left, right, actual_time, weight, ierr, message)
+       CALL abort_on_equilibrium_error(ierr, message)
+       IF (LEN_TRIM(field_3d_stem) > 0) filename = numbered_filename(field_3d_stem, left-1)
+    ELSEIF (field_3d_trajectory .AND. switch%ME) THEN
+       left = equilibrium_frame_index(frame)+1
+       IF (left < 1 .OR. left > SIZE(equilibrium_times)) &
+            CALL abort_on_equilibrium_error(-1, 'Requested 3D field frame is outside input coverage')
+       right = left
+       time%t_ME = equilibrium_times(left)
+       IF (left > 1) time%dt_ME = equilibrium_times(left)-equilibrium_times(left-1)
+    ELSEIF (switch%ME) THEN
        CALL numbered_stem(input%field_path, stem, ierr, message)
        CALL abort_on_equilibrium_error(ierr, message)
        filename = numbered_filename(stem, equilibrium_frame_index(frame))
-    ELSE
-       filename = equilibrium_input_filename(input%field_path, 0)
     ENDIF
 
     ALLOCATE(values(SIZE(phys%magnetic_flux),SIZE(field_3d_datasets)))
-    CALL read_3d_field_nodes(filename, values)
+    IF (field_3d_trajectory) THEN
+       CALL read_3d_field_nodes(filename, values, left)
+    ELSE
+       CALL read_3d_field_nodes(filename, values)
+    ENDIF
+    IF (left /= right) THEN
+       ALLOCATE(next_values, MOLD=values)
+       IF (field_3d_trajectory) THEN
+          CALL read_3d_field_nodes(filename, next_values, right)
+       ELSE
+          CALL read_3d_field_nodes(numbered_filename(field_3d_stem, right-1), next_values)
+       ENDIF
+       values = (1.d0-weight)*values + weight*next_values
+    ENDIF
     phys%B = values(:,:3)
     phys%magnetic_flux = values(:,4)
     phys%omega = simpar%refval_charge/simpar%refval_mass*SQRT(SUM(phys%B**2,DIM=2))*simpar%refval_time
@@ -777,25 +862,43 @@ CONTAINS
 #endif
   END SUBROUTINE load_3d_field_grid
 
-  SUBROUTINE read_3d_field_nodes(filename, values)
+  SUBROUTINE read_3d_field_nodes(filename, values, time_frame)
     CHARACTER(LEN=*), INTENT(IN) :: filename
     REAL(float), INTENT(OUT) :: values(:,:)
+    INTEGER, OPTIONAL, INTENT(IN) :: time_frame
     INTEGER(HID_T) :: file_id
-    INTEGER :: ierr, plane, first, last, dimensions(3)
+    INTEGER :: ierr, plane, first, last
     REAL(float) :: tolerance
     REAL(float), ALLOCATABLE :: phi(:), r(:), z(:), coordinates(:,:)
+    CHARACTER(LEN=16) :: datasets(4)
 
-    CALL HDF5_open(filename, file_id, ierr)
-    CALL abort_on_equilibrium_error(ierr, 'Opening 3D field '//TRIM(filename))
-    CALL read_3d_frame_grid(file_id, phi, r, z)
-    dimensions = [SIZE(phi),SIZE(r),SIZE(z)]
-    IF (ANY(input%field_dimensions /= 0 .AND. input%field_dimensions /= dimensions)) &
-         CALL abort_on_equilibrium_error(-1, 'field_dimensions must match the 3D field shape (phi,R,Z)')
-    IF (switch%ME) THEN
-       IF (ANY(field_3d_frame_shape /= 0 .AND. field_3d_frame_shape /= dimensions)) &
-            CALL abort_on_equilibrium_error(-1, '3D field grid shape differs between frames')
-       field_3d_frame_shape = dimensions
+    IF (PRESENT(time_frame)) THEN
+       file_id = field_3d_series%file()
+       phi = field_3d_phi
+       r = field_3d_r
+       z = field_3d_z
+       datasets = field_3d_series_datasets
+    ELSE
+       CALL HDF5_open(filename, file_id, ierr)
+       CALL abort_on_equilibrium_error(ierr, 'Opening 3D field '//TRIM(filename))
+       CALL read_3d_frame_grid(file_id, phi, r, z)
+       IF (ALLOCATED(field_3d_phi)) THEN
+          IF (SIZE(phi) /= SIZE(field_3d_phi) .OR. SIZE(r) /= SIZE(field_3d_r) .OR. SIZE(z) /= SIZE(field_3d_z)) &
+               CALL abort_on_equilibrium_error(-1, '3D field grid shape differs between frames')
+          IF (.NOT. time%legacy_input) THEN
+             IF (ANY(phi /= field_3d_phi) .OR. ANY(r /= field_3d_r) .OR. ANY(z /= field_3d_z)) &
+                  CALL abort_on_equilibrium_error(-1, '3D field coordinates differ between frames')
+          ENDIF
+       ELSEIF (switch%ME) THEN
+          field_3d_phi = phi
+          field_3d_r = r
+          field_3d_z = z
+       ENDIF
+       datasets = field_3d_datasets
     ENDIF
+
+    IF (ANY(input%field_dimensions /= 0 .AND. input%field_dimensions /= [SIZE(phi),SIZE(r),SIZE(z)])) &
+         CALL abort_on_equilibrium_error(-1, 'field_dimensions must match the 3D field shape (phi,R,Z)')
     tolerance = 1.d-12*MAX(1.d0, MAXVAL(ABS(r)), MAXVAL(ABS(z)))
     IF (Mesh%xmin*phys%lscale < r(1)-tolerance .OR. Mesh%xmax*phys%lscale > r(SIZE(r))+tolerance .OR. &
         Mesh%ymin*phys%lscale < z(1)-tolerance .OR. Mesh%ymax*phys%lscale > z(SIZE(z))+tolerance) &
@@ -805,10 +908,11 @@ CONTAINS
     DO plane = 1, Mesh%Nnodes_toroidal
        first = (plane-1)*Mesh%Nnodes+1
        last = plane*Mesh%Nnodes
-       CALL sample_toroidal_plane(file_id, field_3d_datasets, phi, r, z, Mesh%toroidal(plane), coordinates, &
-            values(first:last,:))
+       CALL sample_toroidal_plane(file_id, datasets, phi, r, z, Mesh%toroidal(plane), coordinates, &
+            values(first:last,:), time_frame)
     ENDDO
-    IF (switch%ME) THEN
+    IF (PRESENT(time_frame)) RETURN
+    IF (time%legacy_input .AND. switch%ME) THEN
        CALL HDF5_real_reading(file_id, time%t_ME, 'time', ierr)
        CALL abort_on_equilibrium_error(ierr, 'Reading time from 3D field frame '//TRIM(filename))
        CALL HDF5_real_reading(file_id, time%dt_ME, 'dt', ierr)
@@ -919,11 +1023,12 @@ CONTAINS
     weight = (wrapped-phi(lower))/(upper_angle-phi(lower))
   END SUBROUTINE toroidal_plane_interval
 
-  SUBROUTINE sample_toroidal_plane(file_id, datasets, phi, r, z, angle, coordinates, values)
+  SUBROUTINE sample_toroidal_plane(file_id, datasets, phi, r, z, angle, coordinates, values, time_frame)
     INTEGER(HID_T), INTENT(IN) :: file_id
     REAL*8, INTENT(IN) :: phi(:), r(:), z(:), angle, coordinates(:,:)
     REAL*8, INTENT(OUT) :: values(:,:)
     CHARACTER(LEN=*), INTENT(IN) :: datasets(:)
+    INTEGER, OPTIONAL, INTENT(IN) :: time_frame
     INTEGER :: nr, nz, ierr, component, node, lower, upper
     REAL*8 :: weight
     REAL*8, ALLOCATABLE :: field(:,:), next_field(:,:), dr(:,:), dz(:,:), drz(:,:)
@@ -933,10 +1038,10 @@ CONTAINS
     nz = SIZE(z)
     ALLOCATE(field(nz,nr), next_field(nz,nr), dr(nz,nr), dz(nz,nr), drz(nz,nr))
     DO component = 1, SIZE(datasets)
-       CALL HDF5_frame_reading(file_id, datasets(component), lower, field, ierr)
+       CALL HDF5_frame_reading(file_id, datasets(component), lower, field, ierr, time_frame)
        CALL abort_on_equilibrium_error(ierr, 'Reading toroidal slice of '//TRIM(datasets(component)))
        IF (weight > 0.d0) THEN
-          CALL HDF5_frame_reading(file_id, datasets(component), upper, next_field, ierr)
+          CALL HDF5_frame_reading(file_id, datasets(component), upper, next_field, ierr, time_frame)
           CALL abort_on_equilibrium_error(ierr, 'Reading toroidal slice of '//TRIM(datasets(component)))
           field = (1.d0-weight)*field + weight*next_field
        ENDIF

@@ -400,9 +400,23 @@ full revolution. A stationary file with legacy `Br3D`, `Bz3D`, `Bphi3D`,
 and `flux3D` arrays has shape `(phi,R,Z)`. An auxiliary time vector in
 such a stationary file has no effect on a run.
 
-For a numbered sequence of 3D field files, use the legacy clock with
-`steady = .false.` and `ME = .true.`. Each frame supplies scalar `time`
-and `dt` in seconds.
+### 3D time series
+
+A 3D field series contains:
+
+| Dataset | Contents |
+| --- | --- |
+| `time` | Increasing timestamps, in seconds |
+| `grid/phi`, `grid/r`, `grid/z` | Common axes, in radians and metres |
+| `equilibrium/Br`, `equilibrium/Bz`, `equilibrium/Bphi` | Stored components in tesla, in HDF5 order `(time,phi,R,Z)` |
+| `equilibrium/psi` | Raw flux on the same grid, in the input's convention |
+
+With explicit physical stepping, a numbered stem or `_0000.h5` anchor also
+selects contiguous numbered 3D snapshots. Each snapshot supplies one
+scalar `time`, with the same spatial axes and datasets as a stationary file.
+If an older deck uses the legacy numbered clock with `ME = .true.` and
+`steady = .false.`, each numbered snapshot also supplies scalar `dt`.
+Surface-dependent physics still requires magnetic surface data.
 
 ## Converting legacy files
 
@@ -431,6 +445,10 @@ reconstruct, retime or regrid the equilibrium. All frames, including separate
 current files, must share identical rectangular coordinates to fit the
 single-file layout. A legacy current file on another grid needs regridding
 outside this converter.
+
+The same tool can pack numbered 3D snapshots with matching `phi`, R,
+and Z axes. Omit `--jtor` for 3D input. A stationary 3D field file
+produces one frame at time zero.
 
 Moving frames require increasing finite timestamps and matching paired-current
 timestamps. For one stationary field without a timestamp, the stored time is

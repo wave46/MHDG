@@ -23,7 +23,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 .PHONY : check-adaptive-element-limit
 .PHONY : check-projection-recovery
 .PHONY : check-divergence-refinement
-.PHONY : check-equilibrium-series
+.PHONY : check-equilibrium-series check-moving-3d-field
 .PHONY : check-linear-solve-status
 .PHONY : check-petsc-coo check-petsc-multigrid
 .PHONY : check-newton-damping
@@ -281,6 +281,9 @@ check-neutral-wall-diagnostics : MHDG
 check-equilibrium-series : equilibrium_series.o heating_series.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_equilibrium_series.f90 equilibrium_series.o heating_series.o rectangular_series_io.o HDF5_io.o input_files.o prec_const.o -o equilibrium_series_check $(LIB)
 	python3 ../unit_tests/check_equilibrium_series.py ./equilibrium_series_check
+
+check-moving-3d-field : MHDG
+	python3 ../unit_tests/check_moving_3d_field.py ./MHDG-$(MDL)-$(MODE)-$(DIM) $(MODE)
 
 check-me-restart : MHDG
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_me_restart.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o me_restart_check $(LIB)
