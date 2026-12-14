@@ -27,13 +27,42 @@ CONTAINS
    SUBROUTINE estimator_size_factors(order,factor)
       INTEGER, INTENT(IN) :: order
       REAL*8, INTENT(OUT) :: factor(:)
+#ifdef TOR3D
+      REAL*8, POINTER :: u(:,:,:,:,:), q(:,:,:,:,:,:)
+      REAL*8 :: plane_factor(SIZE(factor))
+      INTEGER :: sector, plane, pol_nodes, tor_nodes, cells, ndim
+
+      pol_nodes = refElPol%Nnodes2D
+      tor_nodes = refElTor%Nnodes1D
+      cells = Mesh%Nelems
+      ndim = Mesh%Ndim
+      u(1:phys%neq,1:pol_nodes,1:tor_nodes,1:cells,1:numer%ntor) => sol%u
+      q(1:ndim+1,1:phys%neq,1:pol_nodes,1:tor_nodes,1:cells,1:numer%ntor) => sol%q
+      factor = HUGE(1.d0)
+      DO sector = 1, numer%ntor
+         DO plane = 1, tor_nodes
+            ! This reconstruction estimates poloidal interpolation error.
+            CALL estimate_poloidal_plane(order, RESHAPE(u(:,:,plane,:,sector), [phys%neq*pol_nodes*cells]), &
+                 RESHAPE(q(:ndim,:,:,plane,:,sector), [ndim*phys%neq*pol_nodes*cells]), plane_factor)
+            factor = MIN(factor,plane_factor)
+         ENDDO
+      ENDDO
+#else
+      CALL estimate_poloidal_plane(order,sol%u,sol%q,factor)
+#endif
+   END SUBROUTINE estimator_size_factors
+
+   SUBROUTINE estimate_poloidal_plane(order,u,q,factor)
+      INTEGER, INTENT(IN) :: order
+      REAL*8, INTENT(IN) :: u(:), q(:)
+      REAL*8, INTENT(OUT) :: factor(:)
       REAL*8, ALLOCATABLE :: u_sol(:,:),u_star_sol(:,:)
       REAL*8 :: error_L2(SIZE(factor)),eg_L2
       TYPE(Reference_element_type) :: reconstruction_ref_el
       INTEGER :: i
       CALL create_reference_element(reconstruction_ref_el,2,refElPol%Ndeg+1,verbose=0)
       ! X is in metres during adaptation. The stored q differentiates x/lscale.
-      CALL post_process_matrix_solution(Mesh%X,Mesh%T,sol%u,sol%q/phys%lscale,reconstruction_ref_el,u_sol,u_star_sol)
+      CALL post_process_matrix_solution(Mesh%X,Mesh%T,u,q/phys%lscale,reconstruction_ref_el,u_sol,u_star_sol)
       ! Largest representable error ratio before taking the (p+1) root.
       factor = HUGE(1.d0)**(1.d0/(order+1))
       DO i=1,SIZE(adapt%param_est)
@@ -42,7 +71,7 @@ CONTAINS
          WHERE (error_L2>0.d0) factor = MIN(factor,(adapt%tol_est/error_L2)**(1.d0/(order+1)))
       ENDDO
       CALL free_reference_element_pol(reconstruction_ref_el)
-   END SUBROUTINE estimator_size_factors
+   END SUBROUTINE estimate_poloidal_plane
 
   SUBROUTINE post_process_matrix_solution(X,T,u,q,reconstruction_ref_el,u_sol,u_star_sol)
     USE physics, ONLY: cons2phys
