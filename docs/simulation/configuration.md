@@ -372,9 +372,11 @@ For a two-level polynomial multigrid solve, use
 `petsc_factor_solver` empty. The coarse level uses half the fine trace
 polynomial degree rounded down. The fine degree must be at least two.
 Both levels use the same mesh geometry. The fine-level Schwarz smoother
-uses direct LU on each subdomain. In 3D, the poloidal mesh must be triangular
-and `npartor = 1` places all toroidal sectors on each poloidal MPI partition.
-The toroidal degree is also halved, with a minimum coarse degree of one.
+uses direct LU on each subdomain. For a multirank run, PETSc also needs a
+distributed LU backend such as MUMPS for the coarse solve. In 3D, the
+poloidal mesh must be triangular and `npartor = 1` places all toroidal
+sectors on each poloidal MPI partition. The toroidal degree is also halved,
+with a minimum coarse degree of one.
 
 ## Bohm wall recycling
 

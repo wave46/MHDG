@@ -539,17 +539,33 @@ CONTAINS
   SUBROUTINE set_multigrid_smoother_lu(multigrid)
     PC, INTENT(IN) :: multigrid
     KSP :: smoother
+#if PETSC_VERSION_LT(3,23,0)
+    KSP, ALLOCATABLE :: subdomain_solvers(:)
+#else
     KSP, POINTER :: subdomain_solvers(:)
+#endif
     PC :: schwarz, subdomain_pc
-    PetscInt :: local_count, first_local
+    PetscInt :: local_count
+#if PETSC_VERSION_GE(3,23,0)
+    PetscInt :: first_local
+#endif
     PetscErrorCode :: ierr
     INTEGER :: block
 
     ! PETSc creates the Schwarz subdomain solvers during setup.
-    NULLIFY(subdomain_solvers)
     CALL PCMGGetSmoother(multigrid, 1, smoother, ierr); CHKERRA(ierr)
     CALL KSPGetPC(smoother, schwarz, ierr); CHKERRA(ierr)
+#if PETSC_VERSION_LT(3,23,0)
+    ! The older Fortran interface copies handles into an array provided by the caller.
+    CALL PCASMGetSubKSP(schwarz, local_count, PETSC_NULL_INTEGER, PETSC_NULL_KSP, ierr); CHKERRA(ierr)
+    ALLOCATE(subdomain_solvers(local_count))
+    IF (local_count > 0) THEN
+       CALL PCASMGetSubKSP(schwarz, local_count, PETSC_NULL_INTEGER, subdomain_solvers, ierr); CHKERRA(ierr)
+    ENDIF
+#else
+    NULLIFY(subdomain_solvers)
     CALL PCASMGetSubKSP(schwarz, local_count, first_local, subdomain_solvers, ierr); CHKERRA(ierr)
+#endif
     DO block = 1, local_count
        CALL KSPSetType(subdomain_solvers(block), KSPPREONLY, ierr); CHKERRA(ierr)
        CALL KSPGetPC(subdomain_solvers(block), subdomain_pc, ierr); CHKERRA(ierr)
@@ -558,7 +574,12 @@ CONTAINS
        CALL PCFactorSetMatSolverType(subdomain_pc, MATSOLVERMUMPS, ierr); CHKERRA(ierr)
 #endif
     END DO
+#if PETSC_VERSION_GE(3,24,0)
     CALL PCASMRestoreSubKSP(schwarz, local_count, first_local, subdomain_solvers, ierr); CHKERRA(ierr)
+#elif PETSC_VERSION_GE(3,23,0)
+    ! PETSc 3.23 returns a borrowed pointer without a restore binding.
+    NULLIFY(subdomain_solvers)
+#endif
   END SUBROUTINE set_multigrid_smoother_lu
 
 #ifndef TOR3D
