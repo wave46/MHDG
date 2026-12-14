@@ -112,7 +112,9 @@ CONTAINS
     grew = .FALSE.
     IF (.NOT. time%dt_grow_on_easy) RETURN
     IF (time%mode /= 'adaptive') RETURN
-    tolerance = 64*EPSILON(time%dt)*MAX(1.d0,ABS(time%dt),ABS(time%dt_next))
+    ! The physical step is the difference of two rounded clock values.
+    tolerance = MAX(64*EPSILON(time%dt)*MAX(1.d0,ABS(time%dt),ABS(time%dt_next)), &
+                    SPACING(MAX(ABS(time%t),ABS(time%t-time%dt))))
     IF (.NOT. clean_step .OR. ABS(time%dt-time%dt_next) > tolerance) THEN
        CALL reset_timestep_growth()
        RETURN
