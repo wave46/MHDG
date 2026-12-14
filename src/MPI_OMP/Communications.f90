@@ -1243,7 +1243,7 @@ CONTAINS
     CALL MPI_Allreduce(MPI_IN_PLACE, B_glob, SIZE(B_glob,1)*SIZE(B_glob,2), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
     CALL MPI_Allreduce(MPI_IN_PLACE, magnetic_flux_glob, SIZE(magnetic_flux_glob,1), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
     IF(PRESENT(magnetic_psi_glob)) CALL MPI_Allreduce(MPI_IN_PLACE, magnetic_psi_glob, SIZE(magnetic_psi_glob,1), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
-    IF(PRESENT(Bperturb_glob)) CALL MPI_Allreduce(MPI_IN_PLACE, Bperturb_glob, SIZE(Bperturb_glob,1), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
+    IF(PRESENT(Bperturb_glob)) CALL MPI_Allreduce(MPI_IN_PLACE, Bperturb_glob, SIZE(Bperturb_glob), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
     IF(PRESENT(Jtor_glob)) CALL MPI_Allreduce(MPI_IN_PLACE, Jtor_glob, SIZE(Jtor_glob,1), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
 
   ENDSUBROUTINE gather_magnetic_field

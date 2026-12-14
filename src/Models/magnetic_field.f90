@@ -1157,7 +1157,7 @@ CONTAINS
     REAL*8,  DIMENSION(Mesh%Nnodes_toroidal)     :: t
     REAL*8                                       :: tmax, aLcoil, phiCoil
     REAL*8                                       :: spaceBetwCoil, dlxx, dlyy, dlzz
-    REAL*8                                       :: x0, y0, z0, xxc, yyc, zzc
+    REAL*8                                       :: x0, y0, z0, xxc, yyc, zzc, cos_phi, sin_phi
     REAL*8                                       :: rrx, rry, rrz, rr2, rr3
     REAL*8                                       :: Bx, By, Bz, dBx, dBy, dBz
     INTEGER                                      :: i, j, k, l, N2d, N1d, i2d, i1d, ind, par
@@ -1236,8 +1236,10 @@ CONTAINS
           By = 0.0
           Bz = 0.0
 
-          x0 = SQRT(x(i2d)**2 + y(i2d)**2)*COS(t(i1d))
-          y0 = SQRT(x(i2d)**2 + y(i2d)**2)*SIN(t(i1d))
+          cos_phi = COS(t(i1d))
+          sin_phi = SIN(t(i1d))
+          x0 = x(i2d)*cos_phi
+          y0 = x(i2d)*sin_phi
           z0 = y(i2d)
           ind = (i1d-1)*N2d+i2d
 
@@ -1284,9 +1286,9 @@ CONTAINS
              ENDDO ! end 4 parts of one coil
           ENDDO ! end loop on coils
           ! Br, Bz, Bt
-          brmp(ind,1) = brmp(ind,1) + magn%amp_rmp*(-Bx*SIN(t(i1d)) + By*COS(t(i1d)))
+          brmp(ind,1) = brmp(ind,1) + magn%amp_rmp*(Bx*cos_phi + By*sin_phi)
           brmp(ind,2) = brmp(ind,2) + magn%amp_rmp*Bz
-          brmp(ind,3) = brmp(ind,3) + magn%amp_rmp*(Bx*COS(t(i1d)) + By*SIN(t(i1d)))
+          brmp(ind,3) = brmp(ind,3) + magn%amp_rmp*(-Bx*sin_phi + By*cos_phi)
        ENDDO
     ENDDO
   END SUBROUTINE calcRMPField
@@ -1308,7 +1310,7 @@ CONTAINS
     REAL*8,  DIMENSION(Mesh%Nnodes,3)            :: bripple_av
     REAL*8                                       :: minRadius, tmax, thetaCoil, phiCoil, csteR
     REAL*8                                       :: dlxx, dlyy, dlzz
-    REAL*8                                       :: x0, y0, z0
+    REAL*8                                       :: x0, y0, z0, cos_phi, sin_phi
     REAL*8                                       :: rrx, rry, rrz, rr2, rr3
     REAL*8                                       :: Bx, By, Bz, dBx, dBy, dBz
     INTEGER                                      :: i, j, k, N2d, N1d, i2d, i1d, ind, par
@@ -1371,8 +1373,10 @@ CONTAINS
           By = 0.0
           Bz = 0.0
 
-          x0 = SQRT(x(i2d)**2 + y(i2d)**2)*COS(t(i1d))
-          y0 = SQRT(x(i2d)**2 + y(i2d)**2)*SIN(t(i1d))
+          cos_phi = COS(t(i1d))
+          sin_phi = SIN(t(i1d))
+          x0 = x(i2d)*cos_phi
+          y0 = x(i2d)*sin_phi
           z0 = y(i2d)
           ind = (i1d-1)*N2d+i2d
 
@@ -1409,9 +1413,9 @@ CONTAINS
              ENDDO ! end elements of one coil
           ENDDO ! end loop on coils
           ! Br, Bz, Bt
-          bripple(ind,1) = bripple(ind,1) + magn%amp_ripple*(-Bx*SIN(t(i1d)) + By*COS(t(i1d)))
+          bripple(ind,1) = bripple(ind,1) + magn%amp_ripple*(Bx*cos_phi + By*sin_phi)
           bripple(ind,2) = bripple(ind,2) + magn%amp_ripple*Bz
-          bripple(ind,3) = bripple(ind,3) + magn%amp_ripple*(Bx*COS(t(i1d)) + By*SIN(t(i1d)))
+          bripple(ind,3) = bripple(ind,3) + magn%amp_ripple*(-Bx*sin_phi + By*cos_phi)
        ENDDO
     ENDDO
     ! Compute the ripple average
