@@ -372,8 +372,10 @@
     coo_assembly        = .true.        ! PETSc only: reuse matrix coordinates between Newton updates
     !pctype		= 'PCJACOBI'	! Preconditioner type PCNONE PCJACOBI PCSOR PCLU PCILU PCGAMG PCMG and more
     gmresres            = 30            ! Restart of the GMRES method (30 default)
-    mglevels		= 1		! Number of levels for the MG preconditioner
-    mgtypeform		= 1		! Form of the MG preconditioner (1 multiplicative, 2 additive, 3 full, 4 Kaskade)
+    ! Two-level polynomial MG uses PETSc with PCMG, KSPFGMRES and kspnorm = 2.
+    ! In 3D use a triangular poloidal mesh with npartor = 1.
+    mglevels		= 1		! Set to 2 to enable the polynomial hierarchy with PCMG
+    mgtypeform		= 1		! 1 multiplicative (required for two levels), 2 additive, 3 full, 4 Kaskade
     
     
     ! Parameters relative to the library PSBLAS
