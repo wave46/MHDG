@@ -128,7 +128,8 @@ run stops. Use `readMeshFromSol = .true.` to resume from a repaired checkpoint.
 
 ## Single-file HDF5 format
 
-The same layout represents fixed and moving equilibria. The shapes below are
+The rectangular R–Z layout represents fixed and moving equilibria. For
+3D field data see [stored 3D magnetic fields](#stored-3d-magnetic-fields). The shapes below are
 those seen from Python/HDF5: `nt` time frames, `nr` radial grid points and `nz`
 vertical grid points.
 
@@ -389,6 +390,19 @@ contains:
 MPI partitions read the same global file and select nodes through the mesh
 mapping. Separate per-rank equilibrium files are not used. Nodal input
 retains its separate legacy current and frame-reading path.
+
+## Stored 3D magnetic fields
+
+For a stored 3D magnetic field, use `testcase = 54`, `field_from_grid = .true.`
+and `compute_from_flux = .false.` with a 3D build. The reader infers the
+grid dimensions from HDF5. It treats the toroidal angles as samples over one
+full revolution. A stationary file with legacy `Br3D`, `Bz3D`, `Bphi3D`,
+and `flux3D` arrays has shape `(phi,R,Z)`. An auxiliary time vector in
+such a stationary file has no effect on a run.
+
+For a numbered sequence of 3D field files, use the legacy clock with
+`steady = .false.` and `ME = .true.`. Each frame supplies scalar `time`
+and `dt` in seconds.
 
 ## Converting legacy files
 

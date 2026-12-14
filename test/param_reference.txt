@@ -70,6 +70,7 @@
     transport_model_path = 'transport_model.nml' ! Used when transport_1d = .true.
     impurity_model_path = 'impurity_model.nml'   ! Used when impurity_radiation = .true.
     field_path = 'path/to/equilibrium.h5'        ! Stationary equilibrium or single-file trajectory
+    ! For a stored 3D field, set compute_from_flux = .false.; grid dimensions come from HDF5.
     ! Legacy numbered input: field_0000.h5; the old basename is also accepted.
     field_from_grid = .true.                   ! Rectangular grid; .false. reads values on global mesh nodes
     compute_from_flux = .true.                 ! Reconstruct Br/Bz and Jtor from psi; references set conventions

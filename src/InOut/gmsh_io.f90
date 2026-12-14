@@ -127,6 +127,7 @@ CONTAINS
     INTEGER   ( kind = 4 ), DIMENSION(:), ALLOCATABLE :: boundaryFlag
     INTEGER ( kind = 4 ) i_Tb_IN, i_Tb_OUT, i_Tb_LIM, i_Tb_PUMP, i_Tb_PUFF,  i_T_DOM
     INTEGER ( kind = 4 ), ALLOCATABLE ::  indices(:)
+    INTEGER :: boundary_face, element, local_face
 
 
     INTEGER ( kind = 4 ) element_node(element_order,element_num)
@@ -437,25 +438,9 @@ CONTAINS
       DEALLOCATE(temp)
     ENDIF
 
-    ! Reshape Tb_IN if n_Tb_IN is not zero
+    ! Move the second Gmsh endpoint to the end of the edge.
     if ((n_Tb_IN .ne. 0) .and. (flip .eq. 1)) then
       ALLOCATE(temp(n_Tb_IN))
-      if ((switch%testcase .lt. 50) .or. (switch%testcase .gt. 59)) then
-
-        ! swap first and second column
-        temp = Tb_IN(:, 2)
-        Tb_IN(:, 2) =  Tb_IN(:, 1)
-        Tb_IN(:, 1) = temp
-
-        ! Swap elements in columns 3 to element order (p+1)
-         do j = 1, int((element_order-2)/2)
-            temp = Tb_IN(:, j + 2)
-            Tb_IN(:, j + 2) = Tb_IN(:, element_order - j + 1)
-            Tb_IN(:, element_order - j + 1) = temp
-          end do
-      endif
-
-      ! shift colomns to the left by one
       temp = Tb_IN(:, 2)
       do j = 1, element_order - 2
         Tb_IN(:, j + 1) = Tb_IN(:, j + 2)
@@ -489,6 +474,16 @@ CONTAINS
     ENDIF
 
     CALL generate_elemface_info(T,Tb_IN, Tb_LIM, Tb_PUFF, Tb_PUMP, Tb_OUT, element_order, face_info)
+    IF (flip == 1) THEN
+      ! Orient IN edges like their local triangle faces. Mesh generators can
+      ! write this curve in either direction.
+      DO i = 1, n_Tb_IN
+        boundary_face = n_Tb_PUMP + n_Tb_PUFF + i
+        element = face_info(boundary_face, 1)
+        local_face = face_info(boundary_face, 2)
+        IF (Tb_IN(i, 1) /= T(element, local_face)) Tb_IN(i, :) = Tb_IN(i, element_order:1:-1)
+      ENDDO
+    ENDIF
     CALL generate_boundary_names(Tb_Dirichlet, Tb_LEFT, Tb_RIGHT, Tb_UP, Tb_DOWN, Tb_WALL, Tb_LIM, Tb_IN, Tb_OUT, Tb_PUFF, Tb_PUMP, Tb_ULIM, Tb, boundaryFlag, element_order)
     CALL load_mesh2global_var(SIZE(node_x,1), SIZE(T,1), SIZE(Tb,1), SIZE(node_x,2), SIZE(T,2), element_order, 0, T, transpose(node_x), Tb, boundaryFlag, face_info)
     CALL create_reference_element(refEl, SIZE(node_x,1), verbose = 0)

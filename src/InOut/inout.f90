@@ -16,7 +16,7 @@ MODULE in_out
   USE balance_diagnostics, ONLY: balance_diag, balance_diagnostics_mode_name
   USE GLOBALS
   USE density_diagnostics_module, ONLY: density_diagnostics_available, save_density_diagnostics
-  USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position
+  USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position, uses_3d_field_grid
   USE MPI_OMP
   USE printutils
   USE magnetic_geometry_state, ONLY: magnetic_equilibrium, &
@@ -580,6 +580,7 @@ CONTAINS
     CALL HDF5_array2D_saving(group_id1, phys%B, SIZE(phys%B, 1), SIZE(phys%B, 2), 'magnetic_field')
     ! Save normalized psi
     CALL HDF5_array1D_saving(group_id1, phys%magnetic_psi, SIZE(phys%magnetic_psi), 'magnetic_psi')
+    IF (uses_3d_field_grid()) CALL HDF5_logical_saving(group_id1, .FALSE., 'normalized_flux_available')
     ! Save magnetic flux
     CALL HDF5_array1D_saving(group_id1, phys%magnetic_flux, SIZE(phys%magnetic_flux), 'magnetic_flux')
     ! Save toroidal current
@@ -803,6 +804,7 @@ CONTAINS
        CALL HDF5_array1D_saving(group_id1, magnetic_flux_glob, SIZE(magnetic_flux_glob), 'magnetic_flux')
        ! Save normalized psi
        CALL HDF5_array1D_saving(group_id1, magnetic_psi_glob, SIZE(magnetic_psi_glob), 'magnetic_psi')
+       IF (uses_3d_field_grid()) CALL HDF5_logical_saving(group_id1, .FALSE., 'normalized_flux_available')
        ! Save toroidal current
        IF (switch%ohmicsrc) THEN
           CALL HDF5_array1D_saving(group_id1, Jtor_glob, SIZE(Jtor_glob), 'Jtor')

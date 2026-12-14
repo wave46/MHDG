@@ -89,7 +89,7 @@ SUBROUTINE READ_input()
   ! Info for input and output
   CHARACTER(len = 1000) :: field_path, jtor_path,save_folder, geometry_path,puff_path, target_density_path,target_density_xpr_path, zeff_path
   CHARACTER(len = 1000) :: transport_model_path = 'transport_model.nml', impurity_model_path = 'impurity_model.nml'
-  INTEGER               :: field_dimensions(1:2), jtor_dimensions(1:2),puff_dimension, target_density_dimension,target_density_xpr_dimension, zeff_dimension
+  INTEGER               :: field_dimensions(3), jtor_dimensions(1:2),puff_dimension, target_density_dimension,target_density_xpr_dimension, zeff_dimension
   LOGICAL               :: field_from_grid, compute_from_flux, field_direction_from_element_flux, divide_by_2pi
 
   LOGICAL               :: supports_element_flux_direction
@@ -216,6 +216,12 @@ SUBROUTINE READ_input()
   compute_from_flux = .TRUE.
   field_direction_from_element_flux = .TRUE.
   divide_by_2pi = .FALSE.
+  external_heating = .FALSE.
+  external_heating_from_grid = .FALSE.
+  external_heating_path = ''
+  impurity_radiation = .FALSE.
+  import_diffusion_1D = .FALSE.
+  diffusion_1D_path = ''
   jtor_path = ''
   puff_path = ''
   target_density_path = ''
@@ -267,6 +273,12 @@ SUBROUTINE READ_input()
   heating_ion_fraction = heating_ion_fraction_unset
   neutral_perpendicular_diffusion = .FALSE.
   neutral_wall_sources_in_elements = .FALSE.
+  ! Defaults for legacy decks that predate the parallel heat-flux controls.
+  flux_limiter = .FALSE.
+  c_fli = 1.d5
+  c_fle = 1.d5
+  T_fluxlim_maxi = 50.d0
+  T_fluxlim_maxe = 50.d0
   core_heat_conduction_mode = 'off'
   neutral_flux_limiter_mode = 'off'
   neutral_flux_limiter_save_2d = .FALSE.
@@ -286,6 +298,7 @@ SUBROUTINE READ_input()
   mglevels = 1
   mgtypeform = 1
   ME = .FALSE.
+  diff_reverse_Ip = .FALSE.
   puff_slope = 0.d0 ! Accepted only for old namelist compatibility.
   dt0 = 0.d0
   nts = 0
@@ -338,12 +351,15 @@ SUBROUTINE READ_input()
   CALL read_prescribed_state_input(uinput, bcflags)
   CLOSE (uinput)
 
-  IF (testcase >= 80 .AND. testcase <= 89) THEN
+  IF (testcase == 85) THEN
+     IF (MPIvar%glob_id == 0 .AND. printint > 0) &
+          WRITE(6,*) 'WARNING: testcase=85 is deprecated. Use testcase=54 with the same 3D field file.'
+     testcase = 54
+  ELSEIF (testcase >= 80 .AND. testcase <= 89) THEN
      IF (MPIvar%glob_id == 0) &
-          WRITE(6,*) 'ITER testcases 80-89 have been removed; select a supported testcase and configure sources explicitly.'
+          WRITE(6,*) 'ITER testcases 80-84 and 86-89 have been removed; configure sources explicitly.'
      STOP 1
   ENDIF
-
 #ifdef KEQUATION
   ! The k radius is defined only for the 50-69 coordinate conventions.
   IF (testcase < 50 .OR. testcase > 69) THEN

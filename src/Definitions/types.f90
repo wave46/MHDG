@@ -503,7 +503,7 @@ MODULE types
      LOGICAL             :: external_heating_from_grid !if true, then reads external heating file n rectangular grid; if false - on nodes of the mesh
      LOGICAL             :: field_direction_from_element_flux = .FALSE. ! effective setting after equilibrium selection in read_input
      LOGICAL             :: compute_from_flux = .TRUE. ! derive B_R, B_Z and Jtor from bicubic psi when available
-     INTEGER             :: field_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
+     INTEGER             :: field_dimensions(3) ! Optional input size assertion for a 3D grid (phi,R,Z)
      INTEGER             :: jtor_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
      INTEGER             :: puff_dimension ! number of timeslices in the puff file
      INTEGER             :: impurity_concentration_dimension ! number of timeslices in the impurity radiation file
