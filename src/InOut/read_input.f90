@@ -27,10 +27,7 @@ SUBROUTINE READ_input()
        neutral_tn_source_ti, neutral_tn_source_fixed, parse_neutral_tn_source
   USE balance_diagnostics, ONLY: balance_mode_invalid, &
        parse_balance_diagnostics_mode, balance_diagnostics_mode_name, &
-       balance_diag
-#if defined(TOR3D) || !defined(NEUTRAL) || !defined(TEMPERATURE)
-  USE balance_diagnostics, ONLY: balance_mode_off
-#endif
+       balance_diag, balance_mode_off
   IMPLICIT NONE
 
   LOGICAL               :: dd_metis
@@ -143,14 +140,14 @@ SUBROUTINE READ_input()
 
   ! 1D diffusion
   LOGICAL               :: import_diffusion_1D, neutral_perpendicular_diffusion, neutral_wall_sources_in_elements
-  LOGICAL               :: neutral_flux_limiter_save_2d
+  LOGICAL               :: neutral_flux_limiter_save_diagnostics, neutral_flux_limiter_save_2d
   CHARACTER(1000)       :: diffusion_1D_path
 
   ! Defining the variables to READ from the file
   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym,external_heating, impurity_radiation, init, driftdia, driftexb, testcase, OhmicSrc, ME,diff_reverse_Ip, target_variable, RMP, Ripple, psdtime, diffred, diffred_min_decrement, diffmin, &
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
        & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
-       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d,saveNR_debug,dd_metis
+       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_diagnostics,neutral_flux_limiter_save_2d,saveNR_debug,dd_metis
   NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,field_direction_from_element_flux,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
@@ -281,6 +278,7 @@ SUBROUTINE READ_input()
   T_fluxlim_maxe = 50.d0
   core_heat_conduction_mode = 'off'
   neutral_flux_limiter_mode = 'off'
+  neutral_flux_limiter_save_diagnostics = .FALSE.
   neutral_flux_limiter_save_2d = .FALSE.
   neutral_flux_limiter_tn_source = 'ti'
   neutral_flux_limiter_tn_eV = 0.d0
@@ -472,16 +470,12 @@ SUBROUTINE READ_input()
      PRINT *, 'Re_n_pump must be finite and in [0,1]: ', Re_n_pump
      STOP 1
   ENDIF
-  IF (Re_n < 1.d0 .OR. Re_n_pump < 1.d0) THEN
 #if !defined(NEUTRAL) || !defined(TEMPERATURE)
+  IF (Re_n < 1.d0 .OR. Re_n_pump < 1.d0) THEN
      PRINT *, 'Neutral wall absorption requires a temperature neutral model.'
      STOP 1
-#endif
-#ifdef TOR3D
-     PRINT *, 'Neutral wall absorption is not supported in toroidal 3D builds.'
-     STOP 1
-#endif
   ENDIF
+#endif
 
   IF (diff_nn_min <= diff_nn_min_unset) diff_nn_min = 10.d0*diff_n
   IF (diff_nn_min < 0.d0) THEN
@@ -564,24 +558,26 @@ SUBROUTINE READ_input()
      PRINT *, 'Allowed values: off, summary, equations, detailed'
      STOP
   ENDIF
+  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
+#if !defined(NGAMMA) || defined(VORTICITY)
+     PRINT *, 'Balance diagnostics require a supported plasma density and parallel momentum model.'
+     STOP 1
+#elif defined(NEUTRAL) && !defined(TEMPERATURE)
+     PRINT *, 'Balance diagnostics for neutral models require plasma temperature equations.'
+     STOP 1
+#elif !defined(TEMPERATURE)
+     IF (logrho) THEN
+        PRINT *, 'Isothermal balance diagnostics require conservative density input (logrho=F).'
+        STOP 1
+     ENDIF
+#endif
 #ifdef TOR3D
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Balance diagnostics are not supported in toroidal 3D builds.'
-     STOP
-  ENDIF
+     IF (npartor /= 1) THEN
+        PRINT *, '3D balance diagnostics require npartor=1.'
+        STOP 1
+     ENDIF
 #endif
-#ifndef NEUTRAL
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Particle balance diagnostics require a neutral model.'
-     STOP
   ENDIF
-#endif
-#ifndef TEMPERATURE
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Particle wall diagnostics require a temperature neutral model.'
-     STOP
-  ENDIF
-#endif
   CALL balance_diag%configure(balance_diagnostics_mode_id)
   IF (ANY(density_chord /= density_chord_unset)) THEN
      IF (ANY(density_chord == density_chord_unset) .OR. ANY(.NOT. ieee_is_finite(density_chord))) THEN
@@ -690,7 +686,7 @@ SUBROUTINE READ_input()
   switch%neutral_wall_sources_in_elements = neutral_wall_sources_in_elements
   switch%neutral_flux_limiter = &
        &neutral_flux_limiter_mode == 'lagged_flux_limiter'
-  switch%neutral_flux_limiter_save_2d = neutral_flux_limiter_save_2d
+  switch%neutral_flux_limiter_save_diagnostics = neutral_flux_limiter_save_diagnostics .OR. neutral_flux_limiter_save_2d
   input%field_path        = TRIM(ADJUSTL(field_path))
   input%field_dimensions  = field_dimensions
   input%field_from_grid   = field_from_grid
@@ -1137,8 +1133,8 @@ SUBROUTINE READ_input()
      PRINT *, '                - neutral-pressure Ti suppression:                     ', phys%neutralp_ti_supp
      PRINT *, '                - neutral flux limiter mode:                           ', &
           TRIM(phys%neutral_flux_limiter_mode)
-     PRINT *, '                - neutral flux limiter 2D diagnostics:                 ', &
-          switch%neutral_flux_limiter_save_2d
+     PRINT *, '                - neutral flux limiter nodal diagnostics:               ', &
+          switch%neutral_flux_limiter_save_diagnostics
      PRINT *, '                - balance diagnostics mode:                            ', &
           TRIM(balance_diagnostics_mode_name(balance_diagnostics_mode_id))
      PRINT *, '                - neutral flux limiter Tn source:                      ', &

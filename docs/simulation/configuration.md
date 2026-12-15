@@ -427,8 +427,12 @@ For example, with `'ti'` and `neutral_flux_limiter_tn_eV = 2.5`, the cap uses
 2.5 eV in colder cells and follows the local ion temperature in warmer cells.
 Earlier versions ignored this setting in `'ti'` mode.
 
-`neutral_flux_limiter_save_2d = .true.` in `SWITCH_LST` saves nodal limiter
-diagnostics and can be used with the limiter off.
+`neutral_flux_limiter_save_diagnostics = .true.` in `SWITCH_LST` saves the
+nodal limiter fields in `diagnostics/neutral_flux_limiter/fields`. Each field
+has one value per elemental solution node in the same order as `solution/u`,
+including every prism in 3D. This setting also works with the limiter off.
+Existing decks can use `neutral_flux_limiter_save_2d` as an alias. If both
+keys are present, either true value enables the output.
 
 `balance_diagnostics_mode` in `UTILS_LST` defaults to `'off'`:
 
@@ -438,9 +442,31 @@ diagnostics and can be used with the limiter off.
 | `'equations'` | Individual equation balances |
 | `'detailed'` | Physical, discrete and boundary-condition components |
 
-Enabled balance reporting requires a 2D model with plasma temperatures and
-neutrals. Physical wall reporting supports Bohm, BohmPump and BohmPuff
-boundaries; other physical boundaries produce a warning.
+Balance diagnostics cover `NGamma`, `NGammaTiTe`, `NGammaTiTeNeutral`, and
+`NGammaTiTeNeutralGamma` in 3D with `npartor = 1`.
+For `NGamma` the density variable must be conservative (`logrho = .false.`).
+The 3D totals refer to the modeled toroidal span. The 2D thermal plasma and
+temperature-neutral diagnostics use the full torus for axisymmetric cases.
+
+Puff and pump act on the wall by default. With
+`neutral_wall_sources_in_elements = .true.`, the solver spreads them over
+the adjacent elements. The pump then uses the element neutral density
+evaluated at the wall instead of the independent HDG trace. The balance
+reports relocated rates as volume terms. Neutral absorption remains a wall
+loss when `Re_n` or `Re_n_pump` is below one. The lagged neutral flux limiter
+can be enabled with either placement.
+
+Enter puff in particles per second and pump speed in cubic metres per
+second for the full torus. The solver divides each by its corresponding
+full-torus wall area. The 3D balance integrates the resulting flux over
+the modeled sector. For an axisymmetric extrusion with an axisymmetric
+wall trace, this gives the 2D rates multiplied by `tmax/(2*pi)`.
+
+Physical wall reporting covers Bohm, BohmPump and BohmPuff boundaries. If
+the mesh has other physical boundary types, the solver warns and writes
+`diagnostics/physical_boundary_complete = false`. The physical balance and
+the independent BC residual can then have incomplete boundary coverage.
+Set `printint = 0` to keep enabled diagnostics in HDF5 without the terminal tables.
 
 `line_integrated_density_diagnostics = .true.` in `UTILS_LST` adds chord-density
 reporting at the same Newton assembly point as balance diagnostics, also when balances are off. Supply

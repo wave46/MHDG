@@ -1182,6 +1182,23 @@ CONTAINS
          &Dnn, result)
     phi = result%phi
   END SUBROUTINE compute_neutral_flux_limiter_phi
+
+  SUBROUTINE apply_neutral_flux_limiter(U, Q, magnetic_direction, diff_iso, diff_ani, phi)
+    REAL*8, INTENT(IN) :: U(:,:), Q(:,:), magnetic_direction(:,:)
+    REAL*8, INTENT(INOUT) :: diff_iso(:,:,:), diff_ani(:,:,:)
+    REAL*8, INTENT(OUT) :: phi(:)
+    INTEGER :: g, inn
+
+    phi = 1.d0
+    IF (.NOT. switch%neutral_flux_limiter) RETURN
+
+    inn = phys%idx_rhon_eq
+    DO g = 1, SIZE(phi)
+      CALL compute_neutral_flux_limiter_phi(U(g,:), Q(g,:), magnetic_direction(g,:), phi(g))
+      diff_iso(inn,inn,g) = phi(g)*diff_iso(inn,inn,g)
+      diff_ani(inn,inn,g) = phi(g)*diff_ani(inn,inn,g)
+    ENDDO
+  END SUBROUTINE apply_neutral_flux_limiter
 #endif
 #endif
 

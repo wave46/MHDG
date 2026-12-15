@@ -228,8 +228,9 @@ out-of-range indices.
 `make check-moving-3d-field DIM=3D MODE=parall MDL=NGammaTiTe PETSC=yes`
 runs a cold step on a generated two-element mesh with a packed 3D field. It
 checks the interpolated field, the toroidal seam, and the time bracket
-recorded in the checkpoint. The parallel target uses two ranks and accepts
-the `MPIEXEC` launcher override.
+recorded in the checkpoint. It also checks particle content over the modeled
+toroidal span with terminal balance tables suppressed. The parallel target
+uses two ranks and accepts the `MPIEXEC` launcher override.
 
 The same target checks the [heating provider](../docs/inputs/heating.md#implementation-notes)
 with its own non-square grid and timestamps: both power channels, forward and

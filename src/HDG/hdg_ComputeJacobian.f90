@@ -79,10 +79,10 @@ SUBROUTINE HDG_computeJacobian()
   real*8                :: omegael(refElPol%Nnodes2d),q_cylel(refElPol%Nnodes2d),q_cylfl(refElPol%Nfacenodes),omegafl(refElPol%Nfacenodes)
   REAL*8                :: Jtorel(refElPol%Nnodes2d)
   REAL*8                :: wall_source_totals_el(4)
+#endif
   LOGICAL               :: diagnostics_on
   LOGICAL               :: element_diagnostics_on,face_diagnostics_on
   TYPE(balance_accumulator_type) :: thread_diagnostics
-#endif
 
   IF (utils%printint .GT. 1) THEN
     IF(MPIvar%glob_id .EQ. 0) THEN
@@ -107,8 +107,11 @@ SUBROUTINE HDG_computeJacobian()
   elMat%S = 0.
   elMat%fh = 0.
 
-#ifdef TEMPERATURE
-#endif
+  diagnostics_on = balance_diag%enabled()
+  IF (diagnostics_on) THEN
+    CALL balance_diag%begin_assembly(simpar%refval_density, &
+         simpar%refval_length,simpar%refval_speed,simpar%refval_mass)
+  ENDIF
 
 #ifdef TOR3D
   !*************************************************************
@@ -213,7 +216,8 @@ SUBROUTINE HDG_computeJacobian()
   !************************************
   !$OMP PARALLEL DEFAULT(SHARED) &
   !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,psiel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
-  !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel)
+  !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel) &
+  !$OMP PRIVATE(element_diagnostics_on,thread_diagnostics)
   ALLOCATE(Xel(Mesh%Nnodesperelem,2))
   ALLOCATE(Xfl(refElPol%Nfacenodes,2))
   ALLOCATE(Bel(refElTor%Nnodes3d,3),fluxel(refElTor%Nnodes3d),psiel(refElTor%Nnodes3d), &
@@ -223,6 +227,7 @@ SUBROUTINE HDG_computeJacobian()
   ALLOCATE(uefp(Mesh%Nnodesperelem,phys%Neq),ueft(refElTor%Nfl,phys%Neq))
   ALLOCATE(qe(refElTor%Nnodes3D,phys%Neq*3))
   ALLOCATE(qefp(Mesh%Nnodesperelem,phys%Neq*3),qeft(refElTor%Nfl,phys%Neq*3))
+  IF (diagnostics_on) CALL balance_diag%initialize_accumulator(thread_diagnostics)
   !$OMP DO SCHEDULE(STATIC) COLLAPSE(2)
   DO itor = 1,ntorloc
     DO iel = 1,N2D
@@ -272,7 +277,12 @@ SUBROUTINE HDG_computeJacobian()
       u0e = u0res(inde,:,:)
 
       ! Compute the matrices for the element
-      CALL elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel)
+      element_diagnostics_on = diagnostics_on
+#ifdef PARALL
+      IF (Mesh%ghostElems(iel) /= 0) element_diagnostics_on = .FALSE.
+#endif
+      CALL elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel, &
+           element_diagnostics_on,thread_diagnostics)
 
       !------------- First poloidal face-----------------
       ifa = 1
@@ -324,7 +334,7 @@ SUBROUTINE HDG_computeJacobian()
                psiel(refElTor%faceNodes3(ifa,:)),qeft,ueft,uft)
         ELSE
           CALL elemental_matrices_faces_ext(iel3,ifa+1,iel,Xfl,tel,Bfl, &
-               psiel(refElTor%faceNodes3(ifa,:)),qeft,ueft,uft,isdir)
+               psiel(refElTor%faceNodes3(ifa,:)),qeft,ueft,uft,isdir,thread_diagnostics)
         ENDIF
         ! Flip faces
            IF (Mesh%flipface(iel,ifa)) THEN
@@ -364,6 +374,11 @@ SUBROUTINE HDG_computeJacobian()
     END DO
   END DO
   !$OMP END DO
+  IF (diagnostics_on) THEN
+    !$OMP CRITICAL(balance_diagnostics_thread_merge)
+    CALL balance_diag%merge(thread_diagnostics)
+    !$OMP END CRITICAL(balance_diagnostics_thread_merge)
+  ENDIF
   DEALLOCATE(Xel,Xfl,Bel,fluxel,psiel,Bfl,Bfp)
   DEALLOCATE(ue,u0e,ufp,uft,uefp,ueft,qe,qefp,qeft)
   !$OMP END PARALLEL
@@ -384,7 +399,7 @@ CONTAINS
   !***************************************************
   ! Volume computation in 3D
   !***************************************************
-  SUBROUTINE elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel)
+  SUBROUTINE elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel,collect_balance,diagnostics)
     INTEGER,INTENT(IN)          :: iel3,iel
     REAL*8,INTENT(IN)           :: Xel(:,:),tel(:)
     REAL*8,INTENT(IN)           :: Bel(:,:),fluxel(:),psiel(:),Jtorel(:)
@@ -419,11 +434,15 @@ CONTAINS
     REAL*8                      :: Bmod_nod(Npel),b_nod(Npel,3),b(Ngvo,3),Bmod(Ngvo),divbg,driftg(3),gradbmod(3)
     REAL*8                      :: bg(3),Jtor(Ngvo)
     REAL*8                      :: diff_iso_vol(Neq,Neq,Ngvo),diff_ani_vol(Neq,Neq,Ngvo)
+    REAL*8                    :: neutral_limiter_phi(Ngvo)
     REAL*8                      :: sigma,sigmax,sigmay,x0,y0,A
+#ifdef NEUTRAL
+    REAL*8                      :: wall_source_totals(4)
+#endif
 
     REAL*8,ALLOCATABLE  :: Auq(:,:,:),Auu(:,:,:),rhs(:,:)
-    ! The input reader requires balance diagnostics to be off in 3D.
-    TYPE(balance_accumulator_type) :: diagnostics
+    LOGICAL, INTENT(IN) :: collect_balance
+    TYPE(balance_accumulator_type), INTENT(INOUT) :: diagnostics
 
     !index i from 2nd to 3rd term with a 4th term as step
     ind_ass = (/(i,i=0,Neq*(Npel - 1),Neq)/)
@@ -484,6 +503,11 @@ CONTAINS
 
     ! Compute diffusion at Gauss points
     CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol)
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+    CALL apply_neutral_flux_limiter(ueg,qeg,b,diff_iso_vol,diff_ani_vol,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
+#endif
 
     ! Solution at previous time steps,at Gauss points
     DO i = 1,time%tis
@@ -647,11 +671,20 @@ CONTAINS
         driftg = phys%dfcoef*driftg/Bmod(g)
 
         CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),rho_pol_norm(g),divbg,driftg,force(g,:),&
-          &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),1.d0,Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
+          &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),neutral_limiter_phi(g),Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
           &ueg(g,:),qeg(g,:),u0eg(g,:,:),Jtor(g),topology_region=topology_region(igpol),&
-          &outward_normal=topology_normal(igpol,:),diagnostics_on=.FALSE.,diagnostics=diagnostics)
+          &outward_normal=topology_normal(igpol,:),diagnostics_on=collect_balance,diagnostics=diagnostics)
       END DO ! END loop in volume Gauss points
     END DO
+#ifdef NEUTRAL
+    IF (switch%neutral_wall_sources_in_elements) THEN
+      CALL assemble_neutral_wall_sources(iel,Xel,ue,Auu,rhs,wall_source_totals,htor)
+      IF (collect_balance) THEN
+        CALL diagnostics%accumulate_relocated_sources( &
+          &puff_source=wall_source_totals(2),pump_sink=wall_source_totals(4))
+      ENDIF
+    ENDIF
+#endif
     CALL do_assembly(Auq,Auu,rhs,ind_ass,ind_asq,iel3)
     DEALLOCATE(Auq,Auu,rhs)
 
@@ -682,6 +715,8 @@ CONTAINS
     REAL*8                :: Bmod_nod(Np2D),b_nod(Np2D,3),b(Ng2d,3),Bmod(Ng2d)
     REAL*8                :: tau(Neq,Neq),dtau_du(Neq,Neq)
     REAL*8                :: diff_iso_fac(Neq,Neq,Ng2D),diff_ani_fac(Neq,Neq,Ng2D)
+    REAL*8                    :: neutral_limiter_phi(Ng2D)
+    REAL*8                    :: diff_iso_tau(Neq,Neq,Ng2D)
 
     REAL*8                :: rho(Ng2d),topology_normal(Ng2d,2)
     INTEGER               :: topology_region(Ng2d)
@@ -719,6 +754,7 @@ CONTAINS
 
     ! Compute diffusion at Gauss points
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
+    diff_iso_tau = diff_iso_fac
 
     ! Loop in 2D Gauss points
     Ngauss = Ng2d
@@ -751,6 +787,11 @@ CONTAINS
     uefg = MATMUL(refElPol%N2D,uef)
     ! Gradient solution at face gauss points
     qfg = MATMUL(refElPol%N2D,qef)
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
+#endif
 
     DO g = 1,NGauss
 
@@ -762,9 +803,9 @@ CONTAINS
       Nfbn = bn*Nfg*dsurf(g)
 
       CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
-           xyf(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+           xyf(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
       CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
-           n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+           n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
            topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
     END DO
 
@@ -798,6 +839,8 @@ CONTAINS
     REAL*8,PARAMETER          :: tol = 1e-12
     REAL*8                    :: Bmod_nod(Npfl),b_nod(Npfl,3),b(Ngfl,3),Bmod(Ngfl)
     REAL*8                    :: diff_iso_fac(Neq,Neq,Ngfl),diff_ani_fac(Neq,Neq,Ngfl)
+    REAL*8                    :: neutral_limiter_phi(Ngfl)
+    REAL*8                    :: diff_iso_tau(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
 
@@ -859,6 +902,12 @@ CONTAINS
 
     ! Face diffusion uses the trace state, as in 2D.
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+    diff_iso_tau = diff_iso_fac
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
+#endif
 
     ! Physical variables at face Gauss points
     CALL cons2phys(ufg,upgf)
@@ -901,9 +950,9 @@ CONTAINS
         Nfbn = bn*Nfg*dsurfg
 
         CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
-             xy_face(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+             xy_face(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
         CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
-             n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+             n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
              topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
 
       END DO ! Gauss points
@@ -915,7 +964,7 @@ CONTAINS
   !***************************************************
   ! Exterior faces computation in 3D
   !***************************************************
-  SUBROUTINE elemental_matrices_faces_ext(iel,ifa,iel2,Xfl,tel,Bfl,psifl,qef,uef,uf,isdir)
+  SUBROUTINE elemental_matrices_faces_ext(iel,ifa,iel2,Xfl,tel,Bfl,psifl,qef,uef,uf,isdir,diagnostics)
     INTEGER,INTENT(IN)                             :: iel,ifa,iel2
     REAL*8,INTENT(IN)         :: Xfl(:,:),tel(:)
     REAL*8,INTENT(IN)         :: Bfl(:,:),psifl(:)
@@ -944,18 +993,29 @@ CONTAINS
     REAL*8,PARAMETER         :: tol = 1e-12
     REAL*8                    :: Bmod_nod(Npfl),b_nod(Npfl,3),b(Ngfl,3),Bmod(Ngfl)
     REAL*8                    :: diff_iso_fac(Neq,Neq,Ngfl),diff_ani_fac(Neq,Neq,Ngfl)
+    REAL*8                    :: neutral_limiter_phi(Ngfl)
+    REAL*8                    :: diff_iso_tau(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
-    LOGICAL                   :: physical_boundary
-    TYPE(balance_accumulator_type) :: diagnostics
+    INTEGER                   :: face
+    LOGICAL                   :: physical_boundary,collect_balance
+    TYPE(balance_accumulator_type), INTENT(INOUT) :: diagnostics
 
     ind_asf = (/(i,i=0,Neq*(Npfl - 1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Npfl - 1)*Ndim,Neq*Ndim)/)
 
+    face = Mesh%F(iel2,ifa - 1)
     physical_boundary = .TRUE.
 #ifdef PARALL
-    physical_boundary = Mesh%boundaryFlag(Mesh%F(iel2,ifa - 1)-Mesh%Nintfaces) /= 0
+    physical_boundary = Mesh%boundaryFlag(face-Mesh%Nintfaces) /= 0
 #endif
+    collect_balance = diagnostics_on .AND. physical_boundary
+#ifdef PARALL
+    IF (Mesh%ghostFaces(face) /= 0) collect_balance = .FALSE.
+#endif
+    IF (ALLOCATED(Mesh%periodic_faces)) THEN
+      IF (Mesh%periodic_faces(face-Mesh%Nintfaces) /= 0) collect_balance = .FALSE.
+    ENDIF
 
     ! toroidal element size
     htor = tel(Np1Dtor) - tel(1)
@@ -1024,6 +1084,12 @@ CONTAINS
 
     ! Face diffusion uses the trace state, as in 2D.
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+    diff_iso_tau = diff_iso_fac
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
+#endif
 
     ! Physical variables at face Gauss points
     CALL cons2phys(ufg,upgf)
@@ -1066,15 +1132,15 @@ CONTAINS
         Nfbn = bn*Nfg*dsurfg
 
         CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,physical_boundary, &
-             xy_face(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+             xy_face(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
         IF (physical_boundary) THEN
           CALL assemblyExtFacesContribution(iel,isdir,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
-               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,uefg(g,:),ufg(g,:),qfg(g,:),tau, &
-               topology_region(g),topology_normal(g,:),diagnostics_on=.FALSE.,diagnostics=diagnostics,dtau_du=dtau_du)
+               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,uefg(g,:),ufg(g,:),qfg(g,:),tau, &
+               topology_region(g),topology_normal(g,:),diagnostics_on=collect_balance,diagnostics=diagnostics,dtau_du=dtau_du)
         ELSE
           ! MPI partition faces contribute as interior faces.
           CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
-               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
                topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
         ENDIF
 
@@ -1149,11 +1215,6 @@ CONTAINS
   !   Loop in elements in 2D
   !************************************
 
-  diagnostics_on = balance_diag%enabled()
-  IF (diagnostics_on) THEN
-    CALL balance_diag%begin_assembly(simpar%refval_density, &
-      &simpar%refval_length,simpar%refval_speed,simpar%refval_mass)
-  ENDIF
   !$OMP PARALLEL DEFAULT(SHARED) &
   !$OMP PRIVATE(iel,ifa,iface,inde,indf,Xel,Xfl,i,qe,qef,ue,uef,uf,u0e,Bel,Bfl,fluxel,omegael,q_cylel,psiel,external_heating_ions_el,external_heating_electrons_el,psifl,q_cylfl,omegafl,isdir,Jtorel,wall_source_totals_el) &
   !$OMP PRIVATE(element_diagnostics_on,face_diagnostics_on,thread_diagnostics) &
@@ -1467,16 +1528,10 @@ CONTAINS
         diff_ani_vol,topology_region)
     ENDIF
 
-    neutral_limiter_phi = 1.d0
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-    IF (switch%neutral_flux_limiter) THEN
-      DO g = 1,Ng2d
-        CALL compute_neutral_flux_limiter_phi(ueg(g,:),qeg(g,:),b(g,:),&
-          &neutral_limiter_phi(g))
-        diff_iso_vol(inn,inn,g) = neutral_limiter_phi(g)*diff_iso_vol(inn,inn,g)
-        diff_ani_vol(inn,inn,g) = neutral_limiter_phi(g)*diff_ani_vol(inn,inn,g)
-      END DO
-    ENDIF
+    CALL apply_neutral_flux_limiter(ueg,qeg,b,diff_iso_vol,diff_ani_vol,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
 #endif
 
 
@@ -1710,192 +1765,6 @@ CONTAINS
     ENDDO
   END SUBROUTINE volume_shape_gradients
 
-#ifdef NEUTRAL
-  SUBROUTINE assemble_neutral_wall_sources(iel,Xel,ue,Auu,rhs,source_totals)
-
-    INTEGER,INTENT(IN)              :: iel
-    REAL*8,INTENT(IN)               :: Xel(:,:),ue(:,:)
-    REAL*8,INTENT(INOUT)            :: Auu(:,:,:),rhs(:,:)
-    REAL*8,INTENT(OUT)              :: source_totals(4)
-    INTEGER                         :: inn
-    REAL*8                          :: element_volume,puff_wall_integral
-    REAL*8                          :: volume_load(Npel),pump_wall_load(Npel)
-
-    source_totals = 0.d0
-    inn = phys%idx_rhon_eq
-    IF (inn <= 0) RETURN
-
-#ifdef PARALL
-    IF (Mesh%ghostElems(iel) .NE. 0) RETURN
-#endif
-
-    CALL collect_neutral_wall_source_loads(iel,Xel,puff_wall_integral,pump_wall_load)
-    IF ((puff_wall_integral .EQ. 0.d0) .AND. ALL(pump_wall_load .EQ. 0.d0)) RETURN
-
-    CALL compute_element_volume_load(iel,Xel,volume_load,element_volume)
-    CALL assemble_neutral_puff_source(puff_wall_integral,volume_load,element_volume,rhs,source_totals(1:2))
-    CALL assemble_neutral_pump_source(pump_wall_load,volume_load,element_volume,ue,Auu,source_totals(3:4))
-
-  ENDSUBROUTINE assemble_neutral_wall_sources
-
-  SUBROUTINE collect_neutral_wall_source_loads(iel,Xel,puff_wall_integral,pump_wall_load)
-
-    INTEGER,INTENT(IN)              :: iel
-    REAL*8,INTENT(IN)               :: Xel(:,:)
-    REAL*8,INTENT(OUT)              :: puff_wall_integral,pump_wall_load(Npel)
-    INTEGER                         :: ifa,iface,ibf,fl,bc
-    REAL*8                          :: wall_face_load(Npel)
-
-    puff_wall_integral = 0.d0
-    pump_wall_load = 0.d0
-
-    DO ifa = 1,refElPol%Nfaces
-      iface = Mesh%F(iel,ifa)
-      IF (iface <= Mesh%Nintfaces) CYCLE
-
-      ibf = iface - Mesh%Nintfaces
-      IF (Mesh%periodic_faces(ibf) .NE. 0) CYCLE
-
-      fl = Mesh%boundaryFlag(ibf)
-#ifdef PARALL
-      IF (fl .EQ. 0) CYCLE
-#endif
-      bc = phys%bcflags(fl)
-      IF ((bc .NE. bc_BohmPuff) .AND. (bc .NE. bc_BohmPump)) CYCLE
-
-      CALL compute_neutral_wall_face_load(ifa,Xel,wall_face_load)
-      SELECT CASE (bc)
-      CASE (bc_BohmPuff)
-        CALL accumulate_neutral_puff_wall_load(wall_face_load,puff_wall_integral)
-      CASE (bc_BohmPump)
-        CALL accumulate_neutral_pump_wall_load(wall_face_load,pump_wall_load)
-      END SELECT
-    ENDDO
-
-  ENDSUBROUTINE collect_neutral_wall_source_loads
-
-  SUBROUTINE compute_neutral_wall_face_load(ifa,Xel,wall_face_load)
-
-    INTEGER,INTENT(IN)              :: ifa
-    REAL*8,INTENT(IN)               :: Xel(:,:)
-    REAL*8,INTENT(OUT)              :: wall_face_load(Npel)
-    INTEGER                         :: g,a,ia
-    REAL*8                          :: Xfl(refElPol%Nfacenodes,2)
-    REAL*8                          :: xyg(refElPol%Ngauss1d,2),xyder(refElPol%Ngauss1d,2)
-    REAL*8                          :: dline
-
-    wall_face_load = 0.d0
-    Xfl = Xel(refElPol%face_nodes(ifa,:),:)
-    xyg = MATMUL(refElPol%N1D,Xfl)
-    xyder = MATMUL(refElPol%Nxi1D,Xfl)
-
-    DO g = 1,refElPol%Ngauss1d
-      dline = refElPol%gauss_weights1D(g)*NORM2(xyder(g,:))
-      IF (switch%axisym) dline = dline*xyg(g,1)
-
-      DO a = 1,refElPol%Nfacenodes
-        ia = refElPol%face_nodes(ifa,a)
-        wall_face_load(ia) = wall_face_load(ia) + refElPol%N1D(g,a)*dline
-      ENDDO
-    ENDDO
-
-  ENDSUBROUTINE compute_neutral_wall_face_load
-
-  SUBROUTINE accumulate_neutral_puff_wall_load(wall_face_load,puff_wall_integral)
-
-    REAL*8,INTENT(IN)               :: wall_face_load(Npel)
-    REAL*8,INTENT(INOUT)            :: puff_wall_integral
-    REAL*8                          :: puff_coeff
-
-    puff_coeff = phys%puff/simpar%refval_density/(Mesh%puff_area*phys%lscale**2)/(simpar%refval_diffusion)*phys%lscale
-    puff_wall_integral = puff_wall_integral + puff_coeff*SUM(wall_face_load)
-
-  ENDSUBROUTINE accumulate_neutral_puff_wall_load
-
-  SUBROUTINE accumulate_neutral_pump_wall_load(wall_face_load,pump_wall_load)
-
-    REAL*8,INTENT(IN)               :: wall_face_load(Npel)
-    REAL*8,INTENT(INOUT)            :: pump_wall_load(Npel)
-    REAL*8                          :: pump_coeff
-
-    pump_coeff = phys%cryopump_power/(Mesh%pump_area*phys%lscale**2)/(simpar%refval_diffusion)*phys%lscale
-    pump_wall_load = pump_wall_load + pump_coeff*wall_face_load
-
-  ENDSUBROUTINE accumulate_neutral_pump_wall_load
-
-  SUBROUTINE compute_element_volume_load(iel,Xel,volume_load,element_volume)
-
-    INTEGER,INTENT(IN)              :: iel
-    REAL*8,INTENT(IN)               :: Xel(:,:)
-    REAL*8,INTENT(OUT)              :: volume_load(Npel),element_volume
-    INTEGER                         :: g
-    REAL*8                          :: xyv(refElPol%Ngauss2d,2)
-    REAL*8                          :: J11(refElPol%Ngauss2d),J12(refElPol%Ngauss2d)
-    REAL*8                          :: J21(refElPol%Ngauss2d),J22(refElPol%Ngauss2d)
-    REAL*8                          :: detJ(refElPol%Ngauss2d),dvolu
-
-    xyv = MATMUL(refElPol%N2D,Xel)
-    J11 = MATMUL(refElPol%Nxi2D,Xel(:,1))
-    J12 = MATMUL(refElPol%Nxi2D,Xel(:,2))
-    J21 = MATMUL(refElPol%Neta2D,Xel(:,1))
-    J22 = MATMUL(refElPol%Neta2D,Xel(:,2))
-    detJ = J11*J22 - J21*J12
-
-    element_volume = 0.d0
-    volume_load = 0.d0
-    DO g = 1,refElPol%Ngauss2d
-      dvolu = refElPol%gauss_weights2D(g)*detJ(g)
-      IF (switch%axisym) dvolu = dvolu*xyv(g,1)
-      element_volume = element_volume + dvolu
-      volume_load = volume_load + refElPol%N2D(g,:)*dvolu
-    ENDDO
-
-    IF (element_volume <= 0.d0) THEN
-      WRITE(6,*) 'Negative or zero element volume while spreading neutral wall sources in element ',iel
-      STOP
-    ENDIF
-
-  ENDSUBROUTINE compute_element_volume_load
-
-  SUBROUTINE assemble_neutral_puff_source(puff_wall_integral,volume_load,element_volume,rhs,puff_totals)
-
-    REAL*8,INTENT(IN)               :: puff_wall_integral,volume_load(Npel),element_volume
-    REAL*8,INTENT(INOUT)            :: rhs(:,:)
-    REAL*8,INTENT(OUT)              :: puff_totals(2)
-    INTEGER                         :: inn
-    REAL*8                          :: puff_rhs(Npel)
-
-    inn = phys%idx_rhon_eq
-    puff_totals = 0.d0
-    puff_totals(1) = puff_wall_integral
-    puff_rhs = puff_wall_integral*volume_load/element_volume
-    rhs(:,inn) = rhs(:,inn) + puff_rhs
-    puff_totals(2) = SUM(puff_rhs)
-
-  ENDSUBROUTINE assemble_neutral_puff_source
-
-  SUBROUTINE assemble_neutral_pump_source(pump_wall_load,volume_load,element_volume,ue,Auu,pump_totals)
-
-    REAL*8,INTENT(IN)               :: pump_wall_load(Npel),volume_load(Npel),element_volume
-    REAL*8,INTENT(IN)               :: ue(:,:)
-    REAL*8,INTENT(INOUT)            :: Auu(:,:,:)
-    REAL*8,INTENT(OUT)              :: pump_totals(2)
-    INTEGER                         :: inn,z
-    REAL*8                          :: pump_matrix(Npel,Npel)
-
-    inn = phys%idx_rhon_eq
-    z = inn + (inn - 1)*Neq
-    pump_totals = 0.d0
-    pump_totals(1) = DOT_PRODUCT(pump_wall_load,ue(:,inn))
-    IF (ALL(pump_wall_load .EQ. 0.d0)) RETURN
-
-    pump_matrix = tensorProduct(volume_load/element_volume,pump_wall_load)
-    Auu(:,:,z) = Auu(:,:,z) + pump_matrix
-    pump_totals(2) = SUM(MATMUL(pump_matrix,ue(:,inn)))
-
-  ENDSUBROUTINE assemble_neutral_pump_source
-#endif
-
   !***************************************************
   ! Interior faces computation in 2D
   !***************************************************
@@ -2012,16 +1881,10 @@ CONTAINS
     ENDIF
 
     diff_iso_tau = diff_iso_fac
-    neutral_limiter_phi = 1.d0
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-    IF (switch%neutral_flux_limiter) THEN
-      DO g = 1,Ng1d
-        CALL compute_neutral_flux_limiter_phi(ufg(g,:),qfg(g,:),b(g,:),&
-          &neutral_limiter_phi(g))
-        diff_iso_fac(inn,inn,g) = neutral_limiter_phi(g)*diff_iso_fac(inn,inn,g)
-        diff_ani_fac(inn,inn,g) = neutral_limiter_phi(g)*diff_ani_fac(inn,inn,g)
-      END DO
-    ENDIF
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
 #endif
 
 
@@ -2222,16 +2085,10 @@ CONTAINS
     ENDIF
 
     diff_iso_tau = diff_iso_fac
-    neutral_limiter_phi = 1.d0
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-    IF (switch%neutral_flux_limiter) THEN
-      DO g = 1,Ng1d
-        CALL compute_neutral_flux_limiter_phi(ufg(g,:),qfg(g,:),b(g,:),&
-          &neutral_limiter_phi(g))
-        diff_iso_fac(inn,inn,g) = neutral_limiter_phi(g)*diff_iso_fac(inn,inn,g)
-        diff_ani_fac(inn,inn,g) = neutral_limiter_phi(g)*diff_ani_fac(inn,inn,g)
-      END DO
-    ENDIF
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
 #endif
 
 
@@ -2386,6 +2243,210 @@ CONTAINS
   !
   !
   !********************************************************************************************
+#ifdef NEUTRAL
+#ifdef TOR3D
+  SUBROUTINE assemble_neutral_wall_sources(iel,Xel,ue,Auu,rhs,source_totals,htor)
+#else
+  SUBROUTINE assemble_neutral_wall_sources(iel,Xel,ue,Auu,rhs,source_totals)
+#endif
+
+    INTEGER,INTENT(IN)              :: iel
+    REAL*8,INTENT(IN)               :: Xel(:,:),ue(:,:)
+    REAL*8,INTENT(INOUT)            :: Auu(:,:,:),rhs(:,:)
+    REAL*8,INTENT(OUT)              :: source_totals(4)
+    REAL*8                          :: pump_pol_load(refElPol%Nnodes2d),volume_pol_load(refElPol%Nnodes2d)
+#ifdef TOR3D
+    REAL*8,INTENT(IN)               :: htor
+    REAL*8                          :: tor_load(refElTor%Nnodes1d)
+#endif
+    REAL*8                          :: element_volume,puff_wall_integral
+    REAL*8                          :: volume_load(Npel),pump_wall_load(Npel)
+
+    source_totals = 0.d0
+    IF (phys%idx_rhon_eq <= 0) RETURN
+
+#ifdef PARALL
+    IF (Mesh%ghostElems(iel) .NE. 0) RETURN
+#endif
+
+    CALL collect_neutral_wall_source_loads(iel,Xel,puff_wall_integral,pump_pol_load)
+    IF (puff_wall_integral == 0.d0 .AND. ALL(pump_pol_load == 0.d0)) RETURN
+
+    CALL compute_element_volume_load(iel,Xel,volume_pol_load,element_volume)
+#ifdef TOR3D
+    ! Prism basis functions use poloidal nodes as the inner index.
+    tor_load = MATMUL(TRANSPOSE(refElTor%N1D),refElTor%gauss_weights1D)*(0.5d0*htor)
+    volume_load = col(tensorProduct(volume_pol_load,tor_load))
+    pump_wall_load = col(tensorProduct(pump_pol_load,tor_load))
+    puff_wall_integral = puff_wall_integral*htor
+    element_volume = element_volume*htor
+#else
+    volume_load = volume_pol_load
+    pump_wall_load = pump_pol_load
+#endif
+    CALL assemble_neutral_puff_source(puff_wall_integral,volume_load,element_volume,rhs,source_totals(1:2))
+    CALL assemble_neutral_pump_source(pump_wall_load,volume_load,element_volume,ue,Auu,source_totals(3:4))
+
+  ENDSUBROUTINE assemble_neutral_wall_sources
+
+  SUBROUTINE collect_neutral_wall_source_loads(iel,Xel,puff_wall_integral,pump_wall_load)
+
+    INTEGER,INTENT(IN)              :: iel
+    REAL*8,INTENT(IN)               :: Xel(:,:)
+    REAL*8,INTENT(OUT)              :: puff_wall_integral,pump_wall_load(refElPol%Nnodes2d)
+    INTEGER                         :: ifa,iface,ibf,fl,bc
+    REAL*8                          :: wall_face_load(refElPol%Nnodes2d)
+
+    puff_wall_integral = 0.d0
+    pump_wall_load = 0.d0
+
+    DO ifa = 1,refElPol%Nfaces
+      iface = Mesh%F(iel,ifa)
+      IF (iface <= Mesh%Nintfaces) CYCLE
+
+      ibf = iface - Mesh%Nintfaces
+      IF (Mesh%periodic_faces(ibf) .NE. 0) CYCLE
+
+      fl = Mesh%boundaryFlag(ibf)
+#ifdef PARALL
+      IF (fl .EQ. 0) CYCLE
+#endif
+      bc = phys%bcflags(fl)
+      IF ((bc .NE. bc_BohmPuff) .AND. (bc .NE. bc_BohmPump)) CYCLE
+
+      CALL compute_neutral_wall_face_load(ifa,Xel,wall_face_load)
+      SELECT CASE (bc)
+      CASE (bc_BohmPuff)
+        CALL accumulate_neutral_puff_wall_load(wall_face_load,puff_wall_integral)
+      CASE (bc_BohmPump)
+        CALL accumulate_neutral_pump_wall_load(wall_face_load,pump_wall_load)
+      END SELECT
+    ENDDO
+
+  ENDSUBROUTINE collect_neutral_wall_source_loads
+
+  SUBROUTINE compute_neutral_wall_face_load(ifa,Xel,wall_face_load)
+
+    INTEGER,INTENT(IN)              :: ifa
+    REAL*8,INTENT(IN)               :: Xel(:,:)
+    REAL*8,INTENT(OUT)              :: wall_face_load(refElPol%Nnodes2d)
+    INTEGER                         :: g,a,ia
+    REAL*8                          :: Xfl(refElPol%Nfacenodes,2)
+    REAL*8                          :: xyg(refElPol%Ngauss1d,2),xyder(refElPol%Ngauss1d,2)
+    REAL*8                          :: dline
+
+    wall_face_load = 0.d0
+    Xfl = Xel(refElPol%face_nodes(ifa,:),:)
+    xyg = MATMUL(refElPol%N1D,Xfl)
+    xyder = MATMUL(refElPol%Nxi1D,Xfl)
+
+    DO g = 1,refElPol%Ngauss1d
+      dline = refElPol%gauss_weights1D(g)*NORM2(xyder(g,:))
+      IF (switch%axisym) dline = dline*xyg(g,1)
+
+      DO a = 1,refElPol%Nfacenodes
+        ia = refElPol%face_nodes(ifa,a)
+        wall_face_load(ia) = wall_face_load(ia) + refElPol%N1D(g,a)*dline
+      ENDDO
+    ENDDO
+
+  ENDSUBROUTINE compute_neutral_wall_face_load
+
+  SUBROUTINE accumulate_neutral_puff_wall_load(wall_face_load,puff_wall_integral)
+
+    REAL*8,INTENT(IN)               :: wall_face_load(refElPol%Nnodes2d)
+    REAL*8,INTENT(INOUT)            :: puff_wall_integral
+    REAL*8                          :: puff_coeff
+
+    puff_coeff = phys%puff/simpar%refval_density/(Mesh%puff_area*phys%lscale**2)/(simpar%refval_diffusion)*phys%lscale
+    puff_wall_integral = puff_wall_integral + puff_coeff*SUM(wall_face_load)
+
+  ENDSUBROUTINE accumulate_neutral_puff_wall_load
+
+  SUBROUTINE accumulate_neutral_pump_wall_load(wall_face_load,pump_wall_load)
+
+    REAL*8,INTENT(IN)               :: wall_face_load(refElPol%Nnodes2d)
+    REAL*8,INTENT(INOUT)            :: pump_wall_load(refElPol%Nnodes2d)
+    REAL*8                          :: pump_coeff
+
+    pump_coeff = phys%cryopump_power/(Mesh%pump_area*phys%lscale**2)/(simpar%refval_diffusion)*phys%lscale
+    pump_wall_load = pump_wall_load + pump_coeff*wall_face_load
+
+  ENDSUBROUTINE accumulate_neutral_pump_wall_load
+
+  SUBROUTINE compute_element_volume_load(iel,Xel,volume_load,element_volume)
+
+    INTEGER,INTENT(IN)              :: iel
+    REAL*8,INTENT(IN)               :: Xel(:,:)
+    REAL*8,INTENT(OUT)              :: volume_load(refElPol%Nnodes2d),element_volume
+    INTEGER                         :: g
+    REAL*8                          :: xyv(refElPol%Ngauss2d,2)
+    REAL*8                          :: J11(refElPol%Ngauss2d),J12(refElPol%Ngauss2d)
+    REAL*8                          :: J21(refElPol%Ngauss2d),J22(refElPol%Ngauss2d)
+    REAL*8                          :: detJ(refElPol%Ngauss2d),dvolu
+
+    xyv = MATMUL(refElPol%N2D,Xel)
+    J11 = MATMUL(refElPol%Nxi2D,Xel(:,1))
+    J12 = MATMUL(refElPol%Nxi2D,Xel(:,2))
+    J21 = MATMUL(refElPol%Neta2D,Xel(:,1))
+    J22 = MATMUL(refElPol%Neta2D,Xel(:,2))
+    detJ = J11*J22 - J21*J12
+
+    element_volume = 0.d0
+    volume_load = 0.d0
+    DO g = 1,refElPol%Ngauss2d
+      dvolu = refElPol%gauss_weights2D(g)*detJ(g)
+      IF (switch%axisym) dvolu = dvolu*xyv(g,1)
+      element_volume = element_volume + dvolu
+      volume_load = volume_load + refElPol%N2D(g,:)*dvolu
+    ENDDO
+
+    IF (element_volume <= 0.d0) THEN
+      WRITE(6,*) 'Negative or zero element volume while spreading neutral wall sources in element ',iel
+      STOP
+    ENDIF
+
+  ENDSUBROUTINE compute_element_volume_load
+
+  SUBROUTINE assemble_neutral_puff_source(puff_wall_integral,volume_load,element_volume,rhs,puff_totals)
+
+    REAL*8,INTENT(IN)               :: puff_wall_integral,volume_load(Npel),element_volume
+    REAL*8,INTENT(INOUT)            :: rhs(:,:)
+    REAL*8,INTENT(OUT)              :: puff_totals(2)
+    INTEGER                         :: inn
+    REAL*8                          :: puff_rhs(Npel)
+
+    inn = phys%idx_rhon_eq
+    puff_totals = 0.d0
+    puff_totals(1) = puff_wall_integral
+    puff_rhs = puff_wall_integral*volume_load/element_volume
+    rhs(:,inn) = rhs(:,inn) + puff_rhs
+    puff_totals(2) = SUM(puff_rhs)
+
+  ENDSUBROUTINE assemble_neutral_puff_source
+
+  SUBROUTINE assemble_neutral_pump_source(pump_wall_load,volume_load,element_volume,ue,Auu,pump_totals)
+
+    REAL*8,INTENT(IN)               :: pump_wall_load(Npel),volume_load(Npel),element_volume
+    REAL*8,INTENT(IN)               :: ue(:,:)
+    REAL*8,INTENT(INOUT)            :: Auu(:,:,:)
+    REAL*8,INTENT(OUT)              :: pump_totals(2)
+    INTEGER                         :: inn,z
+    REAL*8                          :: pump_matrix(Npel,Npel)
+
+    inn = phys%idx_rhon_eq
+    z = inn + (inn - 1)*Neq
+    pump_totals = 0.d0
+    pump_totals(1) = DOT_PRODUCT(pump_wall_load,ue(:,inn))
+    IF (ALL(pump_wall_load .EQ. 0.d0)) RETURN
+
+    pump_matrix = tensorProduct(volume_load/element_volume,pump_wall_load)
+    Auu(:,:,z) = Auu(:,:,z) + pump_matrix
+    pump_totals(2) = SUM(MATMUL(pump_matrix,ue(:,inn)))
+
+  ENDSUBROUTINE assemble_neutral_pump_source
+#endif
+
   SUBROUTINE setTimeIntegrationCoefficients(ktis)
       REAL*8,INTENT(out) :: ktis(:)
       INTEGER :: it
@@ -2764,27 +2825,11 @@ ENDIF
     IF (diagnostics_on) THEN
 #ifdef NEUTRAL
 #ifdef TEMPERATURE
-      IF (.NOT. switch%ohmicsrc) Sohmic = 0.d0
       diagnostic_atomic = balance_atomic_volume_type( &
           &ionization_density=niz,recombination_density=nrec, &
           &ionization_rate_coefficient=sigmaviz, &
           &recombination_rate_coefficient=sigmavrec, &
           &charge_exchange_rate_coefficient=sigmavcx)
-      diagnostic_energy = balance_energy_volume_type( &
-          &ion_ionization_factor= &
-            &phys%ionization_ion_energy_fraction*fEiiz, &
-          &ion_recombination_factor=fEirec, &
-          &ion_charge_exchange_factor=fEicx, &
-#ifdef NEUTRALGAMMA
-          &neutral_factor=fEiN, &
-#endif
-          &electron_ionization_loss_coefficient=sigmavEiz, &
-          &electron_recombination_loss_coefficient=sigmavErec, &
-          &recombination_energy=neutral_rt%recombination_energy, &
-          &impurity_cooling_factor=cooling_factor, &
-          &ohmic_heating=Sohmic*Jtor**2, &
-          &parallel_electric_transfer=W*DOT_PRODUCT(Qpr(:,4),b), &
-          &temperature_transfer=s)
 #else
       diagnostic_atomic = balance_atomic_volume_type( &
           &ionization_density=niz,recombination_density=nrec, &
@@ -2795,18 +2840,32 @@ ENDIF
           &charge_exchange_rate_coefficient=4.0808d-15* &
             &simpar%refval_density*simpar%refval_time)
 #endif
-      diagnostic_momentum = balance_momentum_volume_type( &
-#ifdef TEMPERATURE
-          &pressure_divergence=DOT_PRODUCT(GG(2,:),ue), &
-#else
-          &pressure_divergence=phys%a*divb*ue(1), &
-#endif
-          &charge_exchange_factor=fGammacx, &
-          &recombination_factor=fGammarec &
+      diagnostic_momentum%charge_exchange_factor = fGammacx
+      diagnostic_momentum%recombination_factor = fGammarec
 #ifdef NEUTRALGAMMA
-          &,neutral_factor=fGammaN &
+      diagnostic_momentum%neutral_factor = fGammaN
 #endif
-          &)
+#endif
+#ifdef TEMPERATURE
+      diagnostic_momentum%pressure_divergence = DOT_PRODUCT(GG(2,:),ue)
+#ifdef NEUTRAL
+      diagnostic_energy%ion_ionization_factor = phys%ionization_ion_energy_fraction*fEiiz
+      diagnostic_energy%ion_recombination_factor = fEirec
+      diagnostic_energy%ion_charge_exchange_factor = fEicx
+#ifdef NEUTRALGAMMA
+      diagnostic_energy%neutral_factor = fEiN
+#endif
+      diagnostic_energy%electron_ionization_loss_coefficient = sigmavEiz
+      diagnostic_energy%electron_recombination_loss_coefficient = sigmavErec
+      diagnostic_energy%recombination_energy = neutral_rt%recombination_energy
+      diagnostic_energy%impurity_cooling_factor = cooling_factor
+#endif
+      IF (switch%ohmicsrc) diagnostic_energy%ohmic_heating = Sohmic*Jtor**2
+      diagnostic_energy%parallel_electric_transfer = W*DOT_PRODUCT(Qpr(:,4),b)
+      diagnostic_energy%temperature_transfer = s
+#else
+      diagnostic_momentum%pressure_divergence = phys%a*divb*ue(1)
+#endif
       CALL diagnostics%accumulate_volume( &
         &measure=SUM(Ni),state=ue,history=u0e, &
         &time_coefficients=ktis,time_step=time%dt,steady=switch%steady, &
@@ -2816,7 +2875,6 @@ ENDIF
         &,energy=diagnostic_energy &
 #endif
         &)
-#endif
     ENDIF
 
     ! Assembly local matrix
@@ -3806,13 +3864,11 @@ ENDIF
 #endif
 
       IF (diagnostics_on) THEN
-#ifdef NEUTRAL
         diagnostic_perpendicular_normal = n-bn*b
         diagnostic_plasma_face = balance_plasma_face_type( &
              &momentum_split_diffusive_flux=DOT_PRODUCT( &
              &MATMUL(Qpr,W2),diagnostic_perpendicular_normal))
 #ifdef TEMPERATURE
-        diagnostic_plasma_face%energy_enabled = .TRUE.
         diagnostic_plasma_face%ion_energy_split_diffusive_flux = &
              &DOT_PRODUCT(MATMUL(Qpr,W3),diagnostic_perpendicular_normal)
         diagnostic_plasma_face%electron_energy_split_diffusive_flux = &
@@ -3822,7 +3878,7 @@ ENDIF
         diagnostic_plasma_face%electron_parallel_conductive_flux = &
              &heat_flux%electron_heat_flux%diffusive_flux
 #endif
-        diagnostic_neutral_face = balance_neutral_face_type()
+        diagnostic_neutral_face = balance_neutral_face_type(state_index=inn)
 #ifdef NEUTRALP
         diagnostic_neutral_pressure_normal = n
         IF (switch%neutral_perpendicular_diffusion) &
@@ -3839,7 +3895,6 @@ ENDIF
              &diffusion_iso=diffiso,diffusion_ani=diffani, &
              &element_state=uef,tau=tau, &
              &plasma=diagnostic_plasma_face,neutral=diagnostic_neutral_face)
-#endif
       ENDIF
 
       ! Assembly local matrix

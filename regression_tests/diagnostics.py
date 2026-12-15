@@ -69,11 +69,30 @@ def check_output(solution, terminal, expected_mode=None):
             if any(path in handle for path in ("diagnostics/summary", "diagnostics/equations")) or "Balance diagnostics (" in log:
                 failures.append("diagnostics output is present with mode off")
         elif mode in ("summary", "equations", "detailed"):
+            names = handle.get("simulation_parameters/physics/conservative_variable_names")
+            fields = None if names is None else {
+                name.decode().strip(" \x00") if isinstance(name, bytes) else str(name).strip()
+                for name in np.asarray(names[()]).reshape(-1)
+            }
+            has_neutral = fields is None or "rhon" in fields
+            has_energy = fields is None or {"nEi", "nEe"} <= fields
+            equations = ["n", "nu"]
+            if has_energy:
+                equations.extend(("nEi", "nEe", "total_E"))
+            if has_neutral:
+                equations.extend(("n_n", "total_n"))
+            parameter_path = terminal.with_name("param.txt")
+            parameters = ""
+            if parameter_path.is_file():
+                parameters = "\n".join(line.partition("!")[0] for line in parameter_path.read_text().splitlines())
+            printint = re.search(r"(?im)(?:^|,)\s*printint\s*=\s*([+-]?\d+)\b", parameters)
+            prints_balance = printint is None or int(printint.group(1)) > 0
             unexpected = "diagnostics/equations" if mode == "summary" else "diagnostics/summary"
             if unexpected in handle or (mode == "equations" and "n/physical/volume" in values):
                 failures.append(f"unexpected diagnostic detail for mode {mode}")
             required, units = set(), {}
-            for name, (content_unit, rate_unit) in UNITS.items():
+            for name in equations:
+                content_unit, rate_unit = UNITS[name]
                 if mode == "summary":
                     path = CONTENT[name]
                     required.add(path)
@@ -93,32 +112,49 @@ def check_output(solution, terminal, expected_mode=None):
                             "equation_boundary_inward", "tau_stabilization_inward", "numerical_boundary_inward",
                         ))
             if mode == "summary":
-                for name in ("total_n", "total_E"):
+                balances = ["total_n" if has_neutral else "n"]
+                if has_energy:
+                    balances.append("total_E")
+                for name in balances:
                     required.add(f"balances/{name}/physical_imbalance")
                     units[f"balances/{name}/units"] = UNITS[name][1]
             if mode == "detailed":
-                names = handle.get("simulation_parameters/physics/conservative_variable_names")
-                names = [] if names is None else np.asarray(names[()]).reshape(-1)
-                if "Gamman" in [v.decode().strip() if isinstance(v, bytes) else str(v).strip() for v in names]:
+                if fields is not None and "Gamman" in fields:
                     required.update(("n_n/discrete/boundary_components_inward/neutral_gamma_convection",
                                      "n_n/bc/physical_flux_components_inward/neutral_gamma_convection"))
                 relocated = handle.get("simulation_parameters/switches/neutral_wall_sources_in_elements")
-                if relocated is not None and np.asarray(relocated[()]).item() == 1:
-                    puff = handle.get("simulation_parameters/physics/puff")
-                    actual = values.get("n_n/physical/volume_components/puff", np.nan)
-                    expected = float(np.asarray(puff[()]).item()) if puff is not None else np.nan
-                    if not np.isfinite(expected) or not np.isfinite(actual) or abs(actual - expected) > 1e-12 * max(abs(expected), 1.):
-                        failures.append("integrated relocated puff differs from configured puff")
-                    for field in ("puff", "pump"):
-                        value = values.get(f"n_n/bc/source_components/{field}", np.nan)
-                        if not np.isfinite(value) or abs(value) > 1e-12:
-                            failures.append(f"relocated wall {field} is missing or nonzero")
+                if has_neutral and relocated is not None and np.asarray(relocated[()]).item() == 1:
+                    _check_relocated_wall_sources(handle, parameters, values, failures)
             failures.extend(f"missing scalar diagnostic: {name}" for name in sorted(required - values.keys()))
             failures.extend(f"wrong or missing units: {name}" for name, unit in units.items() if texts.get(name) != unit)
-            if "simulation_parameters/physics/recycling_neutral" in handle:
-                _check_neutral_wall_absorption(handle, mode, values, texts, log, failures)
-            _check_terminal(log, mode, values, failures)
+            if has_neutral and "simulation_parameters/physics/recycling_neutral" in handle:
+                _check_neutral_wall_absorption(handle, mode, values, texts, log if prints_balance else None, failures)
+            if prints_balance:
+                _check_terminal(log, mode, equations, values, failures)
+            elif "Balance diagnostics (" in log:
+                failures.append("terminal balance table is present with printint <= 0")
     return {"solution": str(solution), "mode": mode, "status": "failed" if failures else "passed", "failures": failures}
+
+
+def _check_relocated_wall_sources(handle, parameters, values, failures):
+    puff = handle.get("simulation_parameters/physics/puff")
+    actual = values.get("n_n/physical/volume_components/puff", np.nan)
+    expected = float(np.asarray(puff[()]).item()) if puff is not None else np.nan
+    toroidal = "mesh/Nnodes_toroidal" in handle
+    axisym = re.search(r"(?im)(?:^|,)\s*axisym\s*=\s*\.?([tf])", parameters)
+    # The full-torus area normalization gives a sector ratio in cylindrical geometry.
+    if toroidal and (axisym is None or axisym[1].lower() == "t"):
+        span = handle.get("simulation_parameters/numerics/Max_extention_in_the_toroidal_direction")
+        expected *= np.asarray(span[()]).item() / (2 * np.pi) if span is not None else np.nan
+    slab = toroidal and axisym is not None and axisym[1].lower() == "f"
+    if not np.isfinite(actual):
+        failures.append("missing or invalid relocated volume puff")
+    elif not slab and not np.isclose(actual, expected, rtol=1e-12, atol=1e-12):
+        failures.append("integrated relocated puff differs from expected puff")
+    for field in ("puff", "pump"):
+        value = values.get(f"n_n/bc/source_components/{field}", np.nan)
+        if not np.isfinite(value) or abs(value) > 1e-12:
+            failures.append(f"relocated wall {field} is missing or nonzero")
 
 
 def _check_neutral_wall_absorption(handle, mode, values, texts, log, failures):
@@ -137,6 +173,8 @@ def _check_neutral_wall_absorption(handle, mode, values, texts, log, failures):
                     for name in ("recycling_neutral", "recycling_neutral_pump")]
     if all(item is not None and np.asarray(item[()]).item() == 1. for item in coefficients) and loss != 0.:
         failures.append("neutral wall absorption is nonzero with unit recycling")
+    if log is None:
+        return
     block = log.rsplit("Balance diagnostics (", 1)[-1]
     printed = [float(value.replace("D", "E").replace("d", "e"))
                for value in re.findall(rf"neutral wall absorption\s+({NUMBER})", block)]
@@ -145,7 +183,7 @@ def _check_neutral_wall_absorption(handle, mode, values, texts, log, failures):
         failures.append("terminal/HDF5 neutral wall absorption mismatch")
 
 
-def _check_terminal(log, mode, values, failures):
+def _check_terminal(log, mode, equations, values, failures):
     block = log.rsplit("Balance diagnostics (", 1)[-1]
     if not block.startswith(mode + ")"):
         failures.append(f"missing final {mode} terminal block")
@@ -161,7 +199,7 @@ def _check_terminal(log, mode, values, failures):
         aliases.get(name, name): float(value.replace("D", "E").replace("d", "e"))
         for name, value in pairs
     }
-    for name in UNITS:
+    for name in equations:
         actual = printed.get(name, np.nan)
         expected = values.get(CONTENT[name] if mode == "summary" else f"{name}/content", np.nan)
         if not np.isfinite(actual) or not np.isfinite(expected) or abs(actual - expected) > TERMINAL_RTOL * max(abs(actual), abs(expected), 1.):

@@ -33,6 +33,9 @@ SUBROUTINE HDG_BC()
   USE density_diagnostics_module, ONLY: report_density_diagnostics
 
   IMPLICIT NONE
+  LOGICAL                   :: diagnostics_on,face_diagnostics_on
+  TYPE(balance_accumulator_type) :: boundary_diagnostics
+
 #ifdef TOR3D
   !***********************************************************************
   !
@@ -63,6 +66,7 @@ SUBROUTINE HDG_BC()
   REAL*8,POINTER            :: Nfi(:,:)
   REAL*8                    :: ug(refElTor%Ngl),ufg(refElTor%Ngl,phys%neq)
   REAL*8                    :: diff_iso_fac(phys%neq,phys%neq,refElTor%Ngl),diff_ani_fac(phys%neq,phys%neq,refElTor%Ngl)
+  REAL*8                    :: diff_iso_tau(phys%neq,phys%neq,refElTor%Ngl),neutral_limiter_phi(refElTor%Ngl)
   REAL*8                    :: Bmod(refElTor%Ngl),b(refElTor%Ngl,3)
   REAL*8                    :: xy_face(refElTor%Ngl,2),rho_pol_norm(refElTor%Ngl),topology_normal(refElTor%Ngl,2)
   INTEGER                   :: topology_region(refElTor%Ngl)
@@ -114,6 +118,8 @@ SUBROUTINE HDG_BC()
   !************************
   ! Loop in external faces
   !************************
+  diagnostics_on = balance_diag%enabled()
+  IF (diagnostics_on) CALL balance_diag%initialize_accumulator(boundary_diagnostics)
   DO itor = 1,ntorloc
 #ifdef PARALL
     itorg = itor + (MPIvar%itor - 1)*numer%ntor/MPIvar%ntor
@@ -131,6 +137,14 @@ SUBROUTINE HDG_BC()
 
       ! Global numbering of this face
       Fi = ifa + Mesh%Nintfaces
+      face_diagnostics_on = diagnostics_on
+#ifdef PARALL
+      IF (Mesh%ghostFaces(Fi) /= 0) face_diagnostics_on = .FALSE.
+#endif
+      IF (ALLOCATED(Mesh%periodic_faces)) THEN
+        IF (Mesh%periodic_faces(ifa) /= 0) face_diagnostics_on = .FALSE.
+      ENDIF
+      IF (face_diagnostics_on) CALL balance_diag%observe_boundary_type(bc)
 
       ! Element to which this face belongs
       iel = Mesh%extfaces(ifa,1)
@@ -231,6 +245,12 @@ SUBROUTINE HDG_BC()
 
       ! Compute diffusion at faces Gauss points
       CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+      diff_iso_tau = diff_iso_fac
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+      CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+      neutral_limiter_phi = 1.d0
+#endif
 
       SELECT CASE (bc)
 
@@ -252,6 +272,11 @@ SUBROUTINE HDG_BC()
     END DO
   END DO
 
+  IF (diagnostics_on) THEN
+    CALL balance_diag%merge(boundary_diagnostics)
+    CALL balance_diag%finalize()
+    IF (utils%printint > 0) CALL balance_diag%report()
+  ENDIF
 
   IF (utils%timing) THEN
      CALL cpu_TIME(timing%tpe1)
@@ -471,7 +496,7 @@ CONTAINS
 
         CALL assembly_bohm_bc(iel3,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,NiNi,Ni,qfg(g,:), &
              ufg(g,:),upg(g,:),ueg(g,:),b(g,:),rho_pol_norm(g),n_g(g,:),tau_stab,target_coefficient, &
-             dtarget_du,delta,free_weight,ddelta_du,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,dsurfg,.TRUE., &
+             dtarget_du,delta,free_weight,ddelta_du,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),dsurfg,.TRUE., &
              topology_region(g),topology_normal(g,:),dtau_du=dtau_du)
 
       END DO
@@ -493,7 +518,7 @@ CONTAINS
     ELSE
 #ifdef TEMPERATURE
       CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,xy_face(g,:),tau, &
-           diff_iso_fac(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
+           diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
       CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel,ifl,1.d0,xy_face(g,:),tau)
 #endif
@@ -535,8 +560,7 @@ CONTAINS
   REAL*8                    :: neutral_limiter_phi(refElPol%Ngauss1d)
   real*8                    :: q_cylfl(refElPol%Nfacenodes),q_cyl(refElPol%Ngauss1d)
   real*8                    :: omegafl(refElPol%Nfacenodes),omega(refElPol%Ngauss1d)
-  LOGICAL                   :: diagnostics_on,face_diagnostics_on,has_prescribed_state
-  TYPE(balance_accumulator_type) :: boundary_diagnostics
+  LOGICAL                   :: has_prescribed_state
 
   IF (utils%timing) THEN
     CALL cpu_TIME(timing%tps1)
@@ -700,18 +724,10 @@ CONTAINS
     ENDIF
 
     diff_iso_tau = diff_iso_fac
-    neutral_limiter_phi = 1.d0
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-    IF (switch%neutral_flux_limiter) THEN
-      DO i = 1,Ng1d
-        CALL compute_neutral_flux_limiter_phi(ufg(i,:),qfg(i,:),b(i,:),&
-          &neutral_limiter_phi(i))
-        diff_iso_fac(phys%idx_rhon_eq,phys%idx_rhon_eq,i) = &
-          &neutral_limiter_phi(i)*diff_iso_fac(phys%idx_rhon_eq,phys%idx_rhon_eq,i)
-        diff_ani_fac(phys%idx_rhon_eq,phys%idx_rhon_eq,i) = &
-          &neutral_limiter_phi(i)*diff_ani_fac(phys%idx_rhon_eq,phys%idx_rhon_eq,i)
-      END DO
-    ENDIF
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
 #endif
 
 
@@ -758,7 +774,7 @@ CONTAINS
   IF (diagnostics_on) THEN
     CALL balance_diag%merge(boundary_diagnostics)
     CALL balance_diag%finalize()
-    CALL balance_diag%report()
+    IF (utils%printint > 0) CALL balance_diag%report()
   ENDIF
   CALL report_density_diagnostics()
 
@@ -1467,7 +1483,7 @@ CONTAINS
     real*8           :: kcoeff
 #endif
     integer*4        :: ind(Npfl),indi(Npfl),indj(Npfl),ind_jf(Npfl),ind_kf(Npfl)
-    real*8           :: Qpr(Ndim,Neq), recycling_coeff,  cryopump_coeff,puff_coeff
+    real*8           :: Qpr(Ndim,Neq),recycling_coeff,cryopump_coeff,puff_coeff,Fw
     real*8           :: W2(Neq), dW2_dU(Neq,Neq), QdW2(Ndim,Neq)
     real*8           :: momentum_diffusion_factor, momentum_diffusive_flux, target_affine
     TYPE(balance_plasma_bc_type) :: diagnostic_plasma_bc
@@ -1482,7 +1498,7 @@ CONTAINS
 #ifdef NEUTRAL
         REAL*8           :: E, theta, RN
         REAL*8           :: Dnn_dU(Neq), Dnn_dU_U
-        REAL*8           :: neutral_recycling, Fw, dFw_dU(Neq)
+        REAL*8           :: neutral_recycling, dFw_dU(Neq)
 #endif
 #ifdef DKLINEARIZED
     real*8                 ::       q_cyl, xyf(:), ddk_dU(Neq), ddk_dU_u
@@ -1885,22 +1901,32 @@ CONTAINS
       puff_coeff = 0.d0
     ENDIF
 
-#ifdef TEMPERATURE
+#endif
     IF (face_diagnostics_on) THEN
+#ifndef NEUTRAL
+      recycling_coeff = 0.d0
+      cryopump_coeff = 0.d0
+      puff_coeff = 0.d0
+      Fw = 0.d0
+#endif
+#ifndef TEMPERATURE
+      APinch = 0.d0
+#endif
       diagnostic_plasma_bc = balance_plasma_bc_type( &
-        &momentum_target=target_coefficient*ufg(1)+ &
-        &free_weight*uefg(2), &
         &momentum_diffusion_factor=momentum_diffusion_factor, &
-        &momentum_split_diffusive_flux=DOT_PRODUCT(MATMUL(Qpr,W2),ng-bn*bg), &
-        &ion_energy_split_diffusive_flux= &
-        &DOT_PRODUCT(MATMUL(Qpr,W3),ng-bn*bg), &
-        &electron_energy_split_diffusive_flux= &
-        &DOT_PRODUCT(MATMUL(Qpr,W4),ng-bn*bg), &
-        &ion_parallel_conductive_flux=heat_flux%ion_heat_flux%diffusive_flux, &
-        &electron_parallel_conductive_flux= &
-        &heat_flux%electron_heat_flux%diffusive_flux, &
-        &ion_sheath_coefficient=phys%Gmbohm, &
-        &electron_sheath_coefficient=phys%Gmbohme)
+        &momentum_split_diffusive_flux=DOT_PRODUCT(MATMUL(Qpr,W2),ng-bn*bg))
+#ifdef TEMPERATURE
+      diagnostic_plasma_bc%momentum_target = target_coefficient*ufg(1)+free_weight*uefg(2)
+      diagnostic_plasma_bc%ion_energy_split_diffusive_flux = DOT_PRODUCT(MATMUL(Qpr,W3),ng-bn*bg)
+      diagnostic_plasma_bc%electron_energy_split_diffusive_flux = DOT_PRODUCT(MATMUL(Qpr,W4),ng-bn*bg)
+      diagnostic_plasma_bc%ion_parallel_conductive_flux = heat_flux%ion_heat_flux%diffusive_flux
+      diagnostic_plasma_bc%electron_parallel_conductive_flux = heat_flux%electron_heat_flux%diffusive_flux
+      diagnostic_plasma_bc%ion_sheath_coefficient = phys%Gmbohm
+      diagnostic_plasma_bc%electron_sheath_coefficient = phys%Gmbohme
+#else
+      ! The isothermal wall matrix prescribes momentum using the element density.
+      diagnostic_plasma_bc%momentum_target = target_coefficient*uefg(1)+free_weight*uefg(2)
+#endif
       CALL boundary_diagnostics%accumulate_bc( &
         &integration_weight=dline,neutral_equation=inn, &
         &trace_state=ufg,exterior_state=uefg,gradient=Qpr,normal=ng, &
@@ -1920,8 +1946,7 @@ CONTAINS
         &neutral_perpendicular_diffusion= &
         &switch%neutral_perpendicular_diffusion)
     ENDIF
-#endif
-
+#ifdef NEUTRAL
     ! Convective part
     k = inn
     ! Recycle prescribed Bohm outflow: trace convection plus pinch.
