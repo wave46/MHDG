@@ -255,6 +255,7 @@ SUBROUTINE READ_input()
   diffmin = 0.d0 ! Compatibility input; the case-86 diffusion floor is retired.
   diff_nn_min = diff_nn_min_unset
   recycle_plasma_diffusion = .FALSE.
+  apply_trim = .FALSE.
   bohm_density_thresh = 0.01d0
   bohm_momentum_always_include_diffusion = .TRUE.
   Re_n = 1.d0
@@ -531,6 +532,10 @@ SUBROUTINE READ_input()
      PRINT *, 'Allowed values: off, lagged_flux_limiter'
      STOP
   END SELECT
+#if defined(NEUTRAL) && !defined(TEMPERATURE)
+  IF (neutral_flux_limiter_mode /= 'off' .OR. neutral_flux_limiter_save_diagnostics .OR. &
+       &neutral_flux_limiter_save_2d) ERROR STOP 'The neutral flux limiter requires a thermal neutral model.'
+#endif
   neutral_flux_limiter_tn_source = TRIM(ADJUSTL(neutral_flux_limiter_tn_source))
   neutral_flux_limiter_tn_source_id = &
        parse_neutral_tn_source(neutral_flux_limiter_tn_source)
@@ -574,9 +579,6 @@ SUBROUTINE READ_input()
   IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
 #if !defined(NGAMMA) || defined(VORTICITY)
      PRINT *, 'Balance diagnostics require a supported plasma density and parallel momentum model.'
-     STOP 1
-#elif defined(NEUTRAL) && !defined(TEMPERATURE)
-     PRINT *, 'Balance diagnostics for neutral models require plasma temperature equations.'
      STOP 1
 #elif !defined(TEMPERATURE)
      IF (logrho) THEN

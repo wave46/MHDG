@@ -255,7 +255,7 @@ CONTAINS
     d_ani(1, 1, :) = phys%diff_n
     d_ani(2, 2, :) = phys%diff_u
 #ifdef NEUTRAL
-    d_ani(3,3,:) = 0.
+    IF (switch%neutral_perpendicular_diffusion) d_ani(3,3,:) = phys%diff_nn
 #endif
 
 

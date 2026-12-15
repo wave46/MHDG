@@ -20,6 +20,9 @@ SUBROUTINE HDG_BC()
   USE globals
   USE LinearAlgebra
   USE physics
+#ifdef NEUTRAL
+  USE neutral_wall_reflection, ONLY: trim_reflection_coefficient
+#endif
   USE initialization, ONLY: prescribe_state
   USE hdg_stabilization, ONLY: add_tau_derivative
   USE transport_models_1d, ONLY: transport_model_1d
@@ -1499,6 +1502,9 @@ CONTAINS
     real*8           :: momentum_diffusion_factor, momentum_diffusive_flux, target_affine
     TYPE(balance_plasma_bc_type) :: diagnostic_plasma_bc
     real*8           :: kmult(Npfl,Npfl),kmultf(Npfl)
+#ifdef NEUTRAL
+    REAL*8           :: energy_eV, incidence_degrees, RN
+#endif
 #ifdef TEMPERATURE
     TYPE(parallel_heat_conduction_flux) :: heat_flux
         REAL*8           :: W3(Neq), dW3_dU(Neq,Neq), QdW3(Ndim,Neq)
@@ -1507,7 +1513,6 @@ CONTAINS
         REAL*8           :: W5p(Neq), dW5p_dU(Neq,Neq), QdW5p(Ndim,Neq)
 #endif
 #ifdef NEUTRAL
-        REAL*8           :: E, theta, RN
         REAL*8           :: Dnn_dU(Neq), Dnn_dU_U
         REAL*8           :: neutral_recycling, dFw_dU(Neq)
 #endif
@@ -1549,6 +1554,7 @@ CONTAINS
     CALL compute_W2(ufg,W2,diffiso(1,1),diffiso(2,2))
     CALL compute_dW2_dU(ufg,dW2_dU,diffiso(1,1),diffiso(2,2))
         QdW2 = MATMUL(Qpr,dW2_dU)
+    APinch = 0.d0
 
     ! Begin diagonal Bohm stabilization
     DO i = 1,Neqstab
@@ -1628,7 +1634,6 @@ CONTAINS
       CALL jacobianMatricesBohm(ufg,Abohm)
 
       ! Jacobian matrix for pinch part
-      APinch = 0.d0
       IF (switch%transport_1d) THEN
         CALL transport_model_1d%compute_1D_pinch_matrix(bg,rho,APinch,&
           topology_region,outward_normal)
@@ -1880,9 +1885,9 @@ CONTAINS
 #ifdef NEUTRAL
       ! Reflection coefficient from TRIM
       IF (phys%apply_trim) THEN
-        E = 1./2.*1./simpar%refval_charge*simpar%refval_mass*(simpar%refval_speed*upfg(2))**2
-        theta = 180./acos(-1.D0)*acos(abs(bn))
-        call compute_RN(E,theta,RN)
+        energy_eV = 1./2.*1./simpar%refval_charge*simpar%refval_mass*(simpar%refval_speed*upfg(2))**2
+        incidence_degrees = 180./acos(-1.D0)*acos(MIN(ABS(bn),1.d0))
+        RN = trim_reflection_coefficient(energy_eV,incidence_degrees)
       ELSE
         RN=1.
       ENDIF
@@ -1918,10 +1923,9 @@ CONTAINS
       recycling_coeff = 0.d0
       cryopump_coeff = 0.d0
       puff_coeff = 0.d0
-      Fw = 0.d0
 #endif
-#ifndef TEMPERATURE
-      APinch = 0.d0
+#if !defined(NEUTRAL) || !defined(TEMPERATURE)
+      Fw = 0.d0
 #endif
       diagnostic_plasma_bc = balance_plasma_bc_type( &
         &momentum_diffusion_factor=momentum_diffusion_factor, &
@@ -1971,11 +1975,6 @@ CONTAINS
     ! Pinch
     indj = 1+ind_asf
     elMat%All(ind_ff(indi),ind_ff(indj),iel) = elMat%All(ind_ff(indi),ind_ff(indj),iel) + (APinch(1,1)*ng(1) + APinch(1,2)*ng(2))*NiNi*recycling_coeff
-    !Neutrals flux
-    DO j=1,Neq
-       indj = ind_asf + j
-           elMat%ALL(ind_ff(indi),ind_ff(indj),iel) = elMat%ALL(ind_ff(indi),ind_ff(indj),iel) + Abohm(k,j)*NiNi*bn
-    END DO
 #ifdef NEUTRALGAMMA
     IF (ign > 0) THEN
       indj = ign + ind_asf
@@ -2004,6 +2003,7 @@ CONTAINS
        indj = ind_ash+idm+(k-1)*Ndim
        kmult = NiNi*(ng(idm)*diffiso(k,k) - bn*bg(idm)*diffani(k,k))
        elMat%Alq(ind_ff(indi),ind_fG(indj),iel) = elMat%Alq(ind_ff(indi),ind_fG(indj),iel) - kmult
+#ifdef TEMPERATURE
        DO j=1,Neq
         indj = ind_asf + j
         kmult = Dnn_dU(j)*Qpr(idm,k)*ng(idm)*NiNi
@@ -2029,6 +2029,7 @@ CONTAINS
        IF (switch%neutral_perpendicular_diffusion) &
          &kmultf = kmultf - DOT_PRODUCT(QdW5p(idm,:),ufg)*bn*bg(idm)*Ni
        elMat%fh(ind_ff(indi),iel) = elMat%fh(ind_ff(indi),iel) - kmultf
+#endif
 #endif
     END DO
     elMat%fh(ind_ff(indi),iel) = elMat%fh(ind_ff(indi),iel) - puff_coeff*Ni

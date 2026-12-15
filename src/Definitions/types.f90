@@ -319,9 +319,6 @@ MODULE types
      LOGICAL                   :: apply_trim ! Apply TRIM reflection coefficient
      LOGICAL                   :: bohm_momentum_always_include_diffusion = .TRUE. ! Include full momentum diffusion in every Bohm branch
      LOGICAL                   :: recycle_plasma_diffusion = .FALSE. ! Legacy raw ion diffusion in Bohm recycling
-     REAL*8,DIMENSION(22)      :: E           ! Energy values from TRIM
-     REAL*8,DIMENSION(19)      :: theta       ! Incidence angle values from TRIM
-     REAL*8,DIMENSION(22,19)   :: RN_DW       ! Reflection coefficient for neutrals from TRIM, (E,theta) grid
      REAL*8                    :: Re ! Recycling for the neutral equation
      REAL*8                    :: Re_pump ! Recycling for the neutral equation in the pump region
      REAL*8                    :: Re_n = 1.d0
