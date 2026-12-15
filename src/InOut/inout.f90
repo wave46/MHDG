@@ -33,6 +33,9 @@ MODULE in_out
   USE physics, ONLY: evaluate_neutral_flux_limiter_state
   USE neutral_flux_limiter, ONLY: neutral_flux_limiter_result_t
 #endif
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+  USE physics, ONLY: neutral_rt, neutral_ne_floor, neutral_rydberg_energy_phys
+#endif
 
   IMPLICIT NONE
 
@@ -1225,6 +1228,9 @@ CONTAINS
 
       ! Create physics parameters group
       CALL HDF5_group_create('physics', group_id1, group_id2, ierr)
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+      CALL save_hydrogen_rates(group_id2)
+#endif
       IF (phys%initial_state%active) &
            CALL save_prescribed_state(group_id2, 'initial_state', phys%initial_state, phys%initial_flux_gaussian_width)
       IF (ANY(phys%weak_boundary_state%active)) THEN
@@ -1483,6 +1489,44 @@ CONTAINS
 
 
     ENDSUBROUTINE save_simulation_parameters
+
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+    SUBROUTINE save_hydrogen_rates(parent_id)
+      INTEGER(HID_T), INTENT(IN) :: parent_id
+      INTEGER(HID_T) :: rates_id
+      INTEGER :: ierr_local
+
+      CALL HDF5_group_create('hydrogen_rates', parent_id, rates_id, ierr_local)
+      CALL HDF5_integer_saving(rates_id, 1, 'schema_version')
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.5JH', 'ionization_model')
+#ifdef THREEBODYREC
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.8JH', 'recombination_model')
+#else
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.8a', 'recombination_model')
+#endif
+#ifdef THERMALCX
+      CALL HDF5_string_saving(rates_id, 'OpenADAS thermal', 'charge_exchange_model')
+#else
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 3.1.8 FJ', 'charge_exchange_model')
+#endif
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_iz, 9, 9, 'ionization_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_rec, 9, 9, 'recombination_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_energy_iz, 9, 9, 'ionization_energy_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_energy_rec, 9, 9, 'recombination_energy_coefficients_adim')
+      CALL HDF5_array1D_saving(rates_id, phys%alpha_cx, SIZE(phys%alpha_cx), 'charge_exchange_coefficients_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_te_min, neutral_rt%eirene_te_max], 2, &
+           &'electron_temperature_limits_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_ti_min, neutral_rt%eirene_ti_max], 2, &
+           &'ion_temperature_limits_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_ne_min, neutral_rt%eirene_ne_max], 2, 'density_limits_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%te_floor, 'electron_temperature_fallback_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%ti_floor, 'ion_temperature_floor_adim')
+      CALL HDF5_real_saving(rates_id, neutral_ne_floor, 'density_fallback_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%state_tol, 'state_tolerance_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rydberg_energy_phys, 'recombination_energy_ev')
+      CALL HDF5_group_close(rates_id, ierr_local)
+    END SUBROUTINE save_hydrogen_rates
+#endif
 
     SUBROUTINE save_prescribed_state(parent_id, name, state, flux_gaussian_width)
       INTEGER(HID_T), INTENT(IN) :: parent_id
