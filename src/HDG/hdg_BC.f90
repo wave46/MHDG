@@ -475,8 +475,8 @@ CONTAINS
 
 #ifndef TEMPERATURE
         soundSpeed = SQRT(phys%a)
-        CALL evaluate_isothermal_bohm_target(ufg(g,:),upg(g,2),soundSpeed,bn, &
-             phys%bohmth,phys%bohm_energy_thresh,delta,free_weight,target_coefficient)
+        CALL evaluate_isothermal_bohm_target(upg(g,1),upg(g,2),soundSpeed,bn, &
+             phys%bohmth,phys%bohm_density_thresh,delta,free_weight,target_coefficient)
         dtarget_du = 0.d0
         ddelta_du = 0.d0
 #else
@@ -1083,8 +1083,8 @@ CONTAINS
          dtarget_du = sn*(ps*dcs_du+SoundSpeed*dps)
          target_coefficient = sn*SoundSpeed*ps
 #else
-         CALL evaluate_isothermal_bohm_target(ufg(g,:),upg(g,2),SoundSpeed,bn, &
-              phys%bohmth,phys%bohm_energy_thresh,delta,free_weight,target_coefficient)
+         CALL evaluate_isothermal_bohm_target(upg(g,1),upg(g,2),SoundSpeed,bn, &
+              phys%bohmth,phys%bohm_density_thresh,delta,free_weight,target_coefficient)
          dtarget_du = 0.d0
 #endif
 #endif

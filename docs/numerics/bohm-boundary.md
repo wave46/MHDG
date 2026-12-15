@@ -104,7 +104,7 @@ below one when $A=\beta=1$. With `false`, the
 complete diffusion term is suppressed on the imposed branch, restored across
 the Mach transition and fully retained on the free branch. At $p_F=0$, the
 weak condition reduces to the reduced trace-velocity target. The flag also
-applies to isothermal Bohm faces, whose hard selector and target are unchanged.
+applies to isothermal Bohm faces.
 
 | State | $p_0$ | $p_s$ | $p_F$ | Stabilization target for momentum |
 |---|---|---|---|---|
@@ -121,8 +121,21 @@ For the default retained-diffusion mode, the same $-g_2$ appears in every
 case above. In the optional suppressed mode its multiplier is the $p_F$ column.
 This is a numerical wall regularization,
 not a kinetic sheath model. Energy sheath conditions and recycling retain
-their existing flux laws. Isothermal models keep their previous hard selector
-and target.
+their existing flux laws.
+
+## Isothermal models
+
+For NGamma and NGammaNeutral, the target speed uses the normalized plasma
+trace density $\hat n$ and the suppression factor
+$\beta_n=\max(\hat n,0)/(\max(\hat n,0)+n_{\mathrm{th}})$.
+Set the dimensionless $n_{\mathrm{th}}$ with `bohm_density_thresh` in
+`PHYS_LST`. It defaults to `0.01`, giving half the sound speed at
+$10^{17}$ m⁻³ with the standard density scale. Set `0` for $\beta_n=1$.
+Near tangency,
+`bohmth` linearly tapers the magnitude of the signed target $\beta_n c_s$ to
+zero. Outside that taper, the wall uses the element momentum when
+$\beta_n |\hat u_\parallel|>c_s$. The isothermal factor stays fixed during
+each Newton linearization. `bohm_energy_thresh` applies to temperature models.
 
 ## Linearization and ownership
 

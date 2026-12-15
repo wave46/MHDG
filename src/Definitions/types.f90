@@ -266,6 +266,7 @@ MODULE types
      REAL*8, POINTER           :: Jtor(:) => NULL()! Toroidal Current
      REAL*8                    :: I_p ! Total plasma current
      REAL*8                    :: bohmth ! Threshold for imposing the Bohm boundary condition
+     REAL*8                    :: bohm_density_thresh ! Normalized plasma density scale for isothermal Bohm
      REAL*8                    :: bohm_energy_thresh ! Dimensionless ion total energy-density scale; 2e-4 is ~0.053 eV at n=1e17 m^-3 and zero flow
      ! Energy equation coefficients
      REAL*8                    :: diff_e ! Perpendicular diffusion in the energy equation
