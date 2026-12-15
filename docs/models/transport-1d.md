@@ -2,10 +2,16 @@
 
 The reduced transport model supplies particle, parallel-momentum, ion-energy
 and electron-energy diffusion coefficients, with an optional pinch, for the
-NGammaTiTe family of 2D simulations. It reduces the current plasma solution
+NGammaTiTe family of simulations. It reduces the current plasma solution
 onto a flux-surface grid, evaluates transport there, and interpolates the
-coefficients back into the 2D equations. The plasma is still evolved by the
-2D solver.
+coefficients back into the solver equations.
+
+In 3D, the model requires an unperturbed axisymmetric equilibrium with
+normalized poloidal flux and `npartor = 1`. The reduction averages the
+conservative state and its poloidal gradients over the modeled toroidal
+span before integrating each radial shell. The resulting transport
+profiles are shared by all toroidal planes. The saved shell volumes
+correspond to the modeled sector.
 
 ## Configuration
 
@@ -354,7 +360,7 @@ coordinates and widths are dimensionless except for band/far-SOL inputs in
 The mixed ion and electron diffusion profiles have a numerical lower bound
 of `1.e-10` in solver units before particle and momentum diffusion are formed.
 The physical diffusion floors specified in the namelist are applied later,
-when coefficients are interpolated and blended into the 2D equations. Pinch
+when coefficients are interpolated and blended into the solver equations. Pinch
 models 1 and 2 use the modeled `d_fs` before those assembly floors.
 
 ## Output and interpretation

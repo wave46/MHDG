@@ -420,6 +420,17 @@ SUBROUTINE READ_input()
      STOP 1
   ENDIF
 
+#ifdef TOR3D
+  IF (transport_1d) THEN
+#ifndef TEMPERATURE
+     ERROR STOP 'Reduced 1D transport in 3D requires a temperature model'
+#endif
+     IF (.NOT. axisym .OR. Ripple .OR. RMP) &
+          ERROR STOP 'Reduced 1D transport in 3D requires an unperturbed axisymmetric equilibrium'
+     IF (npartor /= 1) ERROR STOP 'Reduced 1D transport in 3D requires npartor=1'
+  ENDIF
+#endif
+
   ! Resolve the optional split before dimensional inputs are scaled.
   IF (.NOT. ieee_is_finite(heating_power) .OR. heating_power < 0.d0) THEN
      PRINT *, 'heating_power must be finite and non-negative [W]: ', heating_power

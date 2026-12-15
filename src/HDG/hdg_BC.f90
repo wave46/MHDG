@@ -245,6 +245,7 @@ SUBROUTINE HDG_BC()
 
       ! Compute diffusion at faces Gauss points
       CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+      IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,diff_ani_fac,topology_region)
       diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
       CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)

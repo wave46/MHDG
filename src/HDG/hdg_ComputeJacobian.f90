@@ -514,6 +514,8 @@ CONTAINS
 
     ! Compute diffusion at Gauss points
     CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol)
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_vol,diff_ani_vol, &
+         RESHAPE(SPREAD(topology_region,2,Ng1dtor), [Ngvo]))
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ueg,qeg,b,diff_iso_vol,diff_ani_vol,neutral_limiter_phi)
 #else
@@ -769,6 +771,7 @@ CONTAINS
 
     ! Compute diffusion at Gauss points
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 
     ! Loop in 2D Gauss points
@@ -917,6 +920,7 @@ CONTAINS
 
     ! Face diffusion uses the trace state, as in 2D.
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
@@ -1099,6 +1103,7 @@ CONTAINS
 
     ! Face diffusion uses the trace state, as in 2D.
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
