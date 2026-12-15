@@ -13,7 +13,8 @@ from regression_tests.tests.fixtures.solutions import write_solution
 from regression_tests.support import ComparisonError
 
 
-def test_run_overrides_and_finite_only_convergence(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_table", [False, True])
+def test_run_overrides_and_finite_only_convergence(tmp_path, monkeypatch, legacy_table):
     candidate, reference, fekete = (tmp_path / name for name in (
         "candidate.h5", "golden.h5", "positionFeketeNodesTri2D.h5",
     ))
@@ -30,7 +31,7 @@ def test_run_overrides_and_finite_only_convergence(tmp_path, monkeypatch):
     stage = tmp_path / "final-stage"
     stage.mkdir()
     (stage / "run_metadata.json").write_text(json.dumps({
-        "runtime_files": {fekete.name: {"path": str(fekete)}},
+        "runtime_files": {fekete.name: {"path": str(fekete)}} if legacy_table else {},
     }))
     (tmp_path / "run_metadata.json").write_text(json.dumps({
         "status": "completed", "hdf5_outputs": ["candidate.h5"],
@@ -53,7 +54,7 @@ def test_run_overrides_and_finite_only_convergence(tmp_path, monkeypatch):
     assert report["status"] == "passed"
     assert report["convergence"] == {"passed": True, "final_newton_error": 1., "maximum": None}
     assert report["tolerance_profile"]["id"] == "adaptive_reference"
-    assert calls[0][:4] == (reference, candidate, fekete, 4)
+    assert calls[0][:4] == (reference, candidate, fekete if legacy_table else None, 4)
     assert report["comparison_policy"] == "mesh_independent"
     assert report["method_selection"]["differences"] == ["X"]
     inputs.workflow["stages"][-1]["newton_check"] = "bounded"

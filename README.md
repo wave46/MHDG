@@ -56,10 +56,11 @@ PETSc runtime settings are described under
 
 ## Running
 
-The solver reads `param.txt` in its working directory. The executable and
-`positionFeketeNodesTri2D.h5` are available in `test/`, a convenient location
-for a basic run. Copy an appropriate parameter template to `param.txt`, then
-set your equilibrium/current inputs, sources and an existing output directory.
+The solver reads `param.txt` in its working directory. The build copies the
+executable to `test/`, a convenient location for a basic run. Copy an appropriate
+parameter template to `param.txt`, then set your equilibrium/current inputs,
+sources and an existing output directory.
+The solver includes its standard triangular Fekete nodes.
 Mesh and geometry files can be stored anywhere. Create `res/` inside the
 run directory for temporary mesh files.
 See [simulation configuration](docs/simulation/configuration.md) for template
@@ -89,6 +90,11 @@ Mesh and solution arguments accept full filenames or legacy stems. See
 [restart and output](docs/simulation/restart-and-output.md) for checkpoint
 interpretation and filenames, and [physical time stepping](docs/simulation/time-stepping.md)
 for time units, final-time stopping and adaptive intervals.
+
+For an older executable that needs a node table, export the standard values with
+`python3 tools/export_fekete_nodes.py /path/to/positionFeketeNodesTri2D.h5`.
+A table with that name in the run directory also overrides the embedded nodes
+in current builds, for example when reproducing a run that used custom nodes.
 
 ## Testing and postprocessing
 

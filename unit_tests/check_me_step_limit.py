@@ -19,7 +19,6 @@ parser.add_argument('--solver', type=Path, required=True)
 parser.add_argument('--run-root', type=Path, required=True)
 parser.add_argument('--mpi-ranks', type=int, default=2)
 args = parser.parse_args()
-REPO = Path(__file__).resolve().parents[1]
 CASE = args.case_directory.resolve()
 ROOT = args.run_root.resolve()
 SOLVER = args.solver.resolve()
@@ -57,7 +56,6 @@ def prepare(name, step, nts, target=0, restart=None):
     run = ROOT/name
     run.mkdir()
     (run/'output').mkdir()
-    (run/'positionFeketeNodesTri2D.h5').symlink_to(REPO/'test/positionFeketeNodesTri2D.h5')
     if restart is None:
         restart = run/'restart.h5'
         shutil.copy2(CASE/'inputs/restart.h5',restart)

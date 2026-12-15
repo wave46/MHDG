@@ -56,11 +56,14 @@ def setup(tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("variants,existing_objects,source_script", [
-    (("parallel", "serial", "gamma", "parallel", "gamma"), True, True),
-    (("parallel",), False, False),
+@pytest.mark.parametrize("variants,existing_objects,source_script,legacy_table", [
+    (("parallel", "serial", "gamma", "parallel", "gamma"), True, True, True),
+    (("parallel",), False, False, False),
 ])
-def test_required_variants_cleaning_and_manifest_selection(setup, variants, existing_objects, source_script):
+def test_required_variants_cleaning_and_manifest_selection(setup, variants, existing_objects, source_script, legacy_table):
+    source_table = setup.repository / "test" / build.RUNTIME_FILE
+    if not legacy_table:
+        source_table.unlink()
     if existing_objects:
         (setup.repository / "lib/stale.o").touch()
     if source_script:
@@ -81,9 +84,12 @@ def test_required_variants_cleaning_and_manifest_selection(setup, variants, exis
         assert {"-j3", "DIM=2D", "COMPTYPE=opt"} <= set(command)
     assert {(next(a[4:] for a in c if a.startswith("MDL=")),
              "mpi" if "MODE=parall" in c else "serial") for c in compiles} == set(requirements)
-    assert (result.path / "bin" / build.RUNTIME_FILE).read_bytes() == (
-        setup.repository / "test" / build.RUNTIME_FILE
-    ).read_bytes()
+    runtime = result.path / "bin" / build.RUNTIME_FILE
+    if legacy_table:
+        assert runtime.read_bytes() == source_table.read_bytes()
+    else:
+        assert not runtime.exists()
+        assert json.loads(result.metadata_path.read_text())["runtime_files"] == {}
 
     # An explicit partial build replaces the default build as a whole.
     old_settings = setup.repository / "machine.json"

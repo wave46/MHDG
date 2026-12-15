@@ -646,7 +646,7 @@ def main():
     parser.add_argument("--max-relative-step", type=float, help="maximum step as a fraction of puff (default min(4 * relative-step, 1))")
     parser.add_argument("--max-attempts", type=int, help="maximum launches this invocation (default unlimited)")
     parser.add_argument("--mesh", type=Path, help="mesh argument, defaults to seed when using its embedded mesh")
-    parser.add_argument("--fekete", type=Path, help=f"{FEKETE} path, detected automatically if omitted")
+    parser.add_argument("--fekete", type=Path, help=f"explicit {FEKETE} for older builds or custom nodes")
     parser.add_argument("--launcher", help="override Slurm mpirun or specify a local launcher")
     parser.add_argument("--dry-run", action="store_true", help="preview the next points without a Slurm job")
     try:
@@ -679,10 +679,7 @@ def main():
             path = getattr(args, name)
             if path is not None:
                 setattr(args, name, path.resolve(strict=True))
-        if args.fekete is None:
-            folders = (Path.cwd(), args.param.parent, args.exe.parent)
-            args.fekete = next((p / FEKETE for p in folders if (p / FEKETE).is_file()), None)
-        elif not args.fekete.is_file():
+        if args.fekete is not None and not args.fekete.is_file():
             raise ValueError(f"Expected a Fekete node file: {args.fekete}")
         root = args.output.resolve()
         if args.dry_run:

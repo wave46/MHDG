@@ -301,9 +301,10 @@ python -m regression_tests build routine --jobs 8
 The command prints its `build_metadata.json`; select that file as `defaults.build`
 for later checks. Builds derive the required serial/MPI/model variants from the
 selection, rather than using a fixed list. A new build needs a usable compiler
-environment in the shell or the optional `environment_script`. The generic
-`positionFeketeNodesTri2D.h5` must be beside each executable and is not a case
-bundle input. Adaptive checks also need
+environment in the shell or the optional `environment_script`. Current builds
+use embedded triangular Fekete nodes. Older build manifests can still record
+`positionFeketeNodesTri2D.h5` beside each executable. Adaptive sampling uses
+the reference element in the solution when available. Adaptive checks also need
 [HDG_postprocess](https://github.com/wave46/HDG_postprocess) importable in the
 selected Python environment. Plain `doctor` and `check` select the default
 `routine` profile, including its adaptive check; `doctor warm` and `check warm`

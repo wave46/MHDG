@@ -262,10 +262,9 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
   HDG launches, including fallback stages. The default has no attempt limit.
 - Use your stationary steady template. For steady trials, the wrapper edits
   `PHYS_LST/puff` and `INPUT_LST/save_folder` in the copy. Use absolute paths for active
-  shared inputs, including paths in auxiliary namelists. The wrapper links
-  `positionFeketeNodesTri2D.h5` automatically from the launch directory if
-  it is there. It also checks beside the template and executable. Use
-  `--fekete` for another location.
+  shared inputs, including paths in auxiliary namelists. Current executables
+  use embedded Fekete nodes. Supply `--fekete /path/to/positionFeketeNodesTri2D.h5`
+  when using a legacy executable or a custom table.
 - For adaptive cases, use the embedded mesh with `readMeshFromSol=.true.`
   and set `ADAPT_LST/max_elements` in the template. With a fixed external
   mesh, supply `--mesh /path/to/mesh.msh`.

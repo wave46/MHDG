@@ -74,8 +74,9 @@ stationary magnetic/current files before creating the bundle:
 python tools/convert_equilibrium.py --field old_equilibrium.h5 --jtor old_current.h5 --output prepared-inputs/equilibrium.h5
 ```
 
-The generic `positionFeketeNodesTri2D.h5` comes from the solver build, not
-this case. The prepared files may be links to immutable source inputs;
+Current builds include the standard triangular Fekete nodes. For an older
+build, its manifest can still identify a separate Fekete table. The prepared
+files may be links to immutable source inputs;
 `bundle create` follows them and copies their contents into a standalone
 candidate. Do not place generated reference solutions in this source directory.
 

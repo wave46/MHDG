@@ -10,6 +10,11 @@ and real right-eigenvector residuals. It also checks cross-product orientation
 and antisymmetry. It needs only `LinearAlgebra.o` and the configured BLAS/LAPACK
 libraries; no solver run, mesh or MPI launch is needed.
 
+`make check-triangle-fekete-nodes` from `lib/` compares the compiled P3–P20
+triangular reference nodes bit for bit with a temporary HDF5 export of the
+source table. It also checks that a modified P8 table in the run directory
+takes precedence.
+
 `make check-bdf-coefficients` from `lib/` checks constant-step BDF1-6 polynomial
 differentiation, startup order ramping, unused history and unchanged BDF1 weights.
 It also checks the production history initialization/update routines at fresh

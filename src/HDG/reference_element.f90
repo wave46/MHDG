@@ -805,20 +805,45 @@ CONTAINS
   !
   !****************************************************************************************
 
-  ! Read 2D fekete nodes from an external hd5 file
+  ! Use the standard triangular nodes unless the run supplies a table.
   SUBROUTINE read_fekete_nodes_2D(refEl)
-    USE HDF5
-    USE HDF5_io_module
+    USE prec_const, ONLY: float
+    USE HDF5, ONLY: HID_T, HSIZE_T
+    USE HDF5_io_module, ONLY: HDF5_open, HDF5_close, HDF5_dataset_shape, HDF5_array2D_reading
     TYPE(Reference_element_type), INTENT(INOUT) :: refEl
+    CHARACTER(*), PARAMETER :: filename = 'positionFeketeNodesTri2D.h5'
+    INCLUDE 'triangle_fekete_nodes.inc'
     INTEGER(HID_T) :: file_id
-    INTEGER :: IERR
-    CHARACTER(50) :: datasetname
+    INTEGER(HSIZE_T), ALLOCATABLE :: dimensions(:)
+    INTEGER :: degree, ierr
+    CHARACTER(3) :: datasetname
+    LOGICAL :: exists
 
-    WRITE (datasetname, "(I2)") refEl%Ndeg
-    datasetname = "P"//ADJUSTL(TRIM(datasetname))
+    degree = refEl%Ndeg
+    INQUIRE(FILE=filename, EXIST=exists)
+    IF (.NOT. exists) THEN
+       refEl%coord2d = TRANSPOSE(fekete_coords(:, fekete_first(degree):fekete_first(degree + 1) - 1))
+       RETURN
+    ENDIF
 
-    CALL HDF5_open('positionFeketeNodesTri2D.h5', file_id, IERR)
-    CALL HDF5_array2D_reading(file_id, refEl%coord2d, datasetname)
+    WRITE (datasetname, "(A,I0)") "P", degree
+    CALL HDF5_open(filename, file_id, ierr)
+    IF (ierr /= 0) ERROR STOP 'Cannot open the triangular Fekete table override'
+    CALL HDF5_dataset_shape(file_id, datasetname, dimensions, ierr)
+    IF (ierr == 0) THEN
+       IF (SIZE(dimensions) /= 2) THEN
+          ierr = -1
+       ELSEIF (ANY(dimensions /= SHAPE(refEl%coord2d))) THEN
+          ierr = -1
+       ELSE
+          CALL HDF5_array2D_reading(file_id, refEl%coord2d, datasetname, ierr)
+       ENDIF
+    ENDIF
+    CALL HDF5_close(file_id)
+    IF (ierr /= 0) THEN
+       WRITE (*,'(A)') 'Cannot read ' // TRIM(datasetname) // ' in ' // filename
+       STOP 1
+    ENDIF
   END SUBROUTINE read_fekete_nodes_2D
 
   ! Hard coded positions for the fekete nodes in 1D

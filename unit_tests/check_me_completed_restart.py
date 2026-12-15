@@ -65,8 +65,6 @@ def main():
                                         lambda match: match[1] + " " + value, fixture)
                 assert count == 1, key
             (scratch / "param.txt").write_text(fixture)
-            (scratch / "positionFeketeNodesTri2D.h5").symlink_to(
-                repo / "test/positionFeketeNodesTri2D.h5")
             run = subprocess.run([*launcher, "-n", str(ranks), str(args.solver.resolve()),
                                   str(scratch / "mesh"), str(scratch / "restart")],
                                  cwd=scratch, env=environment, text=True,
@@ -114,7 +112,6 @@ def main():
         with tempfile.TemporaryDirectory(prefix="mhdg-active-mpi1-") as name:
             scratch = Path(name)
             (scratch / "outputs").mkdir()
-            (scratch / "positionFeketeNodesTri2D.h5").symlink_to(repo / "test/positionFeketeNodesTri2D.h5")
             fixture = text
             for key, value in {"nts": str(args.active_steps),
                                "save_folder": repr(str(scratch / "outputs") + "/")}.items():

@@ -43,6 +43,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 .PHONY : check-initial-profile
 .PHONY : check-smooth-transition
 .PHONY : check-linear-algebra
+.PHONY : check-triangle-fekete-nodes
 .PHONY : check-density-chord
 
 all : allseq
@@ -94,6 +95,7 @@ clean:
 	$(RM) ohmic_source_check
 	$(RM) initial_profile_check
 	$(RM) linear_algebra_check smooth_transition_check
+	$(RM) triangle_fekete_nodes_check
 
 check-smooth-transition : smooth_transition.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all -ffpe-trap=invalid,zero,overflow ../unit_tests/fortran/test_smooth_transition.f90 smooth_transition.o -o smooth_transition_check
@@ -103,6 +105,12 @@ check-smooth-transition : smooth_transition.o
 check-linear-algebra : LinearAlgebra.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all -ffpe-trap=invalid,zero,overflow ../unit_tests/fortran/test_linear_algebra.f90 LinearAlgebra.o -o linear_algebra_check $(shell $(MHDG_PKG_CONFIG) --libs $(MHDG_BLAS_PACKAGES))
 	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./linear_algebra_check
+
+check-triangle-fekete-nodes : reference_element.o globals.o types.o prec_const.o MPI_OMP.o LinearAlgebra.o PrintUtils.o HDF5_io.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_triangle_fekete_nodes.f90 $^ -o triangle_fekete_nodes_check $(LIB)
+	@set -e; dir=$$(mktemp -d); trap 'rm -f "$$dir/expected.h5"; rmdir "$$dir"' EXIT; \
+	python3 ../tools/export_fekete_nodes.py "$$dir/expected.h5"; \
+	cd "$$dir"; "$(CURDIR)/triangle_fekete_nodes_check" expected.h5
 
 ifeq ($(PETSC),$(LIB_YES))
 PETSC_CHECK_OBJECTS = solve_petsc.o globals.o MPI_OMP.o prec_const.o types.o mod_splines.o matrices_types.o reference_element.o LinearAlgebra.o PrintUtils.o HDF5_io.o
@@ -660,8 +668,8 @@ read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o h
 reference_element.F : $(SDIR)/HDG/reference_element.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-reference_element.o : reference_element.F globals.o LinearAlgebra.o PrintUtils.o MPI_OMP.o HDF5_io.o
-	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
+reference_element.o : reference_element.F globals.o LinearAlgebra.o PrintUtils.o MPI_OMP.o HDF5_io.o $(SDIR)/HDG/triangle_fekete_nodes.inc
+	$(FC) -c $(FCFLAGS) $(INC) -I$(SDIR)/HDG $< -o $@
 
 preprocess.F : $(SDIR)/HDG/preprocess.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@

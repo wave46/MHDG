@@ -49,8 +49,8 @@ def build_solver(
     if not library.is_dir():
         raise BundleError(f"solver library directory does not exist: {library}")
     runtime = repository_root / "test" / RUNTIME_FILE
-    if not runtime.is_file():
-        raise BundleError(f"generic Fekete-node data does not exist: {runtime}")
+    if not runtime.is_file() or (repository_root / "src/HDG/triangle_fekete_nodes.inc").is_file():
+        runtime = None
     root = settings.get("MHDG_REGRESSION_BUILD_ROOT")
     if root is None:
         run_root = settings.get("MHDG_REGRESSION_RUN_ROOT")
@@ -120,8 +120,6 @@ def build_solver(
         executables[variant] = destination
         clean_needed = True
 
-    runtime_copy = directory / "bin" / RUNTIME_FILE
-    shutil.copy2(runtime, runtime_copy)
     metadata_path = directory / "build_metadata.json"
     metadata = {
         "schema_version": 3,
@@ -145,23 +143,29 @@ def build_solver(
             "compiler_command": _version(["mpifort", "-show"], environment),
         },
         "artifacts": {name: _file_record(path) for name, path in executables.items()},
-        "runtime_files": {RUNTIME_FILE: _file_record(runtime_copy)},
+        "runtime_files": _stage_legacy_table(runtime, directory / "bin"),
     }
     if observed:
-        observed_runtime = directory / "newton" / "bin" / RUNTIME_FILE
-        shutil.copy2(runtime, observed_runtime)
         observed_manifest = directory / "newton" / "build_metadata.json"
         observation = {
             **metadata,
             "profile": {**metadata["profile"], "dimension": build_dimensions(observed_executables)},
             "artifacts": {name: _file_record(path) for name, path in observed_executables.items()},
-            "runtime_files": {RUNTIME_FILE: _file_record(observed_runtime)},
+            "runtime_files": _stage_legacy_table(runtime, observed_manifest.parent / "bin"),
             "newton_probe": {"kind": "mixed_linear_residual_observation", "variants": probe_records},
         }
         write_json_atomic(observed_manifest, observation, "Newton observation build metadata")
         metadata["newton_probe"] = {"manifest": _file_record(observed_manifest)}
     write_json_atomic(metadata_path, metadata, "build metadata")
     return BuildResult(directory, metadata_path, executables)
+
+
+def _stage_legacy_table(source, directory):
+    if source is None:
+        return {}
+    destination = directory / RUNTIME_FILE
+    shutil.copy2(source, destination)
+    return {RUNTIME_FILE: _file_record(destination)}
 
 
 def _file_record(path):
