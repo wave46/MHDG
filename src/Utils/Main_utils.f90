@@ -658,9 +658,7 @@ CONTAINS
     TYPE(hdg_residual_t) :: residual
 
     result = newton_result_t()
-#ifndef TOR3D
     CALL hdg_residual%begin_solve()
-#endif
     use_prediction = .FALSE.
     IF (PRESENT(predicted)) use_prediction = predicted
     ! A rejected prediction retries from the accepted fields on the same mesh first.
@@ -677,7 +675,6 @@ CONTAINS
           IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
           RETURN
        ENDIF
-#ifndef TOR3D
        IF(hdg_residual%converged(errNR))THEN
           physical_iterate_valid=physical_solution_is_admissible(sol%u)
           IF(newton_candidate_is_acceptable(physical_iterate_valid))THEN
@@ -685,7 +682,6 @@ CONTAINS
              RETURN
           ENDIF
        ENDIF
-#endif
        restart_refinement = adapt%adaptivity .AND. restart_adapt
        CALL compute_newton_update(result%status,residual,accepted,species_rejected,linear_failed)
        IF (result%status%outcome /= solve_success) THEN
@@ -799,7 +795,6 @@ CONTAINS
     CALL HDG_computeJacobian()
     ! Set boundary conditions
     CALL hdg_BC()
-#ifndef TOR3D
     IF(TRIM(numer%newton_formulation)=='incremental')THEN
       CALL evaluate_hdg_residual(residual)
       CALL hdg_residual%evaluate(residual)
@@ -807,7 +802,6 @@ CONTAINS
       CALL hdg_residual%evaluate()
     ENDIF
     CALL hdg_residual%report()
-#endif
   END SUBROUTINE assemble_newton_system
 
   SUBROUTINE compute_newton_update(status, residual, accepted, species_rejected, linear_failed)
@@ -1811,9 +1805,7 @@ CONTAINS
 
     ! Re-Compute first equation (definition of the gradient)
     CALL HDG_precalculatedfirstequation()
-#ifndef TOR3D
     CALL hdg_residual%invalidate_mesh()
-#endif
 
   END SUBROUTINE rebuild_mesh_solver_state
 

@@ -157,9 +157,7 @@ PROGRAM MHDG
 
   ! Compute first equation (definition of the gradient)
   CALL HDG_precalculatedfirstequation()
-#ifndef TOR3D
   CALL hdg_residual%invalidate_mesh()
-#endif
 
   ! Initialize shock capturing
   IF ((switch%shockcp .GT. 0) .OR. (adapt%shockcp_adapt .GT. 0))  THEN

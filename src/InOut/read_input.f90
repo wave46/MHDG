@@ -630,7 +630,8 @@ SUBROUTINE READ_input()
   IF(ANY(residual_scales<=0.d0)) &
        ERROR STOP 'residual_scales must be finite and positive'
 #ifdef TOR3D
-  IF(TRIM(newton_convergence)/='update')ERROR STOP 'HDG residual convergence currently supports 2D builds'
+  IF(npartor/=1.AND.(hdg_residual%get_mode()/='off'.OR.TRIM(newton_convergence)/='update')) &
+       ERROR STOP '3D HDG residual reporting and convergence require npartor=1'
 #endif
   numer%newton_convergence=newton_convergence
   SELECT CASE(TRIM(newton_formulation))

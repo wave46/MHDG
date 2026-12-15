@@ -1,5 +1,9 @@
 MODULE hdg_residual_module
   USE globals, ONLY: Mesh,phys,refElPol,elMat,sol,utils,numer,switch
+#ifdef TOR3D
+  USE globals, ONLY: refElTor
+  USE LinearAlgebra, ONLY: col,tensorProduct
+#endif
   USE types, ONLY: Elmat_type,Sol_type
   USE LinearAlgebra, ONLY: invert_matrix
   USE solver_status, ONLY: finite_solver_values
@@ -30,6 +34,9 @@ MODULE hdg_residual_module
     LOGICAL :: has_solve_reference=.FALSE.
     TYPE(hdg_residual_norms_t) :: norms
     REAL*8, ALLOCATABLE :: volume_weights(:,:),face_inverse_mass(:,:,:),face_measure(:)
+#ifdef TOR3D
+    REAL*8, ALLOCATABLE :: cap_inverse_mass(:,:,:),cap_measure(:)
+#endif
   CONTAINS
     PROCEDURE :: configure => configure_residual
     PROCEDURE :: get_mode => residual_report_mode
@@ -69,10 +76,13 @@ CONTAINS
 
   SUBROUTINE evaluate_hdg_residual(residual)
     TYPE(hdg_residual_t), INTENT(OUT) :: residual
-    INTEGER :: nv,nq,block,nf,e,f,k,j,face,offset,neq
+    INTEGER :: nv,nq,neq
+#ifndef TOR3D
+    INTEGER :: block,nf,e,f,face,offset
     INTEGER :: permutation(Mesh%Nnodesperface*phys%neq)
     REAL*8 :: trace_local(refElPol%Nfaces*Mesh%Nnodesperface*phys%neq)
     REAL*8 :: trace_global(SIZE(trace_local))
+#endif
     INTEGER(KIND=8) :: clock_start,clock_end,clock_rate
     LOGICAL :: measure_timing
 
@@ -81,14 +91,17 @@ CONTAINS
     clock_rate=0
     IF(measure_timing)CALL SYSTEM_CLOCK(clock_start,clock_rate)
     neq=phys%neq
+#ifdef TOR3D
+    nv=neq*refElTor%Nnodes3D
+    nq=3*nv
+    ALLOCATE(residual%u(nv,Mesh%Nelems*numer%ntor),residual%q(nq,Mesh%Nelems*numer%ntor), &
+         residual%trace(SIZE(elMat%fh,1),Mesh%Nelems*numer%ntor))
+    CALL evaluate_prism_residuals(residual)
+#else
     nv=neq*Mesh%Nnodesperelem;nq=Mesh%Ndim*nv
     block=neq*Mesh%Nnodesperface;nf=refElPol%Nfaces*block
     ALLOCATE(residual%u(nv,Mesh%Nelems),residual%q(nq,Mesh%Nelems),residual%trace(nf,Mesh%Nelems))
-    DO k=1,Mesh%Nnodesperface
-      DO j=1,neq
-        permutation((k-1)*neq+j)=(Mesh%Nnodesperface-k)*neq+j
-      ENDDO
-    ENDDO
+    permutation=reversed_face_nodes(Mesh%Nnodesperface,neq)
     !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(e,f,face,offset,trace_local,trace_global)
     DO e=1,Mesh%Nelems
       DO f=1,refElPol%Nfaces
@@ -104,11 +117,70 @@ CONTAINS
            ru=residual%u(:,e),rq=residual%q(:,e),rtrace=residual%trace(:,e))
     ENDDO
     !$OMP END PARALLEL DO
+#endif
     IF(clock_rate>0)THEN
       CALL SYSTEM_CLOCK(clock_end)
       residual%evaluation_seconds=REAL(clock_end-clock_start,8)/REAL(clock_rate,8)
     ENDIF
   END SUBROUTINE evaluate_hdg_residual
+
+#ifdef TOR3D
+  SUBROUTINE evaluate_prism_residuals(residual)
+    TYPE(hdg_residual_t), INTENT(INOUT) :: residual
+    INTEGER :: cap_block,lateral_block,layer_stride,ntrace,element,layer,prism,face,offset,first,last,k
+    INTEGER :: permutation(refElPol%Nnodes1D*phys%neq)
+    REAL*8 :: trace_local(SIZE(elMat%fh,1)),trace_global(SIZE(elMat%fh,1))
+
+    cap_block=phys%neq*refElPol%Nnodes2D
+    lateral_block=phys%neq*refElTor%Nfl
+    layer_stride=Mesh%Nelems*cap_block+Mesh%ukf*lateral_block
+    ntrace=SIZE(trace_global)
+    permutation=reversed_face_nodes(refElPol%Nnodes1D,phys%neq)
+    !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(prism,face,offset,first,last,k,trace_local,trace_global) SCHEDULE(STATIC)
+    DO layer=1,numer%ntor
+      DO element=1,Mesh%Nelems
+        prism=(layer-1)*Mesh%Nelems+element
+        first=(layer-1)*layer_stride+(element-1)*cap_block
+        last=MODULO(layer,numer%ntor)*layer_stride+(element-1)*cap_block
+        trace_global(:cap_block)=sol%u_tilde(first+1:first+cap_block)
+        trace_global(ntrace-cap_block+1:)=sol%u_tilde(last+1:last+cap_block)
+        trace_local(:cap_block)=trace_global(:cap_block)
+        trace_local(ntrace-cap_block+1:)=trace_global(ntrace-cap_block+1:)
+        DO face=1,refElPol%Nfaces
+          offset=cap_block+(face-1)*lateral_block
+          trace_global(offset+1:offset+lateral_block)=0.d0
+          IF(.NOT.Mesh%Fdir(element,face))THEN
+            first=(layer-1)*layer_stride+Mesh%Nelems*cap_block+(Mesh%F(element,face)-1)*lateral_block
+            trace_global(offset+1:offset+lateral_block)=sol%u_tilde(first+1:first+lateral_block)
+          ENDIF
+          trace_local(offset+1:offset+lateral_block)=trace_global(offset+1:offset+lateral_block)
+          IF(Mesh%flipface(element,face))THEN
+            ! Reverse poloidal nodes independently at each toroidal node.
+            DO k=0,refElTor%Nnodes1d-1
+              first=offset+k*refElPol%Nnodes1D*phys%neq
+              last=first+refElPol%Nnodes1D*phys%neq
+              trace_local(first+1:last)=trace_global(first+permutation)
+            ENDDO
+          ENDIF
+        ENDDO
+        CALL evaluate_element_residual(elMat,sol,prism,trace_local,trace_global, &
+             residual%u(:,prism),residual%q(:,prism),residual%trace(:,prism))
+      ENDDO
+    ENDDO
+    !$OMP END PARALLEL DO
+  END SUBROUTINE evaluate_prism_residuals
+#endif
+
+  PURE FUNCTION reversed_face_nodes(nodes,neq) RESULT(permutation)
+    INTEGER, INTENT(IN) :: nodes,neq
+    INTEGER :: permutation(nodes*neq)
+    INTEGER :: k,j
+    DO k=1,nodes
+      DO j=1,neq
+        permutation((k-1)*neq+j)=(nodes-k)*neq+j
+      ENDDO
+    ENDDO
+  END FUNCTION reversed_face_nodes
 
   SUBROUTINE configure_residual(this,mode)
     CLASS(hdg_residual_monitor_t), INTENT(INOUT) :: this
@@ -123,9 +195,6 @@ CONTAINS
     CASE DEFAULT
       ERROR STOP 'residual_diagnostics_mode must be off, summary or equations'
     END SELECT
-#ifdef TOR3D
-    IF(this%report_mode/=0)ERROR STOP 'HDG residual reporting currently supports 2D builds'
-#endif
     CALL this%begin_solve()
   END SUBROUTINE configure_residual
 
@@ -155,6 +224,9 @@ CONTAINS
     ! Mesh matrices are being rebuilt: their quadrature cache is stale too.
     IF(ALLOCATED(this%volume_weights)) &
          DEALLOCATE(this%volume_weights,this%face_inverse_mass,this%face_measure)
+#ifdef TOR3D
+    IF(ALLOCATED(this%cap_measure))DEALLOCATE(this%cap_inverse_mass,this%cap_measure)
+#endif
     ! A remesh invalidates the last measurement but keeps the solve's initial RMS.
     this%samples=0
   END SUBROUTINE invalidate_residual_mesh
@@ -217,16 +289,28 @@ CONTAINS
 
   SUBROUTINE prepare_residual_geometry(this)
     CLASS(hdg_residual_monitor_t), INTENT(INOUT) :: this
-    INTEGER :: e,f,face,g,nfp
+    INTEGER :: e,f,face,nfp,nface_nodes,nvolume_points
     REAL*8 :: x(Mesh%Nnodesperelem,2),dx(refElPol%Ngauss2d,2),dy(refElPol%Ngauss2d,2)
     REAL*8 :: xf(Mesh%Nnodesperface,2),tangent(refElPol%Ngauss1d,2)
-    REAL*8 :: weights(refElPol%Ngauss1d),mass(Mesh%Nnodesperface,Mesh%Nnodesperface)
+    REAL*8 :: weights(refElPol%Ngauss1d),poloidal_weights(refElPol%Ngauss2d)
+#ifdef TOR3D
+    REAL*8 :: toroidal_weights(refElTor%Ngauss1d)
+#endif
     LOGICAL :: seen(Mesh%Nfaces)
 
     IF(ALLOCATED(this%volume_weights))RETURN
     nfp=Mesh%Nnodesperface
-    ALLOCATE(this%volume_weights(refElPol%Ngauss2d,Mesh%Nelems), &
-         this%face_inverse_mass(nfp,nfp,Mesh%Nfaces),this%face_measure(Mesh%Nfaces))
+    nface_nodes=nfp
+    nvolume_points=refElPol%Ngauss2d
+#ifdef TOR3D
+    nface_nodes=refElTor%Nfl
+    nvolume_points=SIZE(refElTor%N3D,1)
+    toroidal_weights=refElTor%gauss_weights1D*(0.5d0*numer%tmax/numer%ntor)
+    ALLOCATE(this%cap_inverse_mass(refElPol%Nnodes2D,refElPol%Nnodes2D,Mesh%Nelems), &
+         this%cap_measure(Mesh%Nelems))
+#endif
+    ALLOCATE(this%volume_weights(nvolume_points,Mesh%Nelems), &
+         this%face_inverse_mass(nface_nodes,nface_nodes,Mesh%Nfaces),this%face_measure(Mesh%Nfaces))
     this%volume_weights=0.d0;this%face_inverse_mass=0.d0;this%face_measure=0.d0;seen=.FALSE.
     DO e=1,Mesh%Nelems
 #ifdef PARALL
@@ -234,8 +318,17 @@ CONTAINS
 #endif
         x=Mesh%X(Mesh%T(e,:),:)
         dx=MATMUL(refElPol%Nxi2D,x);dy=MATMUL(refElPol%Neta2D,x)
-        this%volume_weights(:,e)=refElPol%gauss_weights2D*(dx(:,1)*dy(:,2)-dx(:,2)*dy(:,1))
-        IF(switch%axisym)this%volume_weights(:,e)=this%volume_weights(:,e)*MATMUL(refElPol%N2D,x(:,1))
+        poloidal_weights=refElPol%gauss_weights2D*(dx(:,1)*dy(:,2)-dx(:,2)*dy(:,1))
+#ifdef TOR3D
+        ! Caps have a poloidal area element with no toroidal metric factor.
+        CALL inverse_face_mass(refElPol%N2D,poloidal_weights,this%cap_inverse_mass(:,:,e),this%cap_measure(e))
+#endif
+        IF(switch%axisym)poloidal_weights=poloidal_weights*MATMUL(refElPol%N2D,x(:,1))
+#ifdef TOR3D
+        this%volume_weights(:,e)=col(tensorProduct(poloidal_weights,toroidal_weights))
+#else
+        this%volume_weights(:,e)=poloidal_weights
+#endif
         IF(SUM(this%volume_weights(:,e))<=0.d0)ERROR STOP 'Nonpositive residual volume measure'
 #ifdef PARALL
       ENDIF
@@ -253,30 +346,50 @@ CONTAINS
         tangent=MATMUL(refElPol%Nxi1D,xf)
         weights=refElPol%gauss_weights1D*SQRT(SUM(tangent**2,DIM=2))
         IF(switch%axisym)weights=weights*MATMUL(refElPol%N1D,xf(:,1))
-        IF(SUM(weights)<=0.d0)ERROR STOP 'Nonpositive residual face measure'
-        mass=0.d0
-        DO g=1,refElPol%Ngauss1d
-          mass=mass+weights(g)*SPREAD(refElPol%N1D(g,:),2,nfp)*SPREAD(refElPol%N1D(g,:),1,nfp)
-        ENDDO
-        CALL invert_matrix(mass,this%face_inverse_mass(:,:,face))
-        this%face_measure(face)=SUM(weights)
+#ifdef TOR3D
+        CALL inverse_face_mass(refElTor%sFTF,col(tensorProduct(weights,toroidal_weights)), &
+             this%face_inverse_mass(:,:,face),this%face_measure(face))
+#else
+        CALL inverse_face_mass(refElPol%N1D,weights,this%face_inverse_mass(:,:,face),this%face_measure(face))
+#endif
       ENDDO
     ENDDO
   END SUBROUTINE prepare_residual_geometry
+
+  SUBROUTINE inverse_face_mass(shape,weights,inverse_mass,measure)
+    REAL*8, INTENT(IN) :: shape(:,:),weights(:)
+    REAL*8, INTENT(OUT) :: inverse_mass(:,:),measure
+    REAL*8 :: mass(SIZE(inverse_mass,1),SIZE(inverse_mass,2))
+    INTEGER :: g,nodes
+
+    nodes=SIZE(shape,2)
+    measure=SUM(weights)
+    IF(measure<=0.d0)ERROR STOP 'Nonpositive residual face measure'
+    mass=0.d0
+    DO g=1,SIZE(weights)
+      mass=mass+weights(g)*SPREAD(shape(g,:),2,nodes)*SPREAD(shape(g,:),1,nodes)
+    ENDDO
+    CALL invert_matrix(mass,inverse_mass)
+  END SUBROUTINE inverse_face_mass
 
   SUBROUTINE compute_residual_norms(this,residual,norms)
     CLASS(hdg_residual_monitor_t), INTENT(INOUT) :: this
     TYPE(hdg_residual_t), INTENT(IN) :: residual
     TYPE(hdg_residual_norms_t), INTENT(OUT) :: norms
     REAL*8 :: sums(3,phys%neq),peak(3,phys%neq),local_squared(2),measure
+#ifdef TOR3D
+    REAL*8 :: gradient(SIZE(refElTor%N3D,1)),r(refElTor%Nnodes3D)
+#else
     REAL*8 :: gradient(refElPol%Ngauss2d),r(Mesh%Nnodesperelem)
-    REAL*8 :: inverse_mass(Mesh%Nnodesperelem,Mesh%Nnodesperelem)
     REAL*8, ALLOCATABLE :: face_sum(:,:)
-    INTEGER :: e,j,k,nv,nq,neq,ndim,block,face,active_blocks
+    INTEGER :: block,face
+#endif
+    REAL*8 :: inverse_mass(SIZE(r),SIZE(r))
+    INTEGER :: e,element,j,k,nv,nq,neq,ndim,active_blocks
 #ifdef PARALL
     INTEGER :: ierr
 #endif
-    INTEGER :: mass_indices(Mesh%Nnodesperelem)
+    INTEGER :: mass_indices(SIZE(r))
     INTEGER(KIND=8) :: clock_start,clock_end,clock_rate
     LOGICAL :: owned,measure_timing
 
@@ -285,18 +398,28 @@ CONTAINS
     clock_rate=0
     IF(measure_timing)CALL SYSTEM_CLOCK(clock_start,clock_rate)
     CALL this%prepare_geometry()
-    neq=phys%neq;ndim=Mesh%Ndim
-    nv=SIZE(residual%u,1);nq=SIZE(residual%q,1);block=neq*Mesh%Nnodesperface
-    mass_indices=[(1+(k-1)*neq*ndim,k=1,Mesh%Nnodesperelem)]
-    ALLOCATE(norms%rms(3,neq),norms%local_max(3,neq),face_sum(block,Mesh%Nfaces))
-    sums=0.d0;peak=0.d0;face_sum=0.d0
-    DO e=1,Mesh%Nelems
+    neq=phys%neq
+    nv=SIZE(residual%u,1);nq=SIZE(residual%q,1)
+    ndim=nq/nv
+    mass_indices=[(1+(k-1)*neq*ndim,k=1,SIZE(r))]
+    ALLOCATE(norms%rms(3,neq),norms%local_max(3,neq))
+    sums=0.d0;peak=0.d0
+#ifndef TOR3D
+    block=neq*Mesh%Nnodesperface
+    ALLOCATE(face_sum(block,Mesh%Nfaces))
+    face_sum=0.d0
+#endif
+    DO e=1,SIZE(residual%u,2)
+      element=e
+#ifdef TOR3D
+      element=MODULO(e-1,Mesh%Nelems)+1
+#endif
       owned=.TRUE.
 #ifdef PARALL
-      owned=Mesh%ghostElems(e)==0
+      owned=Mesh%ghostElems(element)==0
 #endif
       IF(owned)THEN
-        measure=SUM(this%volume_weights(:,e))
+        measure=SUM(this%volume_weights(:,element))
         norms%measures(1:2)=norms%measures(1:2)+measure
         ! iAqq repeats the same scalar inverse mass for each equation/direction.
         inverse_mass=elMat%iAqq(mass_indices,mass_indices,e)
@@ -305,27 +428,32 @@ CONTAINS
           local_squared(1)=DOT_PRODUCT(r,MATMUL(inverse_mass,r))
           local_squared(2)=0.d0
           DO k=1,ndim
+#ifdef TOR3D
+            gradient=MATMUL(refElTor%N3D,residual%q(k+(j-1)*ndim:nq:neq*ndim,e))
+#else
             gradient=MATMUL(refElPol%N2D,residual%q(k+(j-1)*ndim:nq:neq*ndim,e))
-            local_squared(2)=local_squared(2)+SUM(this%volume_weights(:,e)*gradient**2)/ndim
+#endif
+            local_squared(2)=local_squared(2)+SUM(this%volume_weights(:,element)*gradient**2)/ndim
           ENDDO
           sums(1:2,j)=sums(1:2,j)+local_squared
           peak(1:2,j)=MAX(peak(1:2,j),local_squared/measure)
         ENDDO
       ENDIF
+#ifndef TOR3D
       CALL accumulate_trace_rows(e,residual%trace(:,e),face_sum)
+#endif
     ENDDO
+#ifdef TOR3D
+    CALL measure_prism_traces(this,residual%trace,sums(3,:),peak(3,:),norms%measures(3))
+#else
     DO face=1,Mesh%ukf
 #ifdef PARALL
       IF(Mesh%ghostFaces(face)/=0)CYCLE
 #endif
       norms%measures(3)=norms%measures(3)+this%face_measure(face)
-      DO j=1,neq
-        measure=DOT_PRODUCT(face_sum(j:block:neq,face), &
-             MATMUL(this%face_inverse_mass(:,:,face),face_sum(j:block:neq,face)))
-        sums(3,j)=sums(3,j)+measure
-        peak(3,j)=MAX(peak(3,j),measure/this%face_measure(face))
-      ENDDO
+      CALL measure_trace_face(face_sum(:,face),this%face_inverse_mass(:,:,face),this%face_measure(face),sums(3,:),peak(3,:))
     ENDDO
+#endif
 #ifdef PARALL
     CALL MPI_ALLREDUCE(MPI_IN_PLACE,sums,SIZE(sums),MPI_REAL8,MPI_SUM,MPI_COMM_WORLD,ierr)
     CALL MPI_ALLREDUCE(MPI_IN_PLACE,norms%measures,3,MPI_REAL8,MPI_SUM,MPI_COMM_WORLD,ierr)
@@ -354,6 +482,68 @@ CONTAINS
     ENDIF
   END SUBROUTINE compute_residual_norms
 
+  SUBROUTINE measure_trace_face(load,inverse_mass,measure,sums,peak)
+    REAL*8, INTENT(IN) :: load(:),inverse_mass(:,:),measure
+    REAL*8, INTENT(INOUT) :: sums(:),peak(:)
+    REAL*8 :: square
+    INTEGER :: j,neq
+
+    neq=SIZE(sums)
+    DO j=1,neq
+      square=DOT_PRODUCT(load(j::neq),MATMUL(inverse_mass,load(j::neq)))
+      sums(j)=sums(j)+square
+      peak(j)=MAX(peak(j),square/measure)
+    ENDDO
+  END SUBROUTINE measure_trace_face
+
+#ifdef TOR3D
+  SUBROUTINE measure_prism_traces(this,trace,sums,peak,measure)
+    CLASS(hdg_residual_monitor_t), INTENT(IN) :: this
+    REAL*8, INTENT(IN) :: trace(:,:)
+    REAL*8, INTENT(INOUT) :: sums(:),peak(:),measure
+    REAL*8 :: cap_load(phys%neq*refElPol%Nnodes2D)
+    REAL*8, ALLOCATABLE :: lateral_load(:,:)
+    INTEGER :: cap_block,lateral_block,layer,e,prism,previous,first,face,f
+
+    cap_block=SIZE(cap_load)
+    lateral_block=phys%neq*refElTor%Nfl
+    ALLOCATE(lateral_load(lateral_block,Mesh%ukf))
+    DO layer=1,numer%ntor
+      lateral_load=0.d0
+      DO e=1,Mesh%Nelems
+        prism=(layer-1)*Mesh%Nelems+e
+        ! Both prism rows incident on a cap enter the same periodic trace row.
+#ifdef PARALL
+        IF(Mesh%ghostElems(e)==0)THEN
+#endif
+          previous=MODULO(layer-2,numer%ntor)*Mesh%Nelems+e
+          cap_load=trace(:cap_block,prism)+trace(SIZE(trace,1)-cap_block+1:,previous)
+          measure=measure+this%cap_measure(e)
+          CALL measure_trace_face(cap_load,this%cap_inverse_mass(:,:,e),this%cap_measure(e),sums,peak)
+#ifdef PARALL
+        ENDIF
+#endif
+        ! Ghost elements can contribute to an owned lateral face.
+        DO f=1,refElPol%Nfaces
+          IF(Mesh%Fdir(e,f))CYCLE
+          face=Mesh%F(e,f)
+#ifdef PARALL
+          IF(Mesh%ghostFaces(face)/=0)CYCLE
+#endif
+          first=cap_block+(f-1)*lateral_block+1
+          lateral_load(:,face)=lateral_load(:,face)+trace(first:first+lateral_block-1,prism)
+        ENDDO
+      ENDDO
+      DO face=1,Mesh%ukf
+#ifdef PARALL
+        IF(Mesh%ghostFaces(face)/=0)CYCLE
+#endif
+        measure=measure+this%face_measure(face)
+        CALL measure_trace_face(lateral_load(:,face),this%face_inverse_mass(:,:,face),this%face_measure(face),sums,peak)
+      ENDDO
+    ENDDO
+  END SUBROUTINE measure_prism_traces
+#else
   SUBROUTINE accumulate_trace_rows(element,trace_residual,face_sum)
     INTEGER, INTENT(IN) :: element
     REAL*8, INTENT(IN) :: trace_residual(:)
@@ -382,6 +572,7 @@ CONTAINS
            MATMUL(elMat%All(offset+1:offset+block,offset+1:offset+block,element),trace_difference)
     ENDDO
   END SUBROUTINE accumulate_trace_rows
+#endif
 
   SUBROUTINE print_residual_norms(norms,detailed,output_unit)
     TYPE(hdg_residual_norms_t), INTENT(IN) :: norms
