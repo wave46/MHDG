@@ -75,7 +75,6 @@ SUBROUTINE HDG_computeJacobian()
   REAL*8                :: qe(Mesh%Nnodesperelem,phys%Neq*2),qef(refElPol%Nfacenodes,phys%Neq*2)
   REAL*8,ALLOCATABLE    :: qres(:,:)
   REAL*8                :: Bel(refElPol%Nnodes2d,3),fluxel(refElPol%Nnodes2d),psiel(refElPol%Nnodes2d),Bfl(refElPol%Nfacenodes,3),psifl(refElPol%Nfacenodes)
-  REAL*8                :: external_heating_ions_el(refElPol%Nnodes2d),external_heating_electrons_el(refElPol%Nnodes2d)
   real*8                :: omegael(refElPol%Nnodes2d),q_cylel(refElPol%Nnodes2d),q_cylfl(refElPol%Nfacenodes),omegafl(refElPol%Nfacenodes)
   REAL*8                :: Jtorel(refElPol%Nnodes2d)
   REAL*8                :: wall_source_totals_el(4)
@@ -112,6 +111,18 @@ SUBROUTINE HDG_computeJacobian()
     CALL balance_diag%begin_assembly(simpar%refval_density, &
          simpar%refval_length,simpar%refval_speed,simpar%refval_mass)
   ENDIF
+
+#ifdef TEMPERATURE
+  phys%heating_amplitude = 0.d0
+  IF (switch%testcase >= 50 .AND. switch%testcase <= 59 .AND. phys%heating_power > 0.d0) THEN
+     IF (phys%r_axis+phys%heating_dr <= 0.d0) THEN
+        PRINT *, 'Active Gaussian heating requires a positive radial source centre'
+        STOP 1
+     ENDIF
+     ! Existing full-torus normalization in the large-aspect-ratio, narrow-source limit.
+     phys%heating_amplitude = phys%heating_power/2./PI**2/phys%heating_sigmar/phys%heating_sigmaz/(phys%r_axis+phys%heating_dr)
+  ENDIF
+#endif
 
 #ifdef TOR3D
   !*************************************************************
@@ -585,6 +596,10 @@ CONTAINS
       END DO
     END IF
     !! end sources
+
+#ifdef TEMPERATURE
+    CALL add_prescribed_heating(iel,xy,force)
+#endif
 
     ! Loop in 2D Gauss points
     J11 = MATMUL(refElPol%Nxi2D,Xel(:,1))                           ! ng x 1
@@ -1194,17 +1209,6 @@ CONTAINS
 
 #else
 !TOR3D
-  phys%heating_amplitude = 0.d0
-#ifdef TEMPERATURE
-  IF (switch%testcase >= 50 .AND. switch%testcase <= 59 .AND. phys%heating_power > 0.d0) THEN
-     IF (phys%r_axis+phys%heating_dr <= 0.d0) THEN
-        PRINT *, 'Active Gaussian heating requires a positive radial source centre'
-        STOP 1
-     ENDIF
-    ! large aspect ratio assumption and low width of source
-     phys%heating_amplitude = phys%heating_power/2./PI**2/phys%heating_sigmar/phys%heating_sigmaz/(phys%r_axis+phys%heating_dr)
-  ENDIF
-#endif
   !********************************************
   !
   !                 2D routines
@@ -1216,7 +1220,7 @@ CONTAINS
   !************************************
 
   !$OMP PARALLEL DEFAULT(SHARED) &
-  !$OMP PRIVATE(iel,ifa,iface,inde,indf,Xel,Xfl,i,qe,qef,ue,uef,uf,u0e,Bel,Bfl,fluxel,omegael,q_cylel,psiel,external_heating_ions_el,external_heating_electrons_el,psifl,q_cylfl,omegafl,isdir,Jtorel,wall_source_totals_el) &
+  !$OMP PRIVATE(iel,ifa,iface,inde,indf,Xel,Xfl,i,qe,qef,ue,uef,uf,u0e,Bel,Bfl,fluxel,omegael,q_cylel,psiel,psifl,q_cylfl,omegafl,isdir,Jtorel,wall_source_totals_el) &
   !$OMP PRIVATE(element_diagnostics_on,face_diagnostics_on,thread_diagnostics) &
   !$OMP FIRSTPRIVATE(phys)
 
@@ -1236,13 +1240,6 @@ CONTAINS
     fluxel = phys%magnetic_flux(Mesh%T(iel,:))
     
     !external heating
-    IF (switch%external_heating) THEN
-      external_heating_ions_el = phys%external_heating_ions(Mesh%T(iel,:))
-      external_heating_electrons_el = phys%external_heating_electrons(Mesh%T(iel,:))
-    ELSE
-      external_heating_ions_el = 0.
-      external_heating_electrons_el = 0.
-    ENDIF
 
     ! Normalized magnetic flux of the nodes of the element: PSI el
     psiel = phys%magnetic_psi(Mesh%T(iel,:))
@@ -1280,7 +1277,7 @@ CONTAINS
 #endif
 
     ! Compute the matrices for the element
-    CALL elemental_matrices_volume(iel,Xel,Bel,fluxel,omegael,q_cylel,psiel,external_heating_ions_el,external_heating_electrons_el,qe,ue,u0e,Jtorel,wall_source_totals_el, &
+    CALL elemental_matrices_volume(iel,Xel,Bel,fluxel,omegael,q_cylel,psiel,qe,ue,u0e,Jtorel,wall_source_totals_el, &
       &element_diagnostics_on,thread_diagnostics)
 
 
@@ -1389,12 +1386,11 @@ CONTAINS
   !***************************************************
   ! Volume computation in 2D
   !***************************************************
-  SUBROUTINE elemental_matrices_volume(iel,Xel,Bel,fluxel,omegael,q_cylel,psiel,external_heating_ions_el,external_heating_electrons_el,qe,ue,u0e,Jtorel,wall_source_totals_el,diagnostics_on,diagnostics)
+  SUBROUTINE elemental_matrices_volume(iel,Xel,Bel,fluxel,omegael,q_cylel,psiel,qe,ue,u0e,Jtorel,wall_source_totals_el,diagnostics_on,diagnostics)
 
       INTEGER,INTENT(IN)            :: iel
       REAL*8,INTENT(IN)             :: Xel(:,:)
       REAL*8,INTENT(IN)             :: Bel(:,:),fluxel(:),psiel(:),Jtorel(:)
-      REAL*8,INTENT(IN)             :: external_heating_ions_el(:),external_heating_electrons_el(:)
       REAL*8,INTENT(IN)             :: omegael(:),q_cylel(:)
       REAL*8,INTENT(IN)             :: qe(:,:)
       REAL*8,INTENT(IN)             :: ue(:,:),u0e(:,:,:)
@@ -1427,11 +1423,9 @@ CONTAINS
     real*8                        :: auxdiffsc(Ng2d)
     real*8                        :: Pi,sigma,x0,A,r
 #ifdef TEMPERATURE
-    real*8                        :: gaussian_heating
 #endif
     real*8                        :: th_n = 1.e-14
     real*8                        :: neutral_limiter_phi(Ng2d)
-      REAL*8                        :: external_heating_ions_gauss(Ng2d), external_heating_electrons_gauss(Ng2d)
 
       inn = phys%idx_rhon_eq
 
@@ -1497,15 +1491,6 @@ CONTAINS
          ENDIF
     ELSE
       Jtor = 0.
-    END IF
-
-    ! External heating at Gauss points
-    IF (switch%external_heating) THEN
-      external_heating_ions_gauss = MATMUL(refElPol%N2D,external_heating_ions_el)
-      external_heating_electrons_gauss = MATMUL(refElPol%N2D,external_heating_electrons_el)
-    ELSE
-      external_heating_ions_gauss = 0.
-      external_heating_electrons_gauss = 0.
     END IF
 
     ! Solution at Gauss points
@@ -1607,20 +1592,6 @@ CONTAINS
 !          ENDIF
 !#endif
         ENDIF
-#ifdef TEMPERATURE
-      ! additional heating
-
-      if (phys%heating_amplitude>1e-10) then
-        if (abs(xy(g,1)-(phys%r_axis+phys%heating_dr))<3.*abs(phys%heating_sigmar)) then
-          if (abs(xy(g,2)-(phys%z_axis+phys%heating_dz))<3.*abs(phys%heating_sigmaz)) then
-            gaussian_heating = phys%heating_amplitude*exp(-((xy(g,1)-(phys%r_axis+phys%heating_dr))**2)/(phys%heating_sigmar**2)) &
-                                                    *exp(-((xy(g,2)-(phys%z_axis+phys%heating_dz))**2)/(phys%heating_sigmaz**2))
-            force(g,3) = force(g,3)+phys%heating_ion_fraction*gaussian_heating
-            force(g,4) = force(g,4)+(1.d0-phys%heating_ion_fraction)*gaussian_heating
-          endif
-        endif
-      endif
-#endif
       END DO
     END IF
 
@@ -1652,11 +1623,7 @@ CONTAINS
 		!! end sources
 
 #ifdef TEMPERATURE
-    ! Add imported heating after testcase-specific sources, including 61/62.
-    IF (switch%external_heating .AND. switch%testcase >= 50 .AND. switch%testcase <= 69) THEN
-      force(:,3) = force(:,3)+external_heating_ions_gauss
-      force(:,4) = force(:,4)+external_heating_electrons_gauss
-    ENDIF
+    CALL add_prescribed_heating(iel,xy,force)
 #endif
 
     Ngauss = Ng2d
@@ -2445,6 +2412,40 @@ CONTAINS
     pump_totals(2) = SUM(MATMUL(pump_matrix,ue(:,inn)))
 
   ENDSUBROUTINE assemble_neutral_pump_source
+#endif
+
+#ifdef TEMPERATURE
+  SUBROUTINE add_prescribed_heating(iel,xy,force)
+    INTEGER, INTENT(IN) :: iel
+    REAL*8, INTENT(IN) :: xy(:,:)
+    REAL*8, INTENT(INOUT) :: force(:,:)
+    REAL*8 :: dr,dz,gaussian,ions(SIZE(xy,1)),electrons(SIZE(xy,1))
+    INTEGER :: g,first,last,npol
+
+    ! In 3D each toroidal quadrature plane uses the same poloidal R-Z profile.
+    npol = SIZE(xy,1)
+    IF (phys%heating_amplitude > 1.d-10) THEN
+      DO g = 1,npol
+        dr = xy(g,1) - (phys%r_axis + phys%heating_dr)
+        dz = xy(g,2) - (phys%z_axis + phys%heating_dz)
+        IF (ABS(dr) < 3.d0*ABS(phys%heating_sigmar) .AND. ABS(dz) < 3.d0*ABS(phys%heating_sigmaz)) THEN
+          gaussian = phys%heating_amplitude*EXP(-dr**2/phys%heating_sigmar**2)*EXP(-dz**2/phys%heating_sigmaz**2)
+          force(g::npol,3) = force(g::npol,3) + phys%heating_ion_fraction*gaussian
+          force(g::npol,4) = force(g::npol,4) + (1.d0-phys%heating_ion_fraction)*gaussian
+        ENDIF
+      ENDDO
+    ENDIF
+
+    IF (switch%external_heating .AND. switch%testcase >= 50 .AND. switch%testcase <= 69) THEN
+      ions = MATMUL(refElPol%N2D,phys%external_heating_ions(Mesh%T(iel,:)))
+      electrons = MATMUL(refElPol%N2D,phys%external_heating_electrons(Mesh%T(iel,:)))
+      DO first = 1,SIZE(force,1),npol
+        last = first + npol - 1
+        force(first:last,3) = force(first:last,3) + ions
+        force(first:last,4) = force(first:last,4) + electrons
+      ENDDO
+    ENDIF
+  END SUBROUTINE add_prescribed_heating
 #endif
 
   SUBROUTINE setTimeIntegrationCoefficients(ktis)
