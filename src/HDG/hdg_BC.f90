@@ -517,7 +517,7 @@ CONTAINS
         tau(eq,eq) = numer%tau(eq)
       END DO
     ELSE
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
       CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,xy_face(g,:),tau, &
            diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
@@ -886,7 +886,7 @@ CONTAINS
       !****************** Stabilization part******************************
       IF (numer%stab /= stab_prescribed) THEN
         ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
 #else
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)
@@ -937,7 +937,7 @@ CONTAINS
       !****************** Stabilization part******************************
       IF (numer%stab /= stab_prescribed) THEN
         ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
 #else
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)
@@ -1100,7 +1100,7 @@ CONTAINS
           tau_stab(i,i) = numer%tau(i)
         END DO
       ELSE
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)

@@ -438,43 +438,34 @@ CONTAINS
   !*******************************************
   ! Compute the stabilization tensor tau
   !*******************************************
-  SUBROUTINE computeTauGaussPoints(up, uc, b, bmod, n, iel, ifa, isext, xy, tau)
-    REAL*8, INTENT(in)  :: up(:), uc(:), b(:), bmod,n(:), xy(:)
-    REAL, INTENT(in)    :: isext
-    INTEGER, INTENT(in) :: ifa, iel
-    REAL*8, INTENT(out) :: tau(:, :)
-    INTEGER             :: ndim
+  SUBROUTINE computeTauGaussPoints(up, uc, b, n, iel, xy, tau, diff_iso, dtau_du, topology_region, rho)
+    REAL*8, INTENT(IN) :: up(:), uc(:), b(:), n(:), xy(:), diff_iso(:,:)
+    INTEGER, INTENT(IN) :: iel
+    REAL*8, INTENT(OUT) :: tau(:,:)
+    REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)
+    INTEGER, OPTIONAL, INTENT(IN) :: topology_region
+    REAL*8, OPTIONAL, INTENT(IN) :: rho
 #ifdef NEUTRAL
-    REAL*8              :: tau_aux(3),diff_iso(3,3,1),diff_ani(3,3,1)
+    REAL*8 :: tau_aux(3)
 #else
-    REAL*8              :: tau_aux(2),diff_iso(2,2,1),diff_ani(2,2,1)
+    REAL*8 :: tau_aux(2)
 #endif
-    REAL*8              :: bn, bnorm,xyd(1,SIZE(xy)),uu(1,SIZE(uc))
+    REAL*8 :: bn, speed, length_factor
 
-
-    ndim = SIZE(n)
-    bn = dot_PRODUCT(b(1:ndim), n)
-    bnorm = NORM2(b(1:ndim))
-    xyd(1,:) = xy(:)
-    uu(1,:) = uc(:)
-    CALL setLocalDiff(xyd, uu, diff_iso, diff_ani)
-
-
-    !    write(6,*) "diff_iso", diff_iso(1,1,1),diff_iso(2,2,1),diff_iso(3,3,1), " phys%diff_n ", phys%diff_n, " phys%diff_u ",phys%diff_u,  " phys%diff_nn ",phys%diff_nn
-
-    IF (numer%stab == 2) THEN
-       !      tau_aux = abs(up(2)*bn)
-       !      tau_aux(1) = tau_aux(1) + phys%diff_n*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-       !      tau_aux(2) = tau_aux(2) + phys%diff_u*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-       !#ifdef NEUTRAL
-       !      tau_aux(3) =              phys%diff_nn*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-       !!      tau_aux(3) = tau_aux(3) + phys%diff_nn*refElPol%ndeg/Mesh%elemSize(iel)/phys%lscale
-       !#endif
-       tau_aux = ABS(up(2)*bn)
-       tau_aux(1) = tau_aux(1) + diff_iso(1,1,1)
-       tau_aux(2) = tau_aux(2) + diff_iso(2,2,1)
+    bn = DOT_PRODUCT(b(1:SIZE(n)), n)
+    ! The isothermal coefficient is held fixed in the Newton linearization.
+    IF (PRESENT(dtau_du)) dtau_du = 0.d0
+    IF (numer%stab == stab_automatic) THEN
+       speed = ABS(up(2)) + SQRT(phys%a)
+       IF (switch%logrho) THEN
+          ! Spectral radius of jacobianMatrices for logarithmic density.
+          speed = 0.5d0*(ABS(up(2)) + SQRT(5.d0*up(2)**2 + 4.d0*phys%a))
+       ENDIF
+       length_factor = DBLE(refElPol%ndeg)/Mesh%elemSize(iel)
+       tau_aux(1) = ABS(bn)*speed + diff_iso(1,1)*length_factor
+       tau_aux(2) = ABS(bn)*speed + diff_iso(2,2)*length_factor
 #ifdef NEUTRAL
-       tau_aux(3) =              diff_iso(3,3,1)
+       tau_aux(3) = diff_iso(3,3)
 #endif
 
     ELSEIF (numer%stab == 3) THEN
