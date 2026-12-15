@@ -449,8 +449,8 @@ Puff and pump act on the wall by default. With
 the adjacent elements. The pump then uses the element neutral density
 evaluated at the wall instead of the independent HDG trace. The balance
 reports relocated rates as volume terms. Neutral absorption remains a wall
-loss when `Re_n` or `Re_n_pump` is below one. Set
-`neutral_flux_limiter_mode = 'off'` for 3D neutral balances.
+loss when `Re_n` or `Re_n_pump` is below one. The lagged neutral flux limiter
+can be enabled with either placement.
 
 Enter puff in particles per second and pump speed in cubic metres per
 second for the full torus. The solver divides each by its corresponding

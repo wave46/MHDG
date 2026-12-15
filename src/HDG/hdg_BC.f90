@@ -66,6 +66,7 @@ SUBROUTINE HDG_BC()
   REAL*8,POINTER            :: Nfi(:,:)
   REAL*8                    :: ug(refElTor%Ngl),ufg(refElTor%Ngl,phys%neq)
   REAL*8                    :: diff_iso_fac(phys%neq,phys%neq,refElTor%Ngl),diff_ani_fac(phys%neq,phys%neq,refElTor%Ngl)
+  REAL*8                    :: diff_iso_tau(phys%neq,phys%neq,refElTor%Ngl),neutral_limiter_phi(refElTor%Ngl)
   REAL*8                    :: Bmod(refElTor%Ngl),b(refElTor%Ngl,3)
   REAL*8                    :: xy_face(refElTor%Ngl,2),rho_pol_norm(refElTor%Ngl),topology_normal(refElTor%Ngl,2)
   INTEGER                   :: topology_region(refElTor%Ngl)
@@ -244,6 +245,12 @@ SUBROUTINE HDG_BC()
 
       ! Compute diffusion at faces Gauss points
       CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+      diff_iso_tau = diff_iso_fac
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+      CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+      neutral_limiter_phi = 1.d0
+#endif
 
       SELECT CASE (bc)
 
@@ -489,7 +496,7 @@ CONTAINS
 
         CALL assembly_bohm_bc(iel3,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,NiNi,Ni,qfg(g,:), &
              ufg(g,:),upg(g,:),ueg(g,:),b(g,:),rho_pol_norm(g),n_g(g,:),tau_stab,target_coefficient, &
-             dtarget_du,delta,free_weight,ddelta_du,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,dsurfg,.TRUE., &
+             dtarget_du,delta,free_weight,ddelta_du,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),dsurfg,.TRUE., &
              topology_region(g),topology_normal(g,:),dtau_du=dtau_du)
 
       END DO
@@ -511,7 +518,7 @@ CONTAINS
     ELSE
 #ifdef TEMPERATURE
       CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,xy_face(g,:),tau, &
-           diff_iso_fac(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
+           diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
       CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel,ifl,1.d0,xy_face(g,:),tau)
 #endif
@@ -717,18 +724,10 @@ CONTAINS
     ENDIF
 
     diff_iso_tau = diff_iso_fac
-    neutral_limiter_phi = 1.d0
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-    IF (switch%neutral_flux_limiter) THEN
-      DO i = 1,Ng1d
-        CALL compute_neutral_flux_limiter_phi(ufg(i,:),qfg(i,:),b(i,:),&
-          &neutral_limiter_phi(i))
-        diff_iso_fac(phys%idx_rhon_eq,phys%idx_rhon_eq,i) = &
-          &neutral_limiter_phi(i)*diff_iso_fac(phys%idx_rhon_eq,phys%idx_rhon_eq,i)
-        diff_ani_fac(phys%idx_rhon_eq,phys%idx_rhon_eq,i) = &
-          &neutral_limiter_phi(i)*diff_ani_fac(phys%idx_rhon_eq,phys%idx_rhon_eq,i)
-      END DO
-    ENDIF
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
 #endif
 
 

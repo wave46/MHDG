@@ -434,6 +434,7 @@ CONTAINS
     REAL*8                      :: Bmod_nod(Npel),b_nod(Npel,3),b(Ngvo,3),Bmod(Ngvo),divbg,driftg(3),gradbmod(3)
     REAL*8                      :: bg(3),Jtor(Ngvo)
     REAL*8                      :: diff_iso_vol(Neq,Neq,Ngvo),diff_ani_vol(Neq,Neq,Ngvo)
+    REAL*8                    :: neutral_limiter_phi(Ngvo)
     REAL*8                      :: sigma,sigmax,sigmay,x0,y0,A
 #ifdef NEUTRAL
     REAL*8                      :: wall_source_totals(4)
@@ -502,6 +503,11 @@ CONTAINS
 
     ! Compute diffusion at Gauss points
     CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol)
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+    CALL apply_neutral_flux_limiter(ueg,qeg,b,diff_iso_vol,diff_ani_vol,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
+#endif
 
     ! Solution at previous time steps,at Gauss points
     DO i = 1,time%tis
@@ -665,7 +671,7 @@ CONTAINS
         driftg = phys%dfcoef*driftg/Bmod(g)
 
         CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),rho_pol_norm(g),divbg,driftg,force(g,:),&
-          &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),1.d0,Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
+          &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),neutral_limiter_phi(g),Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
           &ueg(g,:),qeg(g,:),u0eg(g,:,:),Jtor(g),topology_region=topology_region(igpol),&
           &outward_normal=topology_normal(igpol,:),diagnostics_on=collect_balance,diagnostics=diagnostics)
       END DO ! END loop in volume Gauss points
@@ -709,6 +715,8 @@ CONTAINS
     REAL*8                :: Bmod_nod(Np2D),b_nod(Np2D,3),b(Ng2d,3),Bmod(Ng2d)
     REAL*8                :: tau(Neq,Neq),dtau_du(Neq,Neq)
     REAL*8                :: diff_iso_fac(Neq,Neq,Ng2D),diff_ani_fac(Neq,Neq,Ng2D)
+    REAL*8                    :: neutral_limiter_phi(Ng2D)
+    REAL*8                    :: diff_iso_tau(Neq,Neq,Ng2D)
 
     REAL*8                :: rho(Ng2d),topology_normal(Ng2d,2)
     INTEGER               :: topology_region(Ng2d)
@@ -746,6 +754,7 @@ CONTAINS
 
     ! Compute diffusion at Gauss points
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
+    diff_iso_tau = diff_iso_fac
 
     ! Loop in 2D Gauss points
     Ngauss = Ng2d
@@ -778,6 +787,11 @@ CONTAINS
     uefg = MATMUL(refElPol%N2D,uef)
     ! Gradient solution at face gauss points
     qfg = MATMUL(refElPol%N2D,qef)
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
+#endif
 
     DO g = 1,NGauss
 
@@ -789,9 +803,9 @@ CONTAINS
       Nfbn = bn*Nfg*dsurf(g)
 
       CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
-           xyf(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+           xyf(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
       CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
-           n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+           n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
            topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
     END DO
 
@@ -825,6 +839,8 @@ CONTAINS
     REAL*8,PARAMETER          :: tol = 1e-12
     REAL*8                    :: Bmod_nod(Npfl),b_nod(Npfl,3),b(Ngfl,3),Bmod(Ngfl)
     REAL*8                    :: diff_iso_fac(Neq,Neq,Ngfl),diff_ani_fac(Neq,Neq,Ngfl)
+    REAL*8                    :: neutral_limiter_phi(Ngfl)
+    REAL*8                    :: diff_iso_tau(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
 
@@ -886,6 +902,12 @@ CONTAINS
 
     ! Face diffusion uses the trace state, as in 2D.
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+    diff_iso_tau = diff_iso_fac
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
+#endif
 
     ! Physical variables at face Gauss points
     CALL cons2phys(ufg,upgf)
@@ -928,9 +950,9 @@ CONTAINS
         Nfbn = bn*Nfg*dsurfg
 
         CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
-             xy_face(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+             xy_face(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
         CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
-             n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+             n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
              topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
 
       END DO ! Gauss points
@@ -971,6 +993,8 @@ CONTAINS
     REAL*8,PARAMETER         :: tol = 1e-12
     REAL*8                    :: Bmod_nod(Npfl),b_nod(Npfl,3),b(Ngfl,3),Bmod(Ngfl)
     REAL*8                    :: diff_iso_fac(Neq,Neq,Ngfl),diff_ani_fac(Neq,Neq,Ngfl)
+    REAL*8                    :: neutral_limiter_phi(Ngfl)
+    REAL*8                    :: diff_iso_tau(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
     INTEGER                   :: face
@@ -1060,6 +1084,12 @@ CONTAINS
 
     ! Face diffusion uses the trace state, as in 2D.
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+    diff_iso_tau = diff_iso_fac
+#if defined(NEUTRAL) && defined(TEMPERATURE)
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
+#endif
 
     ! Physical variables at face Gauss points
     CALL cons2phys(ufg,upgf)
@@ -1102,15 +1132,15 @@ CONTAINS
         Nfbn = bn*Nfg*dsurfg
 
         CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,physical_boundary, &
-             xy_face(g,:),diff_iso_fac(:,:,g),rho(g),topology_region(g),tau,dtau_du)
+             xy_face(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
         IF (physical_boundary) THEN
           CALL assemblyExtFacesContribution(iel,isdir,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
-               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,uefg(g,:),ufg(g,:),qfg(g,:),tau, &
+               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,uefg(g,:),ufg(g,:),qfg(g,:),tau, &
                topology_region(g),topology_normal(g,:),diagnostics_on=collect_balance,diagnostics=diagnostics,dtau_du=dtau_du)
         ELSE
           ! MPI partition faces contribute as interior faces.
           CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
-               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
+               n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
                topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
         ENDIF
 
@@ -1498,16 +1528,10 @@ CONTAINS
         diff_ani_vol,topology_region)
     ENDIF
 
-    neutral_limiter_phi = 1.d0
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-    IF (switch%neutral_flux_limiter) THEN
-      DO g = 1,Ng2d
-        CALL compute_neutral_flux_limiter_phi(ueg(g,:),qeg(g,:),b(g,:),&
-          &neutral_limiter_phi(g))
-        diff_iso_vol(inn,inn,g) = neutral_limiter_phi(g)*diff_iso_vol(inn,inn,g)
-        diff_ani_vol(inn,inn,g) = neutral_limiter_phi(g)*diff_ani_vol(inn,inn,g)
-      END DO
-    ENDIF
+    CALL apply_neutral_flux_limiter(ueg,qeg,b,diff_iso_vol,diff_ani_vol,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
 #endif
 
 
@@ -1857,16 +1881,10 @@ CONTAINS
     ENDIF
 
     diff_iso_tau = diff_iso_fac
-    neutral_limiter_phi = 1.d0
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-    IF (switch%neutral_flux_limiter) THEN
-      DO g = 1,Ng1d
-        CALL compute_neutral_flux_limiter_phi(ufg(g,:),qfg(g,:),b(g,:),&
-          &neutral_limiter_phi(g))
-        diff_iso_fac(inn,inn,g) = neutral_limiter_phi(g)*diff_iso_fac(inn,inn,g)
-        diff_ani_fac(inn,inn,g) = neutral_limiter_phi(g)*diff_ani_fac(inn,inn,g)
-      END DO
-    ENDIF
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
 #endif
 
 
@@ -2067,16 +2085,10 @@ CONTAINS
     ENDIF
 
     diff_iso_tau = diff_iso_fac
-    neutral_limiter_phi = 1.d0
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-    IF (switch%neutral_flux_limiter) THEN
-      DO g = 1,Ng1d
-        CALL compute_neutral_flux_limiter_phi(ufg(g,:),qfg(g,:),b(g,:),&
-          &neutral_limiter_phi(g))
-        diff_iso_fac(inn,inn,g) = neutral_limiter_phi(g)*diff_iso_fac(inn,inn,g)
-        diff_ani_fac(inn,inn,g) = neutral_limiter_phi(g)*diff_ani_fac(inn,inn,g)
-      END DO
-    ENDIF
+    CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
+#else
+    neutral_limiter_phi = 1.d0
 #endif
 
 

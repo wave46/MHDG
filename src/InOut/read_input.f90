@@ -575,12 +575,6 @@ SUBROUTINE READ_input()
         PRINT *, '3D balance diagnostics require npartor=1.'
         STOP 1
      ENDIF
-#ifdef NEUTRAL
-     IF (neutral_flux_limiter_mode /= 'off') THEN
-        PRINT *, '3D neutral balances require neutral_flux_limiter_mode=off; 3D assembly does not apply the limiter.'
-        STOP 1
-     ENDIF
-#endif
 #endif
   ENDIF
   CALL balance_diag%configure(balance_diagnostics_mode_id)
