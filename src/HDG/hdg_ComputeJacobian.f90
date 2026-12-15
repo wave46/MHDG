@@ -447,6 +447,10 @@ CONTAINS
     REAL*8                      :: diff_iso_vol(Neq,Neq,Ngvo),diff_ani_vol(Neq,Neq,Ngvo)
     REAL*8                    :: neutral_limiter_phi(Ngvo)
     REAL*8                      :: sigma,sigmax,sigmay,x0,y0,A
+#ifdef KEQUATION
+    REAL*8                      :: q_cyl(Ngvo),q_cyl_pol(Ng2d),omega(Ng2d)
+    REAL*8                      :: b_tor_nod(Npel),b_tor(Ngvo),gradbtor(3)
+#endif
 #ifdef NEUTRAL
     REAL*8                      :: wall_source_totals(4)
 #endif
@@ -513,7 +517,17 @@ CONTAINS
     qeg = MATMUL(refElTor%N3D,qe)
 
     ! Compute diffusion at Gauss points
+#ifdef KEQUATION
+    ! The k closure uses the axisymmetric equilibrium data on every toroidal plane.
+    q_cyl_pol = MATMUL(refElPol%N2D,phys%q_cyl(Mesh%T(iel,:)))
+    q_cyl = RESHAPE(SPREAD(q_cyl_pol,2,Ng1dtor),[Ngvo])
+    omega = MATMUL(refElPol%N2D,phys%omega(Mesh%T(iel,:)))
+    b_tor_nod = ABS(Bel(:,3))
+    b_tor = MATMUL(refElTor%N3D,b_tor_nod)
+    CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol,q_cyl)
+#else
     CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol)
+#endif
     IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_vol,diff_ani_vol, &
          RESHAPE(SPREAD(topology_region,2,Ng1dtor), [Ngvo]))
 #if defined(NEUTRAL) && defined(TEMPERATURE)
@@ -687,9 +701,19 @@ CONTAINS
           CALL cross_product(bg,gradbmod,driftg)
         driftg = phys%dfcoef*driftg/Bmod(g)
 
-        CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),rho_pol_norm(g),divbg,driftg,force(g,:),&
-          &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),neutral_limiter_phi(g),Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
-          &ueg(g,:),qeg(g,:),u0eg(g,:,:),Jtor(g),topology_region=topology_region(igpol),&
+#ifdef KEQUATION
+        gradbtor = [DOT_PRODUCT(Nr,b_tor_nod),DOT_PRODUCT(Nz,b_tor_nod),0.d0]
+#endif
+        CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),rho_pol_norm(g),divbg,driftg, &
+#ifdef KEQUATION
+          &b_tor(g),gradbtor,omega(igpol),q_cyl(g), &
+#endif
+          &force(g,:),ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),neutral_limiter_phi(g),Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
+          &ueg(g,:),qeg(g,:),u0eg(g,:,:), &
+#ifdef KEQUATION
+          &xy_volume(g,:), &
+#endif
+          &Jtor(g),topology_region=topology_region(igpol),&
           &outward_normal=topology_normal(igpol,:),diagnostics_on=collect_balance,diagnostics=diagnostics)
       END DO ! END loop in volume Gauss points
     END DO
@@ -737,6 +761,9 @@ CONTAINS
 
     REAL*8                :: rho(Ng2d),topology_normal(Ng2d,2)
     INTEGER               :: topology_region(Ng2d)
+#ifdef KEQUATION
+    REAL*8                :: q_cyl(Ng2d)
+#endif
 
     ind_asf = (/(i,i=0,Neq*(Np2D-1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Np2D-1)*Ndim,Neq*Ndim)/)
@@ -770,7 +797,12 @@ CONTAINS
     ufg = MATMUL(refElPol%N2D,uf)
 
     ! Compute diffusion at Gauss points
+#ifdef KEQUATION
+    q_cyl = MATMUL(refElPol%N2D,phys%q_cyl(Mesh%T(iel2,:)))
+    CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac,q_cyl)
+#else
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
+#endif
     IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 
@@ -823,6 +855,9 @@ CONTAINS
       CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
            xyf(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
       CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+#ifdef DKLINEARIZED
+           q_cyl(g),xyf(g,:), &
+#endif
            n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
            topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
     END DO
@@ -861,6 +896,9 @@ CONTAINS
     REAL*8                    :: diff_iso_tau(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
+#ifdef KEQUATION
+    REAL*8                    :: q_cyl(Ngfl),q_cyl_pol(Ng1dPol)
+#endif
 
     ind_asf = (/(i,i=0,Neq*(Npfl - 1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Npfl - 1)*Ndim,Neq*Ndim)/)
@@ -919,7 +957,13 @@ CONTAINS
     END DO
 
     ! Face diffusion uses the trace state, as in 2D.
+#ifdef KEQUATION
+    q_cyl_pol = MATMUL(refElPol%N1D,phys%q_cyl(Mesh%T(iel2,refElPol%face_nodes(ifa-1,:))))
+    q_cyl = RESHAPE(SPREAD(q_cyl_pol,2,Ng1dTor),[Ngfl])
+    CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac,q_cyl)
+#else
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+#endif
     IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
@@ -971,6 +1015,9 @@ CONTAINS
         CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
              xy_face(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
         CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+#ifdef DKLINEARIZED
+             q_cyl(g),xy_face(g,:), &
+#endif
              n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
              topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
 
@@ -1016,6 +1063,9 @@ CONTAINS
     REAL*8                    :: diff_iso_tau(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
+#ifdef KEQUATION
+    REAL*8                    :: q_cyl(Ngfl),q_cyl_pol(Ng1dPol)
+#endif
     INTEGER                   :: face
     LOGICAL                   :: physical_boundary,collect_balance
     TYPE(balance_accumulator_type), INTENT(INOUT) :: diagnostics
@@ -1102,7 +1152,13 @@ CONTAINS
     END DO
 
     ! Face diffusion uses the trace state, as in 2D.
+#ifdef KEQUATION
+    q_cyl_pol = MATMUL(refElPol%N1D,phys%q_cyl(Mesh%T(iel2,refElPol%face_nodes(ifa-1,:))))
+    q_cyl = RESHAPE(SPREAD(q_cyl_pol,2,Ng1dTor),[Ngfl])
+    CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac,q_cyl)
+#else
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+#endif
     IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
@@ -1155,11 +1211,17 @@ CONTAINS
              xy_face(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
         IF (physical_boundary) THEN
           CALL assemblyExtFacesContribution(iel,isdir,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+#ifdef DKLINEARIZED
+             q_cyl(g),xy_face(g,:), &
+#endif
                n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,uefg(g,:),ufg(g,:),qfg(g,:),tau, &
                topology_region(g),topology_normal(g,:),diagnostics_on=collect_balance,diagnostics=diagnostics,dtau_du=dtau_du)
         ELSE
           ! MPI partition faces contribute as interior faces.
           CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+#ifdef DKLINEARIZED
+             q_cyl(g),xy_face(g,:), &
+#endif
                n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
                topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
         ENDIF

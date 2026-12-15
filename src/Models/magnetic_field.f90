@@ -437,6 +437,11 @@ CONTAINS
 
     CALL identify_equilibrium_grid()
 #ifdef TOR3D
+#ifdef KEQUATION
+    IF (.NOT. uses_equilibrium_grid() .OR. .NOT. switch%axisym .OR. switch%RMP .OR. switch%Ripple) &
+         CALL abort_on_equilibrium_error(-1, &
+         'The 3D k closure requires an unperturbed axisymmetric equilibrium grid for q_cyl')
+#endif
     IF (uses_3d_field_grid()) THEN
        CALL load_3d_field_grid(frame)
     ELSE

@@ -73,6 +73,9 @@ SUBROUTINE HDG_BC()
   REAL*8                    :: Bmod(refElTor%Ngl),b(refElTor%Ngl,3)
   REAL*8                    :: xy_face(refElTor%Ngl,2),rho_pol_norm(refElTor%Ngl),topology_normal(refElTor%Ngl,2)
   INTEGER                   :: topology_region(refElTor%Ngl)
+#ifdef KEQUATION
+  REAL*8                    :: q_cyl(refElTor%Ngl)
+#endif
   LOGICAL                   :: has_prescribed_state
 
   IF (utils%timing) THEN
@@ -247,7 +250,12 @@ SUBROUTINE HDG_BC()
       CALL cons2phys(ufg,upg)
 
       ! Compute diffusion at faces Gauss points
+#ifdef KEQUATION
+      q_cyl = MATMUL(refElTor%sFTF,phys%q_cyl(indbt))
+      CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac,q_cyl)
+#else
       CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+#endif
       IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,diff_ani_fac,topology_region)
       diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
@@ -499,7 +507,11 @@ CONTAINS
         CALL compute_wall_tau(g,tau_stab,dtau_du)
 
         CALL assembly_bohm_bc(iel3,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,NiNi,Ni,qfg(g,:), &
-             ufg(g,:),upg(g,:),ueg(g,:),b(g,:),rho_pol_norm(g),n_g(g,:),tau_stab,target_coefficient, &
+             ufg(g,:),upg(g,:),ueg(g,:),b(g,:),rho_pol_norm(g), &
+#ifdef DKLINEARIZED
+             q_cyl(g),xy_face(g,:), &
+#endif
+             n_g(g,:),tau_stab,target_coefficient, &
              dtarget_du,delta,free_weight,ddelta_du,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),dsurfg,.TRUE., &
              topology_region(g),topology_normal(g,:),dtau_du=dtau_du)
 
