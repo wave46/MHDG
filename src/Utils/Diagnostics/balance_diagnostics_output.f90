@@ -1,6 +1,6 @@
 SUBMODULE (balance_diagnostics) balance_diagnostics_output
   USE HDF5_io_module, ONLY: HDF5_group_create, HDF5_group_close, &
-       &HDF5_real_saving, HDF5_string_saving
+       &HDF5_logical_saving, HDF5_real_saving, HDF5_string_saving
   IMPLICIT NONE
 
 CONTAINS
@@ -13,6 +13,7 @@ CONTAINS
     IF (.NOT. this%has_values()) RETURN
     IF (MPIvar%glob_id /= 0) RETURN
 
+    CALL HDF5_logical_saving(diagnostics_group_id,.NOT. this%unsupported_boundary_seen,'physical_boundary_complete')
     SELECT CASE (this%get_mode())
     CASE (balance_mode_summary)
        CALL write_summary_hdf5(this,diagnostics_group_id)

@@ -79,10 +79,10 @@ SUBROUTINE HDG_computeJacobian()
   real*8                :: omegael(refElPol%Nnodes2d),q_cylel(refElPol%Nnodes2d),q_cylfl(refElPol%Nfacenodes),omegafl(refElPol%Nfacenodes)
   REAL*8                :: Jtorel(refElPol%Nnodes2d)
   REAL*8                :: wall_source_totals_el(4)
+#endif
   LOGICAL               :: diagnostics_on
   LOGICAL               :: element_diagnostics_on,face_diagnostics_on
   TYPE(balance_accumulator_type) :: thread_diagnostics
-#endif
 
   IF (utils%printint .GT. 1) THEN
     IF(MPIvar%glob_id .EQ. 0) THEN
@@ -107,8 +107,11 @@ SUBROUTINE HDG_computeJacobian()
   elMat%S = 0.
   elMat%fh = 0.
 
-#ifdef TEMPERATURE
-#endif
+  diagnostics_on = balance_diag%enabled()
+  IF (diagnostics_on) THEN
+    CALL balance_diag%begin_assembly(simpar%refval_density, &
+         simpar%refval_length,simpar%refval_speed,simpar%refval_mass)
+  ENDIF
 
 #ifdef TOR3D
   !*************************************************************
@@ -213,7 +216,8 @@ SUBROUTINE HDG_computeJacobian()
   !************************************
   !$OMP PARALLEL DEFAULT(SHARED) &
   !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,psiel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
-  !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel)
+  !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel) &
+  !$OMP PRIVATE(element_diagnostics_on,thread_diagnostics)
   ALLOCATE(Xel(Mesh%Nnodesperelem,2))
   ALLOCATE(Xfl(refElPol%Nfacenodes,2))
   ALLOCATE(Bel(refElTor%Nnodes3d,3),fluxel(refElTor%Nnodes3d),psiel(refElTor%Nnodes3d), &
@@ -223,6 +227,7 @@ SUBROUTINE HDG_computeJacobian()
   ALLOCATE(uefp(Mesh%Nnodesperelem,phys%Neq),ueft(refElTor%Nfl,phys%Neq))
   ALLOCATE(qe(refElTor%Nnodes3D,phys%Neq*3))
   ALLOCATE(qefp(Mesh%Nnodesperelem,phys%Neq*3),qeft(refElTor%Nfl,phys%Neq*3))
+  IF (diagnostics_on) CALL balance_diag%initialize_accumulator(thread_diagnostics)
   !$OMP DO SCHEDULE(STATIC) COLLAPSE(2)
   DO itor = 1,ntorloc
     DO iel = 1,N2D
@@ -272,7 +277,12 @@ SUBROUTINE HDG_computeJacobian()
       u0e = u0res(inde,:,:)
 
       ! Compute the matrices for the element
-      CALL elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel)
+      element_diagnostics_on = diagnostics_on
+#ifdef PARALL
+      IF (Mesh%ghostElems(iel) /= 0) element_diagnostics_on = .FALSE.
+#endif
+      CALL elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel, &
+           element_diagnostics_on,thread_diagnostics)
 
       !------------- First poloidal face-----------------
       ifa = 1
@@ -324,7 +334,7 @@ SUBROUTINE HDG_computeJacobian()
                psiel(refElTor%faceNodes3(ifa,:)),qeft,ueft,uft)
         ELSE
           CALL elemental_matrices_faces_ext(iel3,ifa+1,iel,Xfl,tel,Bfl, &
-               psiel(refElTor%faceNodes3(ifa,:)),qeft,ueft,uft,isdir)
+               psiel(refElTor%faceNodes3(ifa,:)),qeft,ueft,uft,isdir,thread_diagnostics)
         ENDIF
         ! Flip faces
            IF (Mesh%flipface(iel,ifa)) THEN
@@ -364,6 +374,11 @@ SUBROUTINE HDG_computeJacobian()
     END DO
   END DO
   !$OMP END DO
+  IF (diagnostics_on) THEN
+    !$OMP CRITICAL(balance_diagnostics_thread_merge)
+    CALL balance_diag%merge(thread_diagnostics)
+    !$OMP END CRITICAL(balance_diagnostics_thread_merge)
+  ENDIF
   DEALLOCATE(Xel,Xfl,Bel,fluxel,psiel,Bfl,Bfp)
   DEALLOCATE(ue,u0e,ufp,uft,uefp,ueft,qe,qefp,qeft)
   !$OMP END PARALLEL
@@ -384,7 +399,7 @@ CONTAINS
   !***************************************************
   ! Volume computation in 3D
   !***************************************************
-  SUBROUTINE elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel)
+  SUBROUTINE elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel,collect_balance,diagnostics)
     INTEGER,INTENT(IN)          :: iel3,iel
     REAL*8,INTENT(IN)           :: Xel(:,:),tel(:)
     REAL*8,INTENT(IN)           :: Bel(:,:),fluxel(:),psiel(:),Jtorel(:)
@@ -422,8 +437,8 @@ CONTAINS
     REAL*8                      :: sigma,sigmax,sigmay,x0,y0,A
 
     REAL*8,ALLOCATABLE  :: Auq(:,:,:),Auu(:,:,:),rhs(:,:)
-    ! The input reader requires balance diagnostics to be off in 3D.
-    TYPE(balance_accumulator_type) :: diagnostics
+    LOGICAL, INTENT(IN) :: collect_balance
+    TYPE(balance_accumulator_type), INTENT(INOUT) :: diagnostics
 
     !index i from 2nd to 3rd term with a 4th term as step
     ind_ass = (/(i,i=0,Neq*(Npel - 1),Neq)/)
@@ -649,7 +664,7 @@ CONTAINS
         CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),rho_pol_norm(g),divbg,driftg,force(g,:),&
           &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),1.d0,Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
           &ueg(g,:),qeg(g,:),u0eg(g,:,:),Jtor(g),topology_region=topology_region(igpol),&
-          &outward_normal=topology_normal(igpol,:),diagnostics_on=.FALSE.,diagnostics=diagnostics)
+          &outward_normal=topology_normal(igpol,:),diagnostics_on=collect_balance,diagnostics=diagnostics)
       END DO ! END loop in volume Gauss points
     END DO
     CALL do_assembly(Auq,Auu,rhs,ind_ass,ind_asq,iel3)
@@ -915,7 +930,7 @@ CONTAINS
   !***************************************************
   ! Exterior faces computation in 3D
   !***************************************************
-  SUBROUTINE elemental_matrices_faces_ext(iel,ifa,iel2,Xfl,tel,Bfl,psifl,qef,uef,uf,isdir)
+  SUBROUTINE elemental_matrices_faces_ext(iel,ifa,iel2,Xfl,tel,Bfl,psifl,qef,uef,uf,isdir,diagnostics)
     INTEGER,INTENT(IN)                             :: iel,ifa,iel2
     REAL*8,INTENT(IN)         :: Xfl(:,:),tel(:)
     REAL*8,INTENT(IN)         :: Bfl(:,:),psifl(:)
@@ -946,16 +961,25 @@ CONTAINS
     REAL*8                    :: diff_iso_fac(Neq,Neq,Ngfl),diff_ani_fac(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
-    LOGICAL                   :: physical_boundary
-    TYPE(balance_accumulator_type) :: diagnostics
+    INTEGER                   :: face
+    LOGICAL                   :: physical_boundary,collect_balance
+    TYPE(balance_accumulator_type), INTENT(INOUT) :: diagnostics
 
     ind_asf = (/(i,i=0,Neq*(Npfl - 1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Npfl - 1)*Ndim,Neq*Ndim)/)
 
+    face = Mesh%F(iel2,ifa - 1)
     physical_boundary = .TRUE.
 #ifdef PARALL
-    physical_boundary = Mesh%boundaryFlag(Mesh%F(iel2,ifa - 1)-Mesh%Nintfaces) /= 0
+    physical_boundary = Mesh%boundaryFlag(face-Mesh%Nintfaces) /= 0
 #endif
+    collect_balance = diagnostics_on .AND. physical_boundary
+#ifdef PARALL
+    IF (Mesh%ghostFaces(face) /= 0) collect_balance = .FALSE.
+#endif
+    IF (ALLOCATED(Mesh%periodic_faces)) THEN
+      IF (Mesh%periodic_faces(face-Mesh%Nintfaces) /= 0) collect_balance = .FALSE.
+    ENDIF
 
     ! toroidal element size
     htor = tel(Np1Dtor) - tel(1)
@@ -1070,7 +1094,7 @@ CONTAINS
         IF (physical_boundary) THEN
           CALL assemblyExtFacesContribution(iel,isdir,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
                n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),1.d0,NNif,Nif,Nfbn,uefg(g,:),ufg(g,:),qfg(g,:),tau, &
-               topology_region(g),topology_normal(g,:),diagnostics_on=.FALSE.,diagnostics=diagnostics,dtau_du=dtau_du)
+               topology_region(g),topology_normal(g,:),diagnostics_on=collect_balance,diagnostics=diagnostics,dtau_du=dtau_du)
         ELSE
           ! MPI partition faces contribute as interior faces.
           CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
@@ -1149,11 +1173,6 @@ CONTAINS
   !   Loop in elements in 2D
   !************************************
 
-  diagnostics_on = balance_diag%enabled()
-  IF (diagnostics_on) THEN
-    CALL balance_diag%begin_assembly(simpar%refval_density, &
-      &simpar%refval_length,simpar%refval_speed,simpar%refval_mass)
-  ENDIF
   !$OMP PARALLEL DEFAULT(SHARED) &
   !$OMP PRIVATE(iel,ifa,iface,inde,indf,Xel,Xfl,i,qe,qef,ue,uef,uf,u0e,Bel,Bfl,fluxel,omegael,q_cylel,psiel,external_heating_ions_el,external_heating_electrons_el,psifl,q_cylfl,omegafl,isdir,Jtorel,wall_source_totals_el) &
   !$OMP PRIVATE(element_diagnostics_on,face_diagnostics_on,thread_diagnostics) &
@@ -2764,27 +2783,11 @@ ENDIF
     IF (diagnostics_on) THEN
 #ifdef NEUTRAL
 #ifdef TEMPERATURE
-      IF (.NOT. switch%ohmicsrc) Sohmic = 0.d0
       diagnostic_atomic = balance_atomic_volume_type( &
           &ionization_density=niz,recombination_density=nrec, &
           &ionization_rate_coefficient=sigmaviz, &
           &recombination_rate_coefficient=sigmavrec, &
           &charge_exchange_rate_coefficient=sigmavcx)
-      diagnostic_energy = balance_energy_volume_type( &
-          &ion_ionization_factor= &
-            &phys%ionization_ion_energy_fraction*fEiiz, &
-          &ion_recombination_factor=fEirec, &
-          &ion_charge_exchange_factor=fEicx, &
-#ifdef NEUTRALGAMMA
-          &neutral_factor=fEiN, &
-#endif
-          &electron_ionization_loss_coefficient=sigmavEiz, &
-          &electron_recombination_loss_coefficient=sigmavErec, &
-          &recombination_energy=neutral_rt%recombination_energy, &
-          &impurity_cooling_factor=cooling_factor, &
-          &ohmic_heating=Sohmic*Jtor**2, &
-          &parallel_electric_transfer=W*DOT_PRODUCT(Qpr(:,4),b), &
-          &temperature_transfer=s)
 #else
       diagnostic_atomic = balance_atomic_volume_type( &
           &ionization_density=niz,recombination_density=nrec, &
@@ -2795,18 +2798,32 @@ ENDIF
           &charge_exchange_rate_coefficient=4.0808d-15* &
             &simpar%refval_density*simpar%refval_time)
 #endif
-      diagnostic_momentum = balance_momentum_volume_type( &
-#ifdef TEMPERATURE
-          &pressure_divergence=DOT_PRODUCT(GG(2,:),ue), &
-#else
-          &pressure_divergence=phys%a*divb*ue(1), &
-#endif
-          &charge_exchange_factor=fGammacx, &
-          &recombination_factor=fGammarec &
+      diagnostic_momentum%charge_exchange_factor = fGammacx
+      diagnostic_momentum%recombination_factor = fGammarec
 #ifdef NEUTRALGAMMA
-          &,neutral_factor=fGammaN &
+      diagnostic_momentum%neutral_factor = fGammaN
 #endif
-          &)
+#endif
+#ifdef TEMPERATURE
+      diagnostic_momentum%pressure_divergence = DOT_PRODUCT(GG(2,:),ue)
+#ifdef NEUTRAL
+      diagnostic_energy%ion_ionization_factor = phys%ionization_ion_energy_fraction*fEiiz
+      diagnostic_energy%ion_recombination_factor = fEirec
+      diagnostic_energy%ion_charge_exchange_factor = fEicx
+#ifdef NEUTRALGAMMA
+      diagnostic_energy%neutral_factor = fEiN
+#endif
+      diagnostic_energy%electron_ionization_loss_coefficient = sigmavEiz
+      diagnostic_energy%electron_recombination_loss_coefficient = sigmavErec
+      diagnostic_energy%recombination_energy = neutral_rt%recombination_energy
+      diagnostic_energy%impurity_cooling_factor = cooling_factor
+#endif
+      IF (switch%ohmicsrc) diagnostic_energy%ohmic_heating = Sohmic*Jtor**2
+      diagnostic_energy%parallel_electric_transfer = W*DOT_PRODUCT(Qpr(:,4),b)
+      diagnostic_energy%temperature_transfer = s
+#else
+      diagnostic_momentum%pressure_divergence = phys%a*divb*ue(1)
+#endif
       CALL diagnostics%accumulate_volume( &
         &measure=SUM(Ni),state=ue,history=u0e, &
         &time_coefficients=ktis,time_step=time%dt,steady=switch%steady, &
@@ -2816,7 +2833,6 @@ ENDIF
         &,energy=diagnostic_energy &
 #endif
         &)
-#endif
     ENDIF
 
     ! Assembly local matrix
@@ -3806,7 +3822,6 @@ ENDIF
 #endif
 
       IF (diagnostics_on) THEN
-#ifdef NEUTRAL
         diagnostic_perpendicular_normal = n-bn*b
         diagnostic_plasma_face = balance_plasma_face_type( &
              &momentum_split_diffusive_flux=DOT_PRODUCT( &
@@ -3838,7 +3853,6 @@ ENDIF
              &diffusion_iso=diffiso,diffusion_ani=diffani, &
              &element_state=uef,tau=tau, &
              &plasma=diagnostic_plasma_face,neutral=diagnostic_neutral_face)
-#endif
       ENDIF
 
       ! Assembly local matrix

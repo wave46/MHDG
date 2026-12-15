@@ -17,6 +17,8 @@ from tools.convert_equilibrium import convert_equilibria
 
 TIMESTEP = 7.5e-9
 FRAME_TIME = 1.e-8
+TOROIDAL_SPAN = 6.0
+DENSITY = 1.e19
 MESH = """$MeshFormat
 2.2 0 8
 $EndMeshFormat
@@ -43,8 +45,8 @@ def write_parameters(directory):
     template = ROOT / "regression_tests/cases/inputs/param_axisymmetric_3d.txt"
     text = re.sub(r"(?m)^[ \t]*(ME|field_dimensions\([12]\))\s*=.*\n", "", template.read_text())
     settings = {
-        "steady": ".false.", "dt0": f"{TIMESTEP:.17g}", "tmax": "6.0",
-        "nrp": "20", "tNR": "1e-3", "flux_gaussian_width": "0.0", "density": "1e19",
+        "steady": ".false.", "dt0": f"{TIMESTEP:.17g}", "tmax": f"{TOROIDAL_SPAN}",
+        "nrp": "1", "tNR": "1e-3", "flux_gaussian_width": "0.0", "density": f"{DENSITY}", "printint": "0",
     }
     for key, value in settings.items():
         text, count = re.subn(rf"(?m)^([ \t]*{key}\s*=).*$", rf"\g<1> {value}", text)
@@ -53,6 +55,7 @@ def write_parameters(directory):
     text = text.replace(
         "&TIME_LST", f"&TIME_LST\n  time_mode = 'fixed'\n  time_units = 'seconds'\n  t_final = {TIMESTEP:.17g}",
     )
+    text = text.replace("&UTILS_LST", "&UTILS_LST\n  balance_diagnostics_mode = 'detailed'")
     (directory / "param.txt").write_text(text)
 
 
@@ -95,6 +98,11 @@ def check_checkpoint(directory, phi):
         np.testing.assert_allclose(h["magnetic/magnetic_field"][:], expected, rtol=0, atol=5e-14)
         expected_flux = np.tile(.3*r+.2*z+.1*fraction, len(angles))
         np.testing.assert_allclose(h["magnetic/magnetic_flux"][:], expected_flux, rtol=0, atol=5e-14)
+        # The first Newton assembly sees uniform density on the 0.6 x 0.6 rectangle at R=2.3 m.
+        diagnostics = h["diagnostics"]
+        particles = DENSITY * TOROIDAL_SPAN * .6**2 * 2.3
+        np.testing.assert_allclose(diagnostics["equations/n/content"][:], particles, rtol=5e-13, atol=0.)
+        assert diagnostics["physical_boundary_complete"][0]
         for field in ("u", "q", "u_tilde"):
             assert np.all(np.isfinite(h[f"solution/{field}"][:])), field
 
@@ -113,6 +121,7 @@ def main(executable, mode):
                              text=True, capture_output=True, timeout=60)
         if run.returncode != 0:
             raise SystemExit(run.stdout + run.stderr)
+        assert "Balance diagnostics (" not in run.stdout
         check_checkpoint(directory, phi)
     print("Moving 3D field cold check: PASS")
 

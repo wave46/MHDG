@@ -27,10 +27,7 @@ SUBROUTINE READ_input()
        neutral_tn_source_ti, neutral_tn_source_fixed, parse_neutral_tn_source
   USE balance_diagnostics, ONLY: balance_mode_invalid, &
        parse_balance_diagnostics_mode, balance_diagnostics_mode_name, &
-       balance_diag
-#if defined(TOR3D) || !defined(NEUTRAL) || !defined(TEMPERATURE)
-  USE balance_diagnostics, ONLY: balance_mode_off
-#endif
+       balance_diag, balance_mode_off
   IMPLICIT NONE
 
   LOGICAL               :: dd_metis
@@ -564,24 +561,29 @@ SUBROUTINE READ_input()
      PRINT *, 'Allowed values: off, summary, equations, detailed'
      STOP
   ENDIF
+  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
+#if !defined(NGAMMA) || defined(VORTICITY)
+     PRINT *, 'Balance diagnostics require a supported plasma density and parallel momentum model.'
+     STOP 1
+#elif defined(TOR3D) && defined(NEUTRAL)
+     PRINT *, '3D neutral balance diagnostics require qualification of the 3D neutral wall and volume assembly.'
+     STOP 1
+#elif defined(NEUTRAL) && !defined(TEMPERATURE)
+     PRINT *, 'Balance diagnostics for neutral models require plasma temperature equations.'
+     STOP 1
+#elif !defined(TEMPERATURE)
+     IF (logrho) THEN
+        PRINT *, 'Isothermal balance diagnostics require conservative density input (logrho=F).'
+        STOP 1
+     ENDIF
+#endif
 #ifdef TOR3D
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Balance diagnostics are not supported in toroidal 3D builds.'
-     STOP
-  ENDIF
+     IF (npartor /= 1) THEN
+        PRINT *, '3D balance diagnostics require npartor=1.'
+        STOP 1
+     ENDIF
 #endif
-#ifndef NEUTRAL
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Particle balance diagnostics require a neutral model.'
-     STOP
   ENDIF
-#endif
-#ifndef TEMPERATURE
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Particle wall diagnostics require a temperature neutral model.'
-     STOP
-  ENDIF
-#endif
   CALL balance_diag%configure(balance_diagnostics_mode_id)
   IF (ANY(density_chord /= density_chord_unset)) THEN
      IF (ANY(density_chord == density_chord_unset) .OR. ANY(.NOT. ieee_is_finite(density_chord))) THEN

@@ -478,8 +478,12 @@ CONTAINS
 
     IF (.NOT. this%enabled()) RETURN
 
-    particle_content_scale = &
-         2.d0*ACOS(-1.d0)*reference_density*reference_length**3
+#ifdef TOR3D
+    ! The 3D weights already integrate over phi.
+    particle_content_scale = reference_density*reference_length**3
+#else
+    particle_content_scale = 2.d0*ACOS(-1.d0)*reference_density*reference_length**3
+#endif
     particle_rate_scale = &
          particle_content_scale*reference_speed/reference_length
     this%content_scale = 0.d0
