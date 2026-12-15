@@ -505,6 +505,7 @@ CONTAINS
        WRITE (6, *) "Wrong stabilization type: ", numer%stab
        STOP
     ENDIF
+    tau = 0.d0
     tau(1, 1) = tau_aux(1)
     tau(2, 2) = tau_aux(2)
 #ifdef NEUTRAL

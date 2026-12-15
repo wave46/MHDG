@@ -494,7 +494,9 @@ CONTAINS
   !*****************************************
   ! Analytical solution
   !****************************************
-  SUBROUTINE analytical_solution(x, y, u)
+  SUBROUTINE analytical_solution(iel, x, y, u)
+    ! The shared 2D interface passes the element index. NGamma evaluates the state from x and y.
+    INTEGER, INTENT(IN) :: iel
     REAL*8, DIMENSION(:), INTENT(IN)        :: x, y
     REAL*8, DIMENSION(:, :), INTENT(OUT)     :: u
     REAL*8, DIMENSION(SIZE(u, 1), phys%npv)  :: up

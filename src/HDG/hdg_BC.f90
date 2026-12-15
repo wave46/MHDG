@@ -715,9 +715,11 @@ CONTAINS
     
     
 
+#ifdef TEMPERATURE
     IF (switch%import_diffusion_1D) THEN
       CALL add_1D_diff(rho_pol_norm,diff_iso_fac,diff_ani_fac)
     ENDIF
+#endif
 
     IF (switch%transport_1d) THEN
       CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
@@ -884,7 +886,11 @@ CONTAINS
       !****************** Stabilization part******************************
       IF (numer%stab /= stab_prescribed) THEN
         ! Compute tau in the Gauss points
+#ifdef TEMPERATURE
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
+#else
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)
+#endif
       ELSE
         tau_stab=0.
         DO i = 1,Neq
@@ -931,7 +937,11 @@ CONTAINS
       !****************** Stabilization part******************************
       IF (numer%stab /= stab_prescribed) THEN
         ! Compute tau in the Gauss points
+#ifdef TEMPERATURE
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
+#else
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)
+#endif
       ELSE
         tau_stab=0.
         DO i = 1,Neq
@@ -1093,7 +1103,7 @@ CONTAINS
 #ifdef TEMPERATURE
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
-        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),qfg(g,:),b(g,1:2),n_g,iel,1.,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)
 #endif
       ENDIF
       !****************** End stabilization part******************************

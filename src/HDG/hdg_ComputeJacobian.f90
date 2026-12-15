@@ -1509,9 +1509,11 @@ CONTAINS
     CALL setLocalDiff(xy,ueg,diff_iso_vol,diff_ani_vol)
 #endif
 
+#ifdef TEMPERATURE
     IF (switch%import_diffusion_1D) THEN
       CALL add_1D_diff(rho_pol_norm,diff_iso_vol,diff_ani_vol)
     ENDIF
+#endif
 
     IF (switch%transport_1d) THEN
       CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_vol,&
@@ -1843,9 +1845,11 @@ CONTAINS
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
 #endif
 
+#ifdef TEMPERATURE
     IF (switch%import_diffusion_1D) THEN
       CALL add_1D_diff(rho_pol_norm,diff_iso_fac,diff_ani_fac)
     ENDIF
+#endif
 
     IF (switch%transport_1d) THEN
       CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
@@ -1905,7 +1909,7 @@ CONTAINS
 #ifdef TEMPERATURE
           CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g,iel,xyf(g,:),tau,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g,iel,0.,xyf(g,:),tau,diff_iso_tau(:,:,g))
+          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifa,0.d0,xyf(g,:),tau)
 #endif
       END IF
 
@@ -2047,9 +2051,11 @@ CONTAINS
 #endif
 
 
+#ifdef TEMPERATURE
     IF (switch%import_diffusion_1D) THEN
       CALL add_1D_diff(rho_pol_norm,diff_iso_fac,diff_ani_fac)
     ENDIF
+#endif
 
     IF (switch%transport_1d) THEN
       CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
@@ -2111,7 +2117,7 @@ CONTAINS
 #ifdef TEMPERATURE
           CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g,iel,xyf(g,:),tau,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g,iel,isext,xyf(g,:),tau,diff_iso_tau(:,:,g))
+          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifa,isext,xyf(g,:),tau)
 #endif
       END IF
 

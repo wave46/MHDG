@@ -420,11 +420,12 @@ SUBROUTINE READ_input()
      STOP 1
   ENDIF
 
+#ifndef TEMPERATURE
+  IF (transport_1d) ERROR STOP 'Reduced 1D transport requires a temperature model'
+  IF (import_diffusion_1D) ERROR STOP 'import_diffusion_1D requires a temperature model'
+#endif
 #ifdef TOR3D
   IF (transport_1d) THEN
-#ifndef TEMPERATURE
-     ERROR STOP 'Reduced 1D transport in 3D requires a temperature model'
-#endif
      IF (.NOT. axisym .OR. Ripple .OR. RMP) &
           ERROR STOP 'Reduced 1D transport in 3D requires an unperturbed axisymmetric equilibrium'
      IF (npartor /= 1) ERROR STOP 'Reduced 1D transport in 3D requires npartor=1'
