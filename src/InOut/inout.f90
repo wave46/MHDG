@@ -26,6 +26,9 @@ MODULE in_out
   USE magnetic_topology, ONLY: topology_limited, topology_lower_single_null, &
        lcfs_source_wall, lcfs_source_xpoint, magnetic_region_core, &
        magnetic_region_main_sol, magnetic_region_private_flux
+#ifdef TEMPERATURE
+  USE impurity_radiation_model, ONLY: get_impurity_cooling_limits
+#endif
 #if defined(NEUTRAL) && defined(TEMPERATURE)
   USE physics, ONLY: evaluate_neutral_flux_limiter_state
   USE neutral_flux_limiter, ONLY: neutral_flux_limiter_result_t
@@ -1159,6 +1162,9 @@ CONTAINS
     !**********************************************************************
     SUBROUTINE save_simulation_parameters()
       INTEGER(HID_T) :: group_id1, group_id2
+#ifdef TEMPERATURE
+      REAL*8 :: impurity_temperature_limits(2), impurity_log_rate_limits(2)
+#endif
 
       INTEGER(HID_T) :: boundary_group_id
       INTEGER :: tag
@@ -1270,6 +1276,18 @@ CONTAINS
          CALL HDF5_string_array1D_saving(group_id2, phys%impurity_names, 'impurity_names')
          CALL HDF5_array1D_saving(group_id2, phys%impurity_concentrations, phys%n_impurities, &
               &'impurity_concentrations')
+#ifdef TEMPERATURE
+         IF (ALLOCATED(phys%alpha_cooling_factor_impurities)) THEN
+            CALL get_impurity_cooling_limits(impurity_temperature_limits, impurity_log_rate_limits)
+            CALL HDF5_array2D_saving(group_id2, phys%alpha_cooling_factor_impurities, &
+                 &SIZE(phys%alpha_cooling_factor_impurities, 1), phys%n_impurities, &
+                 &'impurity_cooling_coefficients_adim')
+            CALL HDF5_array1D_saving(group_id2, impurity_temperature_limits, 2, &
+                 &'impurity_cooling_temperature_limits_adim')
+            CALL HDF5_array1D_saving(group_id2, impurity_log_rate_limits, 2, &
+                 &'impurity_cooling_log_rate_limits_adim')
+         ENDIF
+#endif
       ENDIF
       CALL HDF5_logical_saving(group_id2, phys%apply_trim, 'apply_trim')
       CALL HDF5_logical_saving(group_id2, phys%recycle_plasma_diffusion, 'recycle_plasma_diffusion')
