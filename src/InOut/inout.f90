@@ -607,6 +607,7 @@ CONTAINS
     
     ! Save mesh related arrays
     CALL HDF5_group_create('mesh', file_id, group_id1, ierr)
+    CALL save_poloidal_reference_element(group_id1)
     ! Save boundary structure
     CALL HDF5_array2D_saving_int(group_id1, Mesh%extfaces, SIZE(Mesh%extfaces, 1), SIZE(Mesh%extfaces, 2), 'extfaces')
     CALL HDF5_array1D_saving_int(group_id1, Mesh%boundaryFlag, SIZE(Mesh%boundaryFlag, 1), 'boundaryFlag')
@@ -736,6 +737,7 @@ CONTAINS
        END IF
 
       CALL HDF5_group_create('mesh', file_id, group_id1, ierr)
+      CALL save_poloidal_reference_element(group_id1)
       CALL HDF5_integer_saving(group_id1,Mesh%Ndim,'Ndim')
       CALL HDF5_integer_saving(group_id1,Mesh%Nno_glob,'Nnodes')
       CALL HDF5_integer_saving(group_id1,Mesh%Nel_glob,'Nelems')
@@ -864,6 +866,38 @@ CONTAINS
     PRINT *, '        '
   ENDIF
   CONTAINS
+
+    SUBROUTINE save_poloidal_reference_element(mesh_group_id)
+      INTEGER(HID_T), INTENT(IN) :: mesh_group_id
+      INTEGER(HID_T) :: reference_id
+      INTEGER :: ierr_local
+
+      CALL HDF5_group_create('reference_element', mesh_group_id, reference_id, ierr_local)
+      CALL HDF5_integer_saving(reference_id, 1, 'schema_version')
+      CALL HDF5_integer_saving(reference_id, refElPol%Ndeg, 'degree')
+
+      CALL HDF5_array2D_saving(reference_id, refElPol%coord2d, refElPol%Nnodes2D, 2, 'nodes')
+      CALL HDF5_array1D_saving(reference_id, refElPol%coord1d, refElPol%Nnodes1D, 'edge_nodes')
+      CALL HDF5_array2D_saving_int(reference_id, refElPol%face_nodes, refElPol%Nfaces, &
+           refElPol%Nfacenodes, 'face_nodes')
+
+      ! The quadrilateral basis rows use a different ordering from gauss_points2D.
+      CALL HDF5_array2D_saving(reference_id, MATMUL(refElPol%N2D, refElPol%coord2d), &
+           refElPol%NGauss2D, 2, 'gauss_points')
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_weights2D, refElPol%NGauss2D, 'gauss_weights')
+      CALL HDF5_array2D_saving(reference_id, refElPol%N2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Nxi2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape_xi')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Neta2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape_eta')
+
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_points1D, refElPol%NGauss1D, 'edge_gauss_points')
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_weights1D, refElPol%NGauss1D, 'edge_gauss_weights')
+      CALL HDF5_array2D_saving(reference_id, refElPol%N1D, refElPol%NGauss1D, refElPol%Nnodes1D, 'edge_shape')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Nxi1D, refElPol%NGauss1D, refElPol%Nnodes1D, 'edge_shape_xi')
+      CALL HDF5_group_close(reference_id, ierr_local)
+    END SUBROUTINE save_poloidal_reference_element
 
     SUBROUTINE save_diagnostics(parent_id, u_values, q_values, connectivity, &
          &magnetic_field)
