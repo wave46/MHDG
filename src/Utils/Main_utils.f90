@@ -1586,6 +1586,9 @@ CONTAINS
     INTEGER :: field_frame
     LOGICAL :: keep_donor
 
+#if defined(TOR3D) && defined(PARALL)
+    IF (MPIvar%ntor /= 1) ERROR STOP '3D remeshing requires npartor=1 with the current mesh decomposition'
+#endif
     IF (PRESENT(status)) status = solver_status_t()
     IF (PRESENT(accepted)) CALL accepted%capture_mesh()
     IF (ALLOCATED(diffusion_checkpoint)) THEN
@@ -1670,8 +1673,13 @@ CONTAINS
     ENDIF
 
     ! Domain decomposition on the new mesh
+#ifdef TOR3D
+    CALL domain_decomposition(write_partitions=.FALSE.)
+    IF (.NOT. ASSOCIATED(Mesh%toroidal)) CALL define_toroidal_discretization()
+#else
     CALL split_mesh(MPIvar%glob_size, 3, .FALSE.)
     CALL mesh_preprocess(ierr)
+#endif
     Mesh%X = Mesh%X*phys%lscale
 
     ! Restart communication
@@ -1679,9 +1687,13 @@ CONTAINS
 
     ! Ghost cells are removed from the mesh and the solution and then the result is gathered over the processes
     CALL gather_mesh(Mesh_prec,  T_glob = T_glob, X_glob = X_glob)
+#ifdef TOR3D
+    CALL gather_solution_3d(Mesh_prec, sol%u_conv, q_in=sol%q_conv, u_glob=u_glob, q_glob=q_glob)
+    CALL transfer%build(T_glob, X_glob, Mesh%T, Mesh%X, toroidal_shape=[refElTor%Nnodes1D,numer%ntor])
+#else
     CALL gather_solution(Mesh_in = Mesh_prec, Nnodesperelem = Mesh_prec%Nnodesperelem, u_in = sol%u_conv, q_in = sol%q_conv, u_glob = u_glob, q_glob = q_glob)
-    ! Project the check-point solution to the new mesh
     CALL transfer%build(T_glob, X_glob, Mesh%T, Mesh%X)
+#endif
     CALL transfer%apply_to_pointers(u_glob, sol%u, q_glob, sol%q)
 
     DEALLOCATE(X_glob,T_glob, u_glob, q_glob)
@@ -1692,7 +1704,12 @@ CONTAINS
     Mesh%X = Mesh%X/phys%lscale
 
     ! Project the check-point solution to the new mesh
+#ifdef TOR3D
+    IF (.NOT. ASSOCIATED(Mesh%toroidal)) CALL define_toroidal_discretization()
+    CALL transfer%build(Mesh_prec%T, Mesh_prec%X, Mesh%T, Mesh%X, toroidal_shape=[refElTor%Nnodes1D,numer%ntor])
+#else
     CALL transfer%build(Mesh_prec%T, Mesh_prec%X, Mesh%T, Mesh%X)
+#endif
     CALL transfer%apply_to_pointers(sol%u_conv, sol%u, sol%q_conv, sol%q)
 
 #endif
@@ -1998,10 +2015,14 @@ CONTAINS
 #endif
 
   SUBROUTINE update_solution_arrays()
-    DEALLOCATE(sol%u_tilde)
-    DEALLOCATE(sol%u_tilde0)
-    ALLOCATE(sol%u_tilde(phys%neq*Mesh%Nfaces*Mesh%Nnodesperface))
-    ALLOCATE(sol%u_tilde0(phys%neq*Mesh%Nfaces*Mesh%Nnodesperface))
+    INTEGER :: trace_size
+
+    trace_size = phys%neq*Mesh%Nfaces*Mesh%Nnodesperface
+#ifdef TOR3D
+    trace_size = phys%neq*numer%ntor*(Mesh%Nfaces*refElTor%Nfl + Mesh%Nelems*refElPol%Nnodes2D)
+#endif
+    DEALLOCATE(sol%u_tilde,sol%u_tilde0)
+    ALLOCATE(sol%u_tilde(trace_size),sol%u_tilde0(trace_size))
     CALL extractFaceSolution()
     sol%u_tilde0 = sol%u_tilde
 
@@ -2507,7 +2528,7 @@ ENDSUBROUTINE update_delta_te
     ENDIF
 
     DEALLOCATE(sol%u0)
-    ALLOCATE(sol%u0(Mesh%Nelems*Mesh%Nnodesperelem*phys%neq,time%tis))
+    ALLOCATE(sol%u0(SIZE(sol%u),time%tis))
     sol%u0 = 0.d0
 
     IF (PRESENT(transfer)) THEN
@@ -2518,11 +2539,19 @@ ENDSUBROUTINE update_delta_te
        Mesh_prec%X = Mesh_prec%X*phys%lscale
 #ifdef PARALL
        CALL gather_mesh(Mesh_in=Mesh_prec, T_glob=T_glob, X_glob=X_glob)
+#ifdef TOR3D
+       CALL local_transfer%build(T_glob, X_glob, Mesh%T, Mesh%X, toroidal_shape=[refElTor%Nnodes1D,numer%ntor])
+#else
        CALL local_transfer%build(T_glob, X_glob, Mesh%T, Mesh%X)
+#endif
        DEALLOCATE(T_glob, X_glob)
        NULLIFY(T_glob, X_glob)
 #else
+#ifdef TOR3D
+       CALL local_transfer%build(Mesh_prec%T, Mesh_prec%X, Mesh%T, Mesh%X, toroidal_shape=[refElTor%Nnodes1D,numer%ntor])
+#else
        CALL local_transfer%build(Mesh_prec%T, Mesh_prec%X, Mesh%T, Mesh%X)
+#endif
 #endif
        Mesh%X = Mesh%X/phys%lscale
        Mesh_prec%X = Mesh_prec%X/phys%lscale
@@ -2541,8 +2570,12 @@ ENDSUBROUTINE update_delta_te
     IF (.NOT. retain_history) time%bdf_start_step = time%ik-1
     DO history_id = 1, n_history
 #ifdef PARALL
+#ifdef TOR3D
+       CALL gather_solution_3d(Mesh_prec, previous_history(:,history_id), u_glob=u_glob)
+#else
        CALL gather_solution(Mesh_in=Mesh_prec, Nnodesperelem=Mesh_prec%Nnodesperelem, &
             u_in=previous_history(:,history_id), u_glob=u_glob)
+#endif
        CALL transfer%apply(u_glob, sol%u0(:,history_id))
        DEALLOCATE(u_glob)
        NULLIFY(u_glob)

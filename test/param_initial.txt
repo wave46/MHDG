@@ -4,6 +4,7 @@
                                         ! .true.  = steady state simulation
     read_gmsh           = .true.	! .true. = mesh is read from msh/mesh file format
     readMeshFromSol     = .false.	! .true. = mesh is read from solution file
+    dd_metis            = .true.       ! Use METIS if available. False selects geometric partitioning.
     set_2d_order	= .false.	! .true. = set the order of the 2d polynomial if not set already 
     order_2d = 8 ! if read_gmsh = .true. and set_2d_order = .true., order of the 2d polynomial
     axisym              = .true.        ! Is it an axisymmetric simulation?
@@ -69,6 +70,7 @@
     transport_model_path = 'transport_model.nml' ! Used when transport_1d = .true.
     impurity_model_path = 'impurity_model.nml'   ! Used when impurity_radiation = .true.
     field_path = 'path/to/equilibrium.h5'        ! Stationary equilibrium or single-file trajectory
+    ! For a stored 3D field, set compute_from_flux = .false.; grid dimensions come from HDF5.
     ! Legacy numbered input: field_0000.h5; the old basename is also accepted.
     field_from_grid = .true.                   ! Rectangular grid; .false. reads values on global mesh nodes
     compute_from_flux = .true.                 ! Reconstruct Br/Bz and Jtor from psi; references set conventions

@@ -1021,8 +1021,10 @@ CONTAINS
 
   SUBROUTINE gather_solution_3d(mesh_in, u_in, q_in, trace_in, u_glob, q_glob, trace_glob)
     TYPE(Mesh_type), INTENT(IN) :: mesh_in
-    REAL*8, INTENT(IN) :: u_in(:), q_in(:), trace_in(:)
-    REAL*8, POINTER, INTENT(OUT) :: u_glob(:), q_glob(:), trace_glob(:)
+    REAL*8, INTENT(IN) :: u_in(:)
+    REAL*8, OPTIONAL, INTENT(IN) :: q_in(:), trace_in(:)
+    REAL*8, POINTER, INTENT(OUT) :: u_glob(:)
+    REAL*8, OPTIONAL, POINTER, INTENT(OUT) :: q_glob(:), trace_glob(:)
     INTEGER, ALLOCATABLE :: u_map(:), q_map(:), trace_map(:)
     LOGICAL, ALLOCATABLE :: owned_u(:), owned_q(:), owned_trace(:)
     INTEGER :: volume_stride, trace_stride, trace_padding
@@ -1037,14 +1039,20 @@ CONTAINS
     cap_dofs = phys%neq * mesh_in%Nnodesperelem
     face_dofs = phys%neq * refElTor%Nfl
     owned_u = RESHAPE(SPREAD(mesh_in%ghostElems == 0, 1, volume_dofs), [SIZE(u_map)])
-    owned_q = RESHAPE(SPREAD(mesh_in%ghostElems == 0, 1, 3 * volume_dofs), [SIZE(q_map)])
-    owned_trace = [RESHAPE(SPREAD(mesh_in%ghostElems == 0, 1, cap_dofs), [mesh_in%Nelems*cap_dofs]), &
-         RESHAPE(SPREAD(mesh_in%ghostFaces(1:mesh_in%ukf) == 0, 1, face_dofs), [mesh_in%ukf*face_dofs])]
-    ! Retain the serial checkpoint allocation for eliminated face entries.
-    trace_padding = numer%ntor * mesh_in%Ndir_glob * face_dofs
     CALL gather_layers(u_in, u_map, owned_u, volume_stride, 0, u_glob)
-    CALL gather_layers(q_in, q_map, owned_q, 3 * volume_stride, 0, q_glob)
-    CALL gather_layers(trace_in, trace_map, owned_trace, trace_stride, trace_padding, trace_glob)
+    IF (PRESENT(q_in) .NEQV. PRESENT(q_glob)) ERROR STOP '3D gather requires both gradient arrays'
+    IF (PRESENT(trace_in) .NEQV. PRESENT(trace_glob)) ERROR STOP '3D gather requires both trace arrays'
+    IF (PRESENT(q_in)) THEN
+       owned_q = RESHAPE(SPREAD(mesh_in%ghostElems == 0, 1, 3 * volume_dofs), [SIZE(q_map)])
+       CALL gather_layers(q_in, q_map, owned_q, 3 * volume_stride, 0, q_glob)
+    ENDIF
+    IF (PRESENT(trace_in)) THEN
+       owned_trace = [RESHAPE(SPREAD(mesh_in%ghostElems == 0, 1, cap_dofs), [mesh_in%Nelems*cap_dofs]), &
+            RESHAPE(SPREAD(mesh_in%ghostFaces(1:mesh_in%ukf) == 0, 1, face_dofs), [mesh_in%ukf*face_dofs])]
+       ! Retain the serial checkpoint allocation for eliminated face entries.
+       trace_padding = numer%ntor * mesh_in%Ndir_glob * face_dofs
+       CALL gather_layers(trace_in, trace_map, owned_trace, trace_stride, trace_padding, trace_glob)
+    ENDIF
   END SUBROUTINE gather_solution_3d
 
   SUBROUTINE gather_layers(values, indices, owned, global_stride, padding, gathered)
@@ -1235,7 +1243,7 @@ CONTAINS
     CALL MPI_Allreduce(MPI_IN_PLACE, B_glob, SIZE(B_glob,1)*SIZE(B_glob,2), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
     CALL MPI_Allreduce(MPI_IN_PLACE, magnetic_flux_glob, SIZE(magnetic_flux_glob,1), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
     IF(PRESENT(magnetic_psi_glob)) CALL MPI_Allreduce(MPI_IN_PLACE, magnetic_psi_glob, SIZE(magnetic_psi_glob,1), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
-    IF(PRESENT(Bperturb_glob)) CALL MPI_Allreduce(MPI_IN_PLACE, Bperturb_glob, SIZE(Bperturb_glob,1), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
+    IF(PRESENT(Bperturb_glob)) CALL MPI_Allreduce(MPI_IN_PLACE, Bperturb_glob, SIZE(Bperturb_glob), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
     IF(PRESENT(Jtor_glob)) CALL MPI_Allreduce(MPI_IN_PLACE, Jtor_glob, SIZE(Jtor_glob,1), MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
 
   ENDSUBROUTINE gather_magnetic_field

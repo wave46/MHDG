@@ -15,7 +15,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 	balance_diagnostics_bc.o \
 	balance_diagnostics_reporting.o balance_diagnostics_output.o
 
-.PHONY : clean check-magnetic-topology check-magnetic-geometry check-transport-region-policy check-transport-taper check-transport-pinch check-transport-relaxation check-neutral-flux-limiter check-neutral-wall-flux check-neutral-wall-input check-neutral-wall-diagnostics check-me-restart
+.PHONY : MHDG clean check-magnetic-topology check-magnetic-geometry check-transport-region-policy check-transport-taper check-transport-pinch check-transport-relaxation check-neutral-flux-limiter check-neutral-wall-flux check-neutral-wall-input check-neutral-wall-diagnostics check-me-restart
 .PHONY : check-transport-band
 .PHONY : check-adaptivity-estimator check-adaptive-transfer-limiter
 .PHONY : check-adaptive-checkpoint
@@ -23,7 +23,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 .PHONY : check-adaptive-element-limit
 .PHONY : check-projection-recovery
 .PHONY : check-divergence-refinement
-.PHONY : check-equilibrium-series
+.PHONY : check-equilibrium-series check-moving-3d-field
 .PHONY : check-linear-solve-status
 .PHONY : check-petsc-coo check-petsc-multigrid
 .PHONY : check-newton-damping
@@ -55,11 +55,6 @@ allseq : MHDG
 default : MHDG
 
 MHDG : MHDG-$(MDL)-$(MODE)-$(DIM)
-	@echo ' '
-	@echo '===================================================='
-	@echo ' Executable done : $<'
-	@echo '===================================================='
-	@echo ' '
 
 Convergence : Convergence-$(MDL)-$(DIM)
 	@echo ' '
@@ -72,6 +67,7 @@ Convergence : Convergence-$(MDL)-$(DIM)
 clean:
 	@echo "Cleaning *.o *.mod *.F"
 	$(RM) *.o *.mod *.smod *.kmo  *.F *.f90 *.F90
+	$(RM) $(METIS_CONFIG_FILE) $(METIS_CONFIG_FILE).tmp
 	$(RM) MHDG-* Convergence *~
 	$(RM) magnetic_topology_check magnetic_geometry_check density_chord_check
 	$(RM) transport_region_policy_check transport_taper_check transport_pinch_check transport_relaxation_check
@@ -286,6 +282,9 @@ check-equilibrium-series : equilibrium_series.o heating_series.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_equilibrium_series.f90 equilibrium_series.o heating_series.o rectangular_series_io.o HDF5_io.o input_files.o prec_const.o -o equilibrium_series_check $(LIB)
 	python3 ../unit_tests/check_equilibrium_series.py ./equilibrium_series_check
 
+check-moving-3d-field : MHDG
+	python3 ../unit_tests/check_moving_3d_field.py ./MHDG-$(MDL)-$(MODE)-$(DIM) $(MODE)
+
 check-me-restart : MHDG
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_me_restart.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o me_restart_check $(LIB)
 	python3 ../unit_tests/check_me_restart.py ./me_restart_check $(MODE)
@@ -349,6 +348,7 @@ check-initial-profile : MHDG
 	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./initial_profile_check
 
 include Make.inc/build_provenance.mk
+include Make.inc/metis.mk
 
 mod_splines.F : $(SDIR)/Spline/mod_splines.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
@@ -648,8 +648,8 @@ endif
 read_input.F : $(SDIR)/InOut/read_input.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o solver_status.o
-	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
+read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o solver_status.o $(METIS_CONFIG_FILE)
+	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $(METIS_DEFINES) $< -o $@
 
 reference_element.F : $(SDIR)/HDG/reference_element.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
@@ -810,8 +810,8 @@ solve_global_system.o : solve_global_system.F solver_status.o globals.o Communic
 domain_decomposition.F : $(SDIR)/MPI_OMP/domain_decomposition.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-domain_decomposition.o : domain_decomposition.F globals.o MPI_OMP.o preprocess.o adaptivity_common.o PrintUtils.o
-	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
+domain_decomposition.o : domain_decomposition.F globals.o MPI_OMP.o preprocess.o adaptivity_common.o PrintUtils.o $(METIS_CONFIG_FILE)
+	$(FC) -c $(FCFLAGS) $(INC) $(METIS_DEFINES) $< -o $@
 
 compute_element_solution.F : $(SDIR)/HDG/compute_element_solution.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
@@ -950,6 +950,12 @@ MHDG-$(MDL)-$(MODE)-$(DIM) : newton_predictor.o solver_status.o equilibrium_seri
 	/bin/cp -f MHDG-$(MDL)-$(MODE)-$(DIM) ../test/
 #	/bin/cp -f MHDG-$(MDL)-$(MODE)-$(DIM) ../test_anal/
 #	/bin/cp -f MHDG-$(MDL)-$(MODE)-$(DIM) ../test_psblas/
+	@echo ' '
+	@echo '===================================================='
+	@echo ' Executable done : $@'
+	$(if $(METIS_BUILD_SUMMARY),@printf ' %s\n' '$(METIS_BUILD_SUMMARY)')
+	@echo '===================================================='
+	@echo ' '
 
 Convergence-$(MDL)-$(DIM) : solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o solve_global_system.o compute_element_solution.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o adaptivity_estimator.o adaptivity_indicator.o mod_splines.o Convergence.o
 	$(FC) $(FCFLAGS) $(OBJS) solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  Postprocess.o $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o  solve_global_system.o compute_element_solution.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o adaptivity_estimator.o adaptivity_indicator.o mod_splines.o Convergence.o -o Convergence-$(MDL)-$(MODE)-$(DIM) $(LIB)

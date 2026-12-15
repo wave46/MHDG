@@ -54,6 +54,45 @@ def numbered_inputs(directory):
                 f["Jtor"] = 1+3*x+4*y+13*time
 
 
+def field_3d_conversion_checks(directory):
+    r, z = np.array([2., 2.2, 2.6, 2.9]), np.array([-1., -.1, .5])
+    phi = np.array([0., 1., 3., 5., 6.])
+    angles, radial, vertical = np.meshgrid(phi, r, z, indexing="ij")
+    shapes = {"Br3D": angles + 2*radial + 3*vertical, "Bz3D": radial - angles,
+              "Bphi3D": 5 + vertical, "flux3D": radial*vertical}
+    frames = []
+    for index, time in enumerate([0., .2]):
+        path = directory / f"field_3d_{index:04d}.h5"
+        with h5py.File(path, "w") as field:
+            field["r2D"], field["z2D"] = np.meshgrid(r, z, indexing="ij")
+            field["phi"], field["time"] = phi, time
+            for name, values in shapes.items():
+                field[name] = values + 7*time
+        frames.append(path)
+    packed = convert_equilibria(frames, directory / "field_3d.h5")
+    with h5py.File(packed) as field:
+        np.testing.assert_array_equal(field["grid/phi"][:], phi)
+        np.testing.assert_array_equal(field["time"][:], [0., .2])
+        np.testing.assert_array_equal(field["equilibrium/Br"][:], [shapes["Br3D"], shapes["Br3D"] + 7*.2])
+        assert "psiSep" not in field["equilibrium"]
+    with h5py.File(frames[1], "r+") as field:
+        field["phi"][1] = 1.1
+    try:
+        convert_equilibria(frames, directory / "field_3d_bad_grid.h5")
+    except ValueError as error:
+        assert "angles differ" in str(error)
+    else:
+        raise AssertionError("Converter accepted changed toroidal coordinates")
+    with h5py.File(frames[0], "r+") as field:
+        del field["time"]
+        field["time"] = [5., 8., 13.]
+    stationary = convert_equilibria(frames[:1], directory / "field_3d_single.h5")
+    with h5py.File(stationary) as field:
+        np.testing.assert_array_equal(field["time"][:], [0.])
+        assert field["equilibrium/Br"].shape == (1, 5, 4, 3)
+    return (packed.name, "3d_field", None, None)
+
+
 def conversion_checks(directory):
     """Use the existing numerical fixtures for Python/Fortran conversion equivalence."""
     fields = [directory / "numbered" / f"field_{index:04d}.h5" for index in range(5)]
@@ -248,6 +287,7 @@ def main():
         cases = [(name, mode, expected, None) for name, mode, expected in cases]
         numbered_inputs(directory / "numbered")
         cases.extend(conversion_checks(directory))
+        cases.append(field_3d_conversion_checks(directory))
         cases.extend(cocos_checks(directory))
         cases.extend(heating_inputs(directory))
         cases.extend([

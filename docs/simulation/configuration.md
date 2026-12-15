@@ -343,6 +343,32 @@ physical checkpoint, if any, plus the logs and namelists from every launch.
 Pending fallbacks retain all files for resume. The seed, accepted steady
 checkpoints and their logs and namelists, and `scan.json` are kept.
 
+## MPI mesh partitioning
+
+`dd_metis` in `SWITCH_LST` defaults to `.true.` for initial mesh partitioning
+and repartitioning after remeshing. MPI builds with METIS use it for 2D
+meshes and the poloidal mesh of a toroidally extruded 3D case. Set `dd_metis`
+to `.false.` to select geometric partitioning. The solver also uses geometric
+partitioning if METIS is unavailable or returns an empty partition. The setting
+has no effect on one MPI rank.
+METIS keeps its cell partitions and assigns them to ranks to reduce the
+estimated peak workload from ghost elements and owned faces.
+
+MPI builds default to `METIS=auto`. The build checks that it can compile
+against `metis.h` and link to METIS, then uses the index width from the
+header. If the check fails, the build warns when it starts and in the final
+executable summary. Use `METIS=yes` to require METIS or `METIS=no` to
+disable it explicitly.
+
+Set `METIS_DIR` to the prefix containing `include/metis.h` and the library
+in `lib` or `lib64`. The automatic check also uses `METIS_HOME`, the PETSc
+installation or build prefix, and the compiler's search paths.
+
+On Pitagora, source `Make.inc/init_vars_libs_pitagora.sh` from `lib/` as
+usual. If the final summary reports geometric partitioning and you want to
+use METIS, load the matching METIS module and set `METIS_DIR` to its prefix
+if the module leaves `METIS_HOME` unset.
+
 ## Linear-solver selection
 
 The selected solver must be available in the executable's build. For PETSc

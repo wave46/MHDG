@@ -128,7 +128,8 @@ run stops. Use `readMeshFromSol = .true.` to resume from a repaired checkpoint.
 
 ## Single-file HDF5 format
 
-The same layout represents fixed and moving equilibria. The shapes below are
+The rectangular R–Z layout represents fixed and moving equilibria. For
+3D field data see [stored 3D magnetic fields](#stored-3d-magnetic-fields). The shapes below are
 those seen from Python/HDF5: `nt` time frames, `nr` radial grid points and `nz`
 vertical grid points.
 
@@ -390,6 +391,33 @@ MPI partitions read the same global file and select nodes through the mesh
 mapping. Separate per-rank equilibrium files are not used. Nodal input
 retains its separate legacy current and frame-reading path.
 
+## Stored 3D magnetic fields
+
+For a stored 3D magnetic field, use `testcase = 54`, `field_from_grid = .true.`
+and `compute_from_flux = .false.` with a 3D build. The reader infers the
+grid dimensions from HDF5. It treats the toroidal angles as samples over one
+full revolution. A stationary file with legacy `Br3D`, `Bz3D`, `Bphi3D`,
+and `flux3D` arrays has shape `(phi,R,Z)`. An auxiliary time vector in
+such a stationary file has no effect on a run.
+
+### 3D time series
+
+A 3D field series contains:
+
+| Dataset | Contents |
+| --- | --- |
+| `time` | Increasing timestamps, in seconds |
+| `grid/phi`, `grid/r`, `grid/z` | Common axes, in radians and metres |
+| `equilibrium/Br`, `equilibrium/Bz`, `equilibrium/Bphi` | Stored components in tesla, in HDF5 order `(time,phi,R,Z)` |
+| `equilibrium/psi` | Raw flux on the same grid, in the input's convention |
+
+With explicit physical stepping, a numbered stem or `_0000.h5` anchor also
+selects contiguous numbered 3D snapshots. Each snapshot supplies one
+scalar `time`, with the same spatial axes and datasets as a stationary file.
+If an older deck uses the legacy numbered clock with `ME = .true.` and
+`steady = .false.`, each numbered snapshot also supplies scalar `dt`.
+Surface-dependent physics still requires magnetic surface data.
+
 ## Converting legacy files
 
 The [converter](../../tools/convert_equilibrium.py) needs Python with NumPy
@@ -417,6 +445,10 @@ reconstruct, retime or regrid the equilibrium. All frames, including separate
 current files, must share identical rectangular coordinates to fit the
 single-file layout. A legacy current file on another grid needs regridding
 outside this converter.
+
+The same tool can pack numbered 3D snapshots with matching `phi`, R,
+and Z axes. Omit `--jtor` for 3D input. A stationary 3D field file
+produces one frame at time zero.
 
 Moving frames require increasing finite timestamps and matching paired-current
 timestamps. For one stationary field without a timestamp, the stored time is

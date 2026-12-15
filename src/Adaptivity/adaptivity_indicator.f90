@@ -159,19 +159,51 @@ CONTAINS
   ENDSUBROUTINE check_oscillations
 
   SUBROUTINE find_coeff_shock_capturing_adapt(thresh, eps, invV, oscillations)
-    USE physics, ONLY: cons2phys, cons2phys_gradients
     REAL*8, INTENT(IN)            :: thresh
     REAL*8, INTENT(OUT)           :: eps(:)
     REAL*8, OPTIONAL, INTENT(OUT) :: oscillations(:)
     REAL*8, INTENT(IN)            :: invV(refElPol%Nnodes2D, refElPol%Nnodes2D)
-    INTEGER*4                     :: Ndim, Neq, Nel, Np, Npm1, i, j, counter1, first_u, first_q, start, ending
+#ifdef TOR3D
+    REAL*8, POINTER :: u(:,:,:,:,:), q(:,:,:,:,:,:)
+    REAL*8 :: plane_eps(SIZE(eps)), plane_scores(SIZE(eps))
+    INTEGER :: sector, plane, pol_nodes, tor_nodes, cells, ndim, plane_values
+
+    pol_nodes = refElPol%Nnodes2D
+    tor_nodes = refElTor%Nnodes1D
+    cells = Mesh%Nelems
+    ndim = Mesh%ndim+1
+    plane_values = phys%neq*pol_nodes*cells
+    u(1:phys%neq,1:pol_nodes,1:tor_nodes,1:cells,1:numer%ntor) => sol%u
+    q(1:ndim,1:phys%neq,1:pol_nodes,1:tor_nodes,1:cells,1:numer%ntor) => sol%q
+    eps = 0.d0
+    IF (PRESENT(oscillations)) oscillations = -100.d0
+    DO sector = 1, numer%ntor
+       DO plane = 1, tor_nodes
+          CALL mark_poloidal_plane(thresh, invV, ndim, &
+               RESHAPE(u(:,:,plane,:,sector), [plane_values]), &
+               RESHAPE(q(:,:,:,plane,:,sector), [ndim*plane_values]), plane_eps, plane_scores)
+          eps = MAX(eps,plane_eps)
+          IF (PRESENT(oscillations)) oscillations = MAX(oscillations,plane_scores)
+       ENDDO
+    ENDDO
+#else
+    CALL mark_poloidal_plane(thresh,invV,Mesh%ndim,sol%u,sol%q,eps,oscillations)
+#endif
+  END SUBROUTINE find_coeff_shock_capturing_adapt
+
+  SUBROUTINE mark_poloidal_plane(thresh, invV, Ndim, u, q, eps, oscillations)
+    USE physics, ONLY: cons2phys, cons2phys_gradients
+    INTEGER, INTENT(IN) :: Ndim
+    REAL*8, INTENT(IN) :: thresh, invV(:,:), u(:), q(:)
+    REAL*8, INTENT(OUT) :: eps(:)
+    REAL*8, OPTIONAL, INTENT(OUT) :: oscillations(:)
+    INTEGER*4                     :: Neq, Nel, Np, Npm1, i, j, counter1, first_u, first_q, start, ending
     REAL*8                        :: modal_energy, score, s0
     REAL*8, ALLOCATABLE           :: up(:, :),grad_mag(:, :), udet(:)
     REAL*8, ALLOCATABLE           :: um(:, :)
     REAL*8, PARAMETER             :: tol = 1e-12
-    REAL*8                        :: grad(Mesh%ndim,phys%npv)
+    REAL*8                        :: grad(Ndim,phys%npv)
 
-    Ndim = Mesh%ndim
     Neq = phys%Neq
     Nel = Mesh%Nelems
     Np = refElPol%Nnodes2D
@@ -185,7 +217,7 @@ CONTAINS
     Npm1 = refElPol%Ndeg*(refElPol%Ndeg + 1)/2
     s0 = LOG10(1./refElPol%Ndeg**4)
 
-    CALL cons2phys(TRANSPOSE(RESHAPE(sol%u, (/neq, Nel*Np/))), up)
+    CALL cons2phys(TRANSPOSE(RESHAPE(u, (/neq, Nel*Np/))), up)
 
     IF(adapt%quant_ind .EQ. 1) THEN
        start = 1
@@ -207,8 +239,8 @@ CONTAINS
        DO i=1,Nel*Np
           first_u = (i-1)*Neq
           first_q = first_u*Ndim
-          CALL cons2phys_gradients(sol%u(first_u+1:first_u+Neq),up(i,:), &
-               RESHAPE(sol%q(first_q+1:first_q+Ndim*Neq),[Ndim,Neq]),grad)
+          CALL cons2phys_gradients(u(first_u+1:first_u+Neq),up(i,:), &
+               RESHAPE(q(first_q+1:first_q+Ndim*Neq),[Ndim,Neq]),grad)
           DO j=1,SIZE(adapt%n_quant_ind)
              grad_mag(i,j) = NORM2(grad(:,adapt%n_quant_ind(j)))
           END DO
@@ -240,6 +272,6 @@ CONTAINS
     ENDDO
 
     DEALLOCATE (up, udet, um)
-  END SUBROUTINE find_coeff_shock_capturing_adapt
+  END SUBROUTINE mark_poloidal_plane
 
 ENDMODULE adaptivity_indicator_module
