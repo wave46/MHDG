@@ -26,9 +26,15 @@ MODULE in_out
   USE magnetic_topology, ONLY: topology_limited, topology_lower_single_null, &
        lcfs_source_wall, lcfs_source_xpoint, magnetic_region_core, &
        magnetic_region_main_sol, magnetic_region_private_flux
+#ifdef TEMPERATURE
+  USE impurity_radiation_model, ONLY: get_impurity_cooling_limits
+#endif
 #if defined(NEUTRAL) && defined(TEMPERATURE)
   USE physics, ONLY: evaluate_neutral_flux_limiter_state
   USE neutral_flux_limiter, ONLY: neutral_flux_limiter_result_t
+#endif
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+  USE physics, ONLY: neutral_rt, neutral_ne_floor, neutral_rydberg_energy_phys
 #endif
 
   IMPLICIT NONE
@@ -607,6 +613,7 @@ CONTAINS
     
     ! Save mesh related arrays
     CALL HDF5_group_create('mesh', file_id, group_id1, ierr)
+    CALL save_poloidal_reference_element(group_id1)
     ! Save boundary structure
     CALL HDF5_array2D_saving_int(group_id1, Mesh%extfaces, SIZE(Mesh%extfaces, 1), SIZE(Mesh%extfaces, 2), 'extfaces')
     CALL HDF5_array1D_saving_int(group_id1, Mesh%boundaryFlag, SIZE(Mesh%boundaryFlag, 1), 'boundaryFlag')
@@ -736,6 +743,7 @@ CONTAINS
        END IF
 
       CALL HDF5_group_create('mesh', file_id, group_id1, ierr)
+      CALL save_poloidal_reference_element(group_id1)
       CALL HDF5_integer_saving(group_id1,Mesh%Ndim,'Ndim')
       CALL HDF5_integer_saving(group_id1,Mesh%Nno_glob,'Nnodes')
       CALL HDF5_integer_saving(group_id1,Mesh%Nel_glob,'Nelems')
@@ -864,6 +872,38 @@ CONTAINS
     PRINT *, '        '
   ENDIF
   CONTAINS
+
+    SUBROUTINE save_poloidal_reference_element(mesh_group_id)
+      INTEGER(HID_T), INTENT(IN) :: mesh_group_id
+      INTEGER(HID_T) :: reference_id
+      INTEGER :: ierr_local
+
+      CALL HDF5_group_create('reference_element', mesh_group_id, reference_id, ierr_local)
+      CALL HDF5_integer_saving(reference_id, 1, 'schema_version')
+      CALL HDF5_integer_saving(reference_id, refElPol%Ndeg, 'degree')
+
+      CALL HDF5_array2D_saving(reference_id, refElPol%coord2d, refElPol%Nnodes2D, 2, 'nodes')
+      CALL HDF5_array1D_saving(reference_id, refElPol%coord1d, refElPol%Nnodes1D, 'edge_nodes')
+      CALL HDF5_array2D_saving_int(reference_id, refElPol%face_nodes, refElPol%Nfaces, &
+           refElPol%Nfacenodes, 'face_nodes')
+
+      ! The quadrilateral basis rows use a different ordering from gauss_points2D.
+      CALL HDF5_array2D_saving(reference_id, MATMUL(refElPol%N2D, refElPol%coord2d), &
+           refElPol%NGauss2D, 2, 'gauss_points')
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_weights2D, refElPol%NGauss2D, 'gauss_weights')
+      CALL HDF5_array2D_saving(reference_id, refElPol%N2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Nxi2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape_xi')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Neta2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape_eta')
+
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_points1D, refElPol%NGauss1D, 'edge_gauss_points')
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_weights1D, refElPol%NGauss1D, 'edge_gauss_weights')
+      CALL HDF5_array2D_saving(reference_id, refElPol%N1D, refElPol%NGauss1D, refElPol%Nnodes1D, 'edge_shape')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Nxi1D, refElPol%NGauss1D, refElPol%Nnodes1D, 'edge_shape_xi')
+      CALL HDF5_group_close(reference_id, ierr_local)
+    END SUBROUTINE save_poloidal_reference_element
 
     SUBROUTINE save_diagnostics(parent_id, u_values, q_values, connectivity, &
          &magnetic_field)
@@ -1125,6 +1165,9 @@ CONTAINS
     !**********************************************************************
     SUBROUTINE save_simulation_parameters()
       INTEGER(HID_T) :: group_id1, group_id2
+#ifdef TEMPERATURE
+      REAL*8 :: impurity_temperature_limits(2), impurity_log_rate_limits(2)
+#endif
 
       INTEGER(HID_T) :: boundary_group_id
       INTEGER :: tag
@@ -1185,6 +1228,9 @@ CONTAINS
 
       ! Create physics parameters group
       CALL HDF5_group_create('physics', group_id1, group_id2, ierr)
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+      CALL save_hydrogen_rates(group_id2)
+#endif
       IF (phys%initial_state%active) &
            CALL save_prescribed_state(group_id2, 'initial_state', phys%initial_state, phys%initial_flux_gaussian_width)
       IF (ANY(phys%weak_boundary_state%active)) THEN
@@ -1236,6 +1282,18 @@ CONTAINS
          CALL HDF5_string_array1D_saving(group_id2, phys%impurity_names, 'impurity_names')
          CALL HDF5_array1D_saving(group_id2, phys%impurity_concentrations, phys%n_impurities, &
               &'impurity_concentrations')
+#ifdef TEMPERATURE
+         IF (ALLOCATED(phys%alpha_cooling_factor_impurities)) THEN
+            CALL get_impurity_cooling_limits(impurity_temperature_limits, impurity_log_rate_limits)
+            CALL HDF5_array2D_saving(group_id2, phys%alpha_cooling_factor_impurities, &
+                 &SIZE(phys%alpha_cooling_factor_impurities, 1), phys%n_impurities, &
+                 &'impurity_cooling_coefficients_adim')
+            CALL HDF5_array1D_saving(group_id2, impurity_temperature_limits, 2, &
+                 &'impurity_cooling_temperature_limits_adim')
+            CALL HDF5_array1D_saving(group_id2, impurity_log_rate_limits, 2, &
+                 &'impurity_cooling_log_rate_limits_adim')
+         ENDIF
+#endif
       ENDIF
       CALL HDF5_logical_saving(group_id2, phys%apply_trim, 'apply_trim')
       CALL HDF5_logical_saving(group_id2, phys%recycle_plasma_diffusion, 'recycle_plasma_diffusion')
@@ -1431,6 +1489,44 @@ CONTAINS
 
 
     ENDSUBROUTINE save_simulation_parameters
+
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+    SUBROUTINE save_hydrogen_rates(parent_id)
+      INTEGER(HID_T), INTENT(IN) :: parent_id
+      INTEGER(HID_T) :: rates_id
+      INTEGER :: ierr_local
+
+      CALL HDF5_group_create('hydrogen_rates', parent_id, rates_id, ierr_local)
+      CALL HDF5_integer_saving(rates_id, 1, 'schema_version')
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.5JH', 'ionization_model')
+#ifdef THREEBODYREC
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.8JH', 'recombination_model')
+#else
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.8a', 'recombination_model')
+#endif
+#ifdef THERMALCX
+      CALL HDF5_string_saving(rates_id, 'OpenADAS thermal', 'charge_exchange_model')
+#else
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 3.1.8 FJ', 'charge_exchange_model')
+#endif
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_iz, 9, 9, 'ionization_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_rec, 9, 9, 'recombination_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_energy_iz, 9, 9, 'ionization_energy_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_energy_rec, 9, 9, 'recombination_energy_coefficients_adim')
+      CALL HDF5_array1D_saving(rates_id, phys%alpha_cx, SIZE(phys%alpha_cx), 'charge_exchange_coefficients_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_te_min, neutral_rt%eirene_te_max], 2, &
+           &'electron_temperature_limits_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_ti_min, neutral_rt%eirene_ti_max], 2, &
+           &'ion_temperature_limits_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_ne_min, neutral_rt%eirene_ne_max], 2, 'density_limits_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%te_floor, 'electron_temperature_fallback_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%ti_floor, 'ion_temperature_floor_adim')
+      CALL HDF5_real_saving(rates_id, neutral_ne_floor, 'density_fallback_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%state_tol, 'state_tolerance_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rydberg_energy_phys, 'recombination_energy_ev')
+      CALL HDF5_group_close(rates_id, ierr_local)
+    END SUBROUTINE save_hydrogen_rates
+#endif
 
     SUBROUTINE save_prescribed_state(parent_id, name, state, flux_gaussian_width)
       INTEGER(HID_T), INTENT(IN) :: parent_id
