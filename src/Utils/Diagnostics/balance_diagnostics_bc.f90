@@ -54,18 +54,18 @@ CONTAINS
          &gradient,normal,magnetic_direction,magnetic_normal,tau, &
          &diffusion_iso,diffusion_ani,pinch_matrix,density_diffusion,plasma, &
          &integration_weight)
-    recycled_density_diffusion = 0.d0
-    IF (PRESENT(recycle_plasma_diffusion)) THEN
-       IF (recycle_plasma_diffusion) recycled_density_diffusion = density_diffusion
+    IF (neutral_equation > 0) THEN
+       recycled_density_diffusion = 0.d0
+       IF (PRESENT(recycle_plasma_diffusion)) THEN
+          IF (recycle_plasma_diffusion) recycled_density_diffusion = density_diffusion
+       ENDIF
+       CALL accumulate_neutral_bc(this,neutral_equation, &
+            &trace_state,exterior_state,gradient,normal,magnetic_direction, &
+            &magnetic_normal,tau,diffusion_iso,diffusion_ani,pinch_matrix, &
+            &recycled_density_diffusion,recycling_coefficient,puff_source,pump_coefficient, &
+            &neutral_wall_absorption,neutral_perpendicular_diffusion,integration_weight, &
+            &neutral_pressure_vector,neutral_momentum_equation)
     ENDIF
-    CALL accumulate_neutral_bc(this,neutral_equation, &
-         &trace_state,exterior_state,gradient,normal,magnetic_direction, &
-         &magnetic_normal, &
-         &tau,diffusion_iso,diffusion_ani,pinch_matrix, &
-         &recycled_density_diffusion,recycling_coefficient,puff_source,pump_coefficient, &
-         &neutral_wall_absorption, &
-         &neutral_perpendicular_diffusion,integration_weight, &
-         &neutral_pressure_vector,neutral_momentum_equation)
   END SUBROUTINE accumulate_bc
 
   SUBROUTINE accumulate_plasma_bc(this, state, &
@@ -84,47 +84,28 @@ CONTAINS
     target = exterior_state
     target(equation_nu) = plasma%momentum_target
 
-    CALL accumulate_plasma_physical_fluxes(this,state, &
-         &normal,magnetic_normal,pinch_matrix,plasma,integration_weight)
-    CALL accumulate_density_closure(this,state,target,tau, &
+    CALL accumulate_density_bc(this,state,target,normal,magnetic_normal,pinch_matrix,tau, &
          &density_diffusion,integration_weight*this%rate_scale(equation_n))
     CALL accumulate_momentum_closure(this,state,target,gradient,normal, &
          &magnetic_direction,magnetic_normal,tau,diffusion_iso,diffusion_ani, &
          &plasma%momentum_split_diffusive_flux,plasma%momentum_diffusion_factor, &
          &integration_weight*this%rate_scale(equation_nu))
-    CALL accumulate_energy_closure(this,equation_nEi,state,target,gradient, &
-         &normal, &
-         &magnetic_direction,magnetic_normal,tau,diffusion_iso,diffusion_ani, &
-         &plasma%ion_energy_split_diffusive_flux, &
-         &plasma%ion_parallel_conductive_flux,plasma%ion_sheath_coefficient, &
-         &integration_weight*this%rate_scale(equation_nEi))
-    CALL accumulate_energy_closure(this,equation_nEe,state,target,gradient, &
-         &normal, &
-         &magnetic_direction,magnetic_normal,tau,diffusion_iso,diffusion_ani, &
-         &plasma%electron_energy_split_diffusive_flux, &
-         &plasma%electron_parallel_conductive_flux, &
-         &plasma%electron_sheath_coefficient, &
-         &integration_weight*this%rate_scale(equation_nEe))
+    IF (has_energy_equations) CALL accumulate_energy_bc(this,state,target,gradient,normal, &
+         &magnetic_direction,magnetic_normal,tau,diffusion_iso,diffusion_ani,pinch_matrix,plasma,integration_weight)
   END SUBROUTINE accumulate_plasma_bc
 
-  SUBROUTINE accumulate_plasma_physical_fluxes(this, &
-       &state, normal, magnetic_normal, pinch_matrix, plasma, &
-       &integration_weight)
+  SUBROUTINE accumulate_energy_bc(this, state, target, gradient, normal, magnetic_direction, &
+       &magnetic_normal, tau, diffusion_iso, diffusion_ani, pinch_matrix, plasma, integration_weight)
     CLASS(balance_accumulator_type), INTENT(INOUT) :: this
-    REAL*8, INTENT(IN) :: state(:), normal(:), magnetic_normal
-    REAL*8, INTENT(IN) :: pinch_matrix(:,:)
+    REAL*8, INTENT(IN) :: state(:), target(:), gradient(:,:), normal(:), magnetic_direction(:), magnetic_normal
+    REAL*8, INTENT(IN) :: tau(:,:), diffusion_iso(:,:), diffusion_ani(:,:), pinch_matrix(:,:)
     TYPE(balance_plasma_bc_type), INTENT(IN) :: plasma
     REAL*8, INTENT(IN) :: integration_weight
-    REAL*8 :: density_parallel, density_pinch
     REAL*8 :: ion_sheath, electron_sheath, ion_pinch, electron_pinch
-    REAL*8 :: density_scale, ion_scale, electron_scale
+    REAL*8 :: ion_scale, electron_scale
 
-    density_scale = integration_weight*this%rate_scale(equation_n)
     ion_scale = integration_weight*this%rate_scale(equation_nEi)
     electron_scale = integration_weight*this%rate_scale(equation_nEe)
-    density_parallel = -state(equation_nu)*magnetic_normal*density_scale
-    density_pinch = -state(equation_n)* &
-         &DOT_PRODUCT(pinch_matrix(equation_n,:),normal)*density_scale
     ion_pinch = -state(equation_nEi)* &
          &DOT_PRODUCT(pinch_matrix(equation_nEi,:),normal)*ion_scale
     electron_pinch = -state(equation_nEe)* &
@@ -134,10 +115,6 @@ CONTAINS
     electron_sheath = -electron_sheath_flux(state, &
          &plasma%electron_sheath_coefficient)*magnetic_normal*electron_scale
 
-    CALL add_bc_value(this,equation_n,term_boundary_physical_inward, &
-         &density_parallel+density_pinch)
-    CALL add_bc_value(this,equation_n,term_parallel,density_parallel)
-    CALL add_bc_value(this,equation_n,term_pinch,density_pinch)
     CALL add_bc_value(this,equation_nEi,term_boundary_physical_inward, &
          &ion_sheath+ion_pinch)
     CALL add_bc_value(this,equation_nEi,term_sheath,ion_sheath)
@@ -146,7 +123,15 @@ CONTAINS
          &electron_sheath+electron_pinch)
     CALL add_bc_value(this,equation_nEe,term_sheath,electron_sheath)
     CALL add_bc_value(this,equation_nEe,term_pinch,electron_pinch)
-  END SUBROUTINE accumulate_plasma_physical_fluxes
+    CALL accumulate_energy_closure(this,equation_nEi,state,target,gradient,normal, &
+         &magnetic_direction,magnetic_normal,tau,diffusion_iso,diffusion_ani, &
+         &plasma%ion_energy_split_diffusive_flux, &
+         &plasma%ion_parallel_conductive_flux,plasma%ion_sheath_coefficient,ion_scale)
+    CALL accumulate_energy_closure(this,equation_nEe,state,target,gradient,normal, &
+         &magnetic_direction,magnetic_normal,tau,diffusion_iso,diffusion_ani, &
+         &plasma%electron_energy_split_diffusive_flux, &
+         &plasma%electron_parallel_conductive_flux,plasma%electron_sheath_coefficient,electron_scale)
+  END SUBROUTINE accumulate_energy_bc
 
   REAL*8 FUNCTION ion_sheath_flux(state, sheath_coefficient) RESULT(flux)
     REAL*8, INTENT(IN) :: state(:), sheath_coefficient
@@ -166,18 +151,23 @@ CONTAINS
          &state(equation_nEe)/state(equation_n)
   END FUNCTION electron_sheath_flux
 
-  SUBROUTINE accumulate_density_closure(this, state, exterior_state, &
-       &tau, diffusion, coefficient)
+  SUBROUTINE accumulate_density_bc(this, state, exterior_state, normal, magnetic_normal, &
+       &pinch_matrix, tau, diffusion, coefficient)
     CLASS(balance_accumulator_type), INTENT(INOUT) :: this
-    REAL*8, INTENT(IN) :: state(:), exterior_state(:), tau(:,:)
+    REAL*8, INTENT(IN) :: state(:), exterior_state(:), normal(:), magnetic_normal, pinch_matrix(:,:), tau(:,:)
     REAL*8, INTENT(IN) :: diffusion, coefficient
-    REAL*8 :: stabilization
+    REAL*8 :: parallel_flux, pinch, stabilization
 
+    parallel_flux = -state(equation_nu)*magnetic_normal*coefficient
+    pinch = -state(equation_n)*DOT_PRODUCT(pinch_matrix(equation_n,:),normal)*coefficient
+    CALL add_bc_value(this,equation_n,term_boundary_physical_inward,parallel_flux+pinch)
+    CALL add_bc_value(this,equation_n,term_parallel,parallel_flux)
+    CALL add_bc_value(this,equation_n,term_pinch,pinch)
     stabilization = DOT_PRODUCT(tau(equation_n,:),state-exterior_state)
     CALL add_bc_value(this,equation_n,term_diffusion,diffusion*coefficient)
     CALL add_bc_value(this,equation_n,term_tau_stabilization_inward, &
          &stabilization*coefficient)
-  END SUBROUTINE accumulate_density_closure
+  END SUBROUTINE accumulate_density_bc
 
   SUBROUTINE accumulate_momentum_closure(this, state, target, gradient, normal, &
        &magnetic_direction, magnetic_normal, tau, diffusion_iso, &

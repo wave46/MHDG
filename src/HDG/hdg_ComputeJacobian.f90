@@ -3812,7 +3812,6 @@ ENDIF
              &momentum_split_diffusive_flux=DOT_PRODUCT( &
              &MATMUL(Qpr,W2),diagnostic_perpendicular_normal))
 #ifdef TEMPERATURE
-        diagnostic_plasma_face%energy_enabled = .TRUE.
         diagnostic_plasma_face%ion_energy_split_diffusive_flux = &
              &DOT_PRODUCT(MATMUL(Qpr,W3),diagnostic_perpendicular_normal)
         diagnostic_plasma_face%electron_energy_split_diffusive_flux = &
@@ -3822,7 +3821,7 @@ ENDIF
         diagnostic_plasma_face%electron_parallel_conductive_flux = &
              &heat_flux%electron_heat_flux%diffusive_flux
 #endif
-        diagnostic_neutral_face = balance_neutral_face_type()
+        diagnostic_neutral_face = balance_neutral_face_type(state_index=inn)
 #ifdef NEUTRALP
         diagnostic_neutral_pressure_normal = n
         IF (switch%neutral_perpendicular_diffusion) &
