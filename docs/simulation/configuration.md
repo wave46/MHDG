@@ -348,8 +348,9 @@ checkpoints and their logs and namelists, and `scan.json` are kept.
 `dd_metis` in `SWITCH_LST` defaults to `.true.` for initial mesh partitioning
 and repartitioning after remeshing. MPI builds with METIS use it for 2D
 meshes and the poloidal mesh of a toroidally extruded 3D case. Set `dd_metis`
-to `.false.` to select geometric partitioning. Builds without METIS choose
-geometric partitioning automatically. The setting has no effect on one MPI rank.
+to `.false.` to select geometric partitioning. The solver also uses geometric
+partitioning if METIS is unavailable or returns an empty partition. The setting
+has no effect on one MPI rank.
 METIS keeps its cell partitions and assigns them to ranks to reduce the
 estimated peak workload from ghost elements and owned faces.
 

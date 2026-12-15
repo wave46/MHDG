@@ -50,7 +50,6 @@ def write_parameters(directory):
         text, count = re.subn(rf"(?m)^([ \t]*{key}\s*=).*$", rf"\g<1> {value}", text)
         if count != 1:
             raise ValueError(f"Expected one {key} in {template}")
-    text = text.replace("&SWITCH_LST", "&SWITCH_LST\n  dd_metis = .false.")
     text = text.replace(
         "&TIME_LST", f"&TIME_LST\n  time_mode = 'fixed'\n  time_units = 'seconds'\n  t_final = {TIMESTEP:.17g}",
     )

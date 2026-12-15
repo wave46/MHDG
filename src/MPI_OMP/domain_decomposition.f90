@@ -13,9 +13,10 @@ CONTAINS
 
 
 #ifdef WITH_METIS
-  SUBROUTINE partition_with_metis(ndiv, interior_faces, element_partition)
+  SUBROUTINE partition_with_metis(ndiv, interior_faces, element_partition, partition_found)
     INTEGER, INTENT(IN) :: ndiv, interior_faces(:,:)
     INTEGER, INTENT(OUT) :: element_partition(:)
+    LOGICAL, INTENT(OUT) :: partition_found
     INTEGER :: ierr, elements, element, counts(ndiv), status
 
     elements = SIZE(element_partition)
@@ -30,16 +31,18 @@ CONTAINS
        DO element = 1, elements
           counts(element_partition(element)) = counts(element_partition(element)) + 1
        ENDDO
-       IF (ANY(counts == 0)) THEN
-          WRITE(*,*) 'METIS partitioning returned an empty partition'
-          CALL MPI_ABORT(MPI_COMM_WORLD, 1, ierr)
+       partition_found = ALL(counts > 0)
+       IF (partition_found) THEN
+          CALL relabel_metis_partitions(element_partition, counts, interior_faces, Mesh%extfaces, Mesh%F)
+          IF (utils%printint > 0) WRITE(*,'(A,I0,A,I0,A,I0,A,I0)') 'METIS partitioning: ', ndiv, &
+               ' ranks, cut faces ', COUNT(element_partition(interior_faces(:,1)) /= element_partition(interior_faces(:,3))), &
+               ', owned element range ', MINVAL(counts), ' to ', MAXVAL(counts)
+       ELSEIF (utils%printint > 0) THEN
+          WRITE(*,'(A)') 'WARNING: METIS returned an empty partition. Using geometric partitioning.'
        ENDIF
-       CALL relabel_metis_partitions(element_partition, counts, interior_faces, Mesh%extfaces, Mesh%F)
-       IF (utils%printint > 0) WRITE(*,'(A,I0,A,I0,A,I0,A,I0)') 'METIS partitioning: ', ndiv, &
-            ' ranks, cut faces ', COUNT(element_partition(interior_faces(:,1)) /= element_partition(interior_faces(:,3))), &
-            ', owned element range ', MINVAL(counts), ' to ', MAXVAL(counts)
     ENDIF
-    CALL MPI_BCAST(element_partition, elements, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+    CALL MPI_BCAST(partition_found, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+    IF (partition_found) CALL MPI_BCAST(element_partition, elements, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   END SUBROUTINE partition_with_metis
 
   SUBROUTINE metis_graph_partition(ndiv, interior_faces, element_partition, status)
@@ -335,8 +338,7 @@ CONTAINS
     ALLOCATE(ind(Nelems), element_partition(Nelems))
     use_metis = .FALSE.
 #ifdef WITH_METIS
-    use_metis = switch%dd_metis .AND. nDiv > 1
-    IF (use_metis) CALL partition_with_metis(nDiv, intfaces_glob, element_partition)
+    IF (switch%dd_metis .AND. nDiv > 1) CALL partition_with_metis(nDiv, intfaces_glob, element_partition, use_metis)
 #endif
 
     ! keep on rotating the mesh if no good partition is found
