@@ -1,9 +1,10 @@
 # Absolute and incremental Newton formulations
 
 In `NUMER_LST`, `newton_formulation='absolute'` (default) or `'incremental'`
-selects the linear unknown in the main `MHDG` driver. Incremental solves are
-supported for 2D temperature builds. The manufactured-solution `Convergence`
-driver requires `absolute`.
+selects the linear unknown in the main `MHDG` driver. Incremental solves use
+the equations assembled by the selected model in 2D and in toroidal 3D with
+`npartor = 1`.
+The manufactured-solution `Convergence` driver requires `absolute`.
 
 For the complete current state $X_k=(U_k,Q_k,\widehat U_k)$ and the assembled
 tangent $J_k$, the equivalent systems are
@@ -85,13 +86,15 @@ X_{k+1}=X_k+\lambda\Delta X.
 
 A failed solve or nonfinite trial restores the saved current state.
 
-The periodic assembler retains separate unknowns on paired boundary faces.
+The 2D periodic assembler retains separate unknowns on paired boundary faces.
 Their current values can differ in an initial guess, after mesh transfer, or
 during damped iteration. A copied row replaces one face column by its partner.
 If its original condensed residual is $r_a$, replacing $\widehat U_a$ by
 $\widehat U_b$ gives $r_b=r_a+K_{aa}^e(\widehat U_b-\widehat U_a)$.
 Its incremental right-hand side is therefore
 $-r_a-K_{aa}^e(\widehat U_b-\widehat U_a)$, using corresponding trace nodes.
+The 3D toroidal seam has a shared trace unknown. The two incident prisms
+contribute to the same increment row there, as on other toroidal caps.
 
 The selected formulation is printed with numerical settings and saved as
 `newton_formulation` in the HDF5 numerical-parameter group. It is independent of

@@ -639,9 +639,9 @@ SUBROUTINE READ_input()
   CASE DEFAULT
     ERROR STOP 'newton_formulation must be absolute or incremental'
   END SELECT
-#if !defined(TEMPERATURE) || defined(TOR3D)
-  IF(TRIM(newton_formulation)/='absolute') &
-       ERROR STOP 'Incremental Newton currently supports 2D temperature builds'
+#ifdef TOR3D
+  IF(npartor/=1.AND.TRIM(newton_formulation)=='incremental') &
+       ERROR STOP '3D incremental Newton requires npartor=1'
 #endif
   numer%newton_formulation=newton_formulation
   numer%residual_atol=residual_atol;numer%residual_rtol=residual_rtol

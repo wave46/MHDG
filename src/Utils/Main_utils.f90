@@ -813,7 +813,6 @@ CONTAINS
 
     species_rejected=.FALSE.
     previous_u=sol%u;previous_q=sol%q;previous_trace=sol%u_tilde
-#ifndef TOR3D
     IF(TRIM(numer%newton_formulation)=='incremental')THEN
       ! Only the elimination RHS changes; physical matrices remain intact.
       CALL hdg_Mapping(element_conservation_residual=residual%u, &
@@ -822,12 +821,9 @@ CONTAINS
       ! Prescribed traces have no unknown columns and receive zero increments.
       sol%u_tilde=0.d0
     ELSE
-#endif
       CALL hdg_Mapping()
       CALL hdg_Assembly()
-#ifndef TOR3D
     ENDIF
-#endif
 
     ! Obtain the complete condensed Newton trial before relaxing any field.
 #ifdef WITH_PETSC
@@ -837,13 +833,11 @@ CONTAINS
 #endif
     linear_failed = status%outcome /= solve_success
     IF (.NOT.linear_failed) CALL compute_element_solution()
-#ifndef TOR3D
     IF(status%outcome==solve_success.AND.TRIM(numer%newton_formulation)=='incremental')THEN
       sol%u=previous_u+sol%u
       sol%q=previous_q+sol%q
       sol%u_tilde=previous_trace+sol%u_tilde
     ENDIF
-#endif
 #if defined(TEMPERATURE) && !defined(TOR3D)
     IF (status%outcome==solve_success .AND. numer%newton_positivity_backtracking) THEN
        CALL limit_species_trial(previous_u,sol%u,numer%dumpnr,status)
