@@ -41,7 +41,6 @@ def main():
             if not passed:
                 raise SystemExit(f"FAIL: input {name}\n{output}")
 
-        (scratch / "positionFeketeNodesTri2D.h5").symlink_to(repository / "test/positionFeketeNodesTri2D.h5")
         launchers = [[]]
         if sys.argv[2] == "parall":
             launchers.append([*shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")), "-n", "2"])

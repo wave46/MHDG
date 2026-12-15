@@ -141,13 +141,13 @@ def build_settings(path: Path) -> dict[str, Any]:
         "MHDG_SOLVER_REVISION": _text(repository.get("revision"), "repository.revision"),
         "MHDG_EXECUTABLES": {},
     }
-    runtime = _artifact(record.get("runtime_files"), RUNTIME_FILE, path.parent)
+    runtime = _runtime_artifact(record, path.parent)
     for key in artifacts:
         executable = _artifact(artifacts, key, path.parent)
         if not os.access(executable, os.X_OK):
             raise BundleError(f"build executable is not executable: {executable}")
-        if (executable.parent / RUNTIME_FILE).resolve() != runtime:
-            raise BundleError(f"Fekete data must be beside the executable: {executable}")
+        if runtime_files(executable).get(RUNTIME_FILE) != runtime:
+            raise BundleError(f"Fekete data beside the executable differs from the build manifest: {executable}")
         values["MHDG_EXECUTABLES"][key] = str(executable)
     return values
 
@@ -161,9 +161,17 @@ def verify_executable(values, model, execution, executable):
     expected = _artifact(artifacts, key, manifest.parent)
     if expected != executable.resolve():
         raise BundleError(f"selected executable does not match build {key}: {executable}")
-    _artifact(record.get("runtime_files"), RUNTIME_FILE, manifest.parent)
+    if runtime_files(executable).get(RUNTIME_FILE) != _runtime_artifact(record, manifest.parent):
+        raise BundleError(f"Fekete data beside the executable differs from the build manifest: {executable}")
     return {"build_id": record["build_id"], "git_commit": record["repository"]["revision"],
             "git_dirty": bool(record["repository"].get("dirty", False))}
+
+
+def _runtime_artifact(record, directory):
+    files = record.get("runtime_files", {})
+    if not isinstance(files, dict):
+        raise BundleError("build manifest runtime_files must be an object")
+    return _artifact(files, RUNTIME_FILE, directory) if RUNTIME_FILE in files else None
 
 
 def _artifact(records, name, directory):
@@ -318,7 +326,9 @@ def solver_executable(settings, execution, model=DEFAULT_MODEL):
 
 def runtime_files(executable: Path) -> dict[str, Path]:
     path = executable.parent / RUNTIME_FILE
-    return {RUNTIME_FILE: require_file(path, "solver runtime")}
+    if path.exists() or path.is_symlink():
+        return {RUNTIME_FILE: require_file(path, "solver runtime")}
+    return {}
 
 
 def selected_mpi_launcher(settings: dict[str, Any]) -> Path:

@@ -173,9 +173,9 @@ def compare_run(
         }
     else:
         _, execution = final_execution(inputs.run_directory, inputs.metadata)
-        runtime = execution.get("runtime_files", {}).get("positionFeketeNodesTri2D.h5", {})
-        fekete = recorded_file(runtime.get("path"), "Fekete-node")
-        protected.append(fekete)
+        fekete = _recorded_fekete_table(execution)
+        if fekete is not None:
+            protected.append(fekete)
         field_report = compare_adaptive_files(
             reference, candidate, fekete, tolerances["samples_per_element"], tolerances,
         )
@@ -419,6 +419,11 @@ def _validate_me_steps(inputs, maximum):
     return report
 
 
+def _recorded_fekete_table(execution):
+    runtime = execution.get("runtime_files", {}).get("positionFeketeNodesTri2D.h5")
+    return recorded_file(runtime.get("path"), "Fekete-node") if runtime is not None else None
+
+
 def _check_me_restart_overlap(inputs, completed, check):
     """Compare the repeated endpoint with the uninterrupted full-run reference."""
     record = next((item for item in completed["steps"] if item["step"] == check["step"]), None)
@@ -435,7 +440,7 @@ def _compare_me_checkpoint(inputs, candidate, reference):
                                                "fixed_cross_layout", catalog=inputs.catalog)
     if mesh_differences(reference, candidate, tolerances["mesh_coordinate_atol"]):
         _, execution = final_execution(inputs.run_directory, inputs.metadata)
-        fekete = recorded_file(execution["runtime_files"]["positionFeketeNodesTri2D.h5"]["path"], "Fekete-node")
+        fekete = _recorded_fekete_table(execution)
         limits = {key: tolerances[key] for key in ("relative_l2_max", "normalized_linf_max")}
         fields = compare_adaptive_files(reference, candidate, fekete, 4,
                                         {"solution": limits, "gradient": limits, "minimum_point_coverage": 1.})

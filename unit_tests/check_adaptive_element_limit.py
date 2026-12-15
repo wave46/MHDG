@@ -149,9 +149,6 @@ def main():
                 if mode.startswith("curve_"):
                     geometry = curved_wall(0.098 if mode in ("curve_exhausted", "curve_extended") else 0.085)
                 (scratch / "square.geo").write_text(geometry)
-                (scratch / "positionFeketeNodesTri2D.h5").symlink_to(
-                    repository / "test/positionFeketeNodesTri2D.h5"
-                )
                 if mode in mesh_options:
                     evaluator = 3 if mode.startswith("gradient_") else 1
                     params = template

@@ -19,9 +19,6 @@ def main():
     environment = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     with tempfile.TemporaryDirectory(prefix="mhdg-divergence-") as directory:
         scratch = Path(directory)
-        (scratch / "positionFeketeNodesTri2D.h5").symlink_to(
-            repository / "test/positionFeketeNodesTri2D.h5"
-        )
         commands = [([str(executable), "1"], "50.00" if sys.argv[2] == "parall" else "66.67")]
         if sys.argv[2] == "parall":
             launcher = shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi"))
