@@ -469,16 +469,12 @@ SUBROUTINE READ_input()
      PRINT *, 'Re_n_pump must be finite and in [0,1]: ', Re_n_pump
      STOP 1
   ENDIF
-  IF (Re_n < 1.d0 .OR. Re_n_pump < 1.d0) THEN
 #if !defined(NEUTRAL) || !defined(TEMPERATURE)
+  IF (Re_n < 1.d0 .OR. Re_n_pump < 1.d0) THEN
      PRINT *, 'Neutral wall absorption requires a temperature neutral model.'
      STOP 1
-#endif
-#ifdef TOR3D
-     PRINT *, 'Neutral wall absorption is not supported in toroidal 3D builds.'
-     STOP 1
-#endif
   ENDIF
+#endif
 
   IF (diff_nn_min <= diff_nn_min_unset) diff_nn_min = 10.d0*diff_n
   IF (diff_nn_min < 0.d0) THEN
@@ -565,9 +561,6 @@ SUBROUTINE READ_input()
 #if !defined(NGAMMA) || defined(VORTICITY)
      PRINT *, 'Balance diagnostics require a supported plasma density and parallel momentum model.'
      STOP 1
-#elif defined(TOR3D) && defined(NEUTRAL)
-     PRINT *, '3D neutral balance diagnostics require qualification of the 3D neutral wall and volume assembly.'
-     STOP 1
 #elif defined(NEUTRAL) && !defined(TEMPERATURE)
      PRINT *, 'Balance diagnostics for neutral models require plasma temperature equations.'
      STOP 1
@@ -582,6 +575,12 @@ SUBROUTINE READ_input()
         PRINT *, '3D balance diagnostics require npartor=1.'
         STOP 1
      ENDIF
+#ifdef NEUTRAL
+     IF (neutral_flux_limiter_mode /= 'off') THEN
+        PRINT *, '3D neutral balances require neutral_flux_limiter_mode=off; 3D assembly does not apply the limiter.'
+        STOP 1
+     ENDIF
+#endif
 #endif
   ENDIF
   CALL balance_diag%configure(balance_diagnostics_mode_id)

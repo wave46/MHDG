@@ -438,10 +438,25 @@ diagnostics and can be used with the limiter off.
 | `'equations'` | Individual equation balances |
 | `'detailed'` | Physical, discrete and boundary-condition components |
 
-Balance diagnostics cover `NGamma` and `NGammaTiTe` in 3D with `npartor = 1`.
+Balance diagnostics cover `NGamma`, `NGammaTiTe`, `NGammaTiTeNeutral`, and
+`NGammaTiTeNeutralGamma` in 3D with `npartor = 1`.
 For `NGamma` the density variable must be conservative (`logrho = .false.`).
 The 3D totals refer to the modeled toroidal span. The 2D thermal plasma and
 temperature-neutral diagnostics use the full torus for axisymmetric cases.
+
+Puff and pump act on the wall by default. With
+`neutral_wall_sources_in_elements = .true.`, the solver spreads them over
+the adjacent elements. The pump then uses the element neutral density
+evaluated at the wall instead of the independent HDG trace. The balance
+reports relocated rates as volume terms. Neutral absorption remains a wall
+loss when `Re_n` or `Re_n_pump` is below one. Set
+`neutral_flux_limiter_mode = 'off'` for 3D neutral balances.
+
+Enter puff in particles per second and pump speed in cubic metres per
+second for the full torus. The solver divides each by its corresponding
+full-torus wall area. The 3D balance integrates the resulting flux over
+the modeled sector. For an axisymmetric extrusion with an axisymmetric
+wall trace, this gives the 2D rates multiplied by `tmax/(2*pi)`.
 
 Physical wall reporting covers Bohm, BohmPump and BohmPuff boundaries. If
 the mesh has other physical boundary types, the solver warns and writes
