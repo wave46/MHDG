@@ -808,8 +808,8 @@ SUBROUTINE READ_input()
   ENDIF
   IF (ALLOCATED(adapt%gradient_fields)) DEALLOCATE(adapt%gradient_fields)
   IF (adapt%align_mesh .OR. uses_gradient_sizing(evaluator)) THEN
-#if !defined(TEMPERATURE) || defined(TOR3D)
-     ERROR STOP 'Gradient adaptivity requires a 2D temperature model'
+#ifndef TEMPERATURE
+     ERROR STOP 'Gradient adaptivity requires a temperature model'
 #endif
      adapt%gradient_fields = PACK(gradient_fields,gradient_fields/=0)
   ENDIF
