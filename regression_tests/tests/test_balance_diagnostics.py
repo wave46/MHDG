@@ -13,11 +13,16 @@ from regression_tests.tests.fixtures.harness import run_command
 
 @pytest.fixture
 def output(tmp_path):
-    def write(mode="equations"):
+    def write(mode="equations", plasma_fields=None):
         solution, terminal = tmp_path / f"{mode}.h5", tmp_path / "stdout.log"
         with h5py.File(solution, "w") as handle:
             handle["simulation_parameters/switches/balance_diagnostics_mode"] = mode
             contents = {"n": 12., "n_n": 3., "nu": 7., "nEi": 9., "nEe": 8., "total_n": 15., "total_E": 17.}
+            if plasma_fields is not None:
+                handle["simulation_parameters/physics/conservative_variable_names"] = np.asarray(plasma_fields, dtype="S")
+                del contents["n_n"], contents["total_n"]
+                if "nEi" not in plasma_fields:
+                    del contents["nEi"], contents["nEe"], contents["total_E"]
             lines = [f"Balance diagnostics ({mode})"] if mode != "off" else []
             if mode in ("summary", "detailed"):
                 lines.append("  Content")
@@ -31,7 +36,7 @@ def output(tmp_path):
                     units = f"diagnostics/summary/content/{family}/units"
                     if units not in handle:
                         handle[units] = content_unit
-                    if name in ("total_n", "total_E"):
+                    if name in ("total_n", "total_E") or (name == "n" and plasma_fields is not None):
                         handle[f"diagnostics/summary/balances/{name}/physical_imbalance"] = 4.
                         handle[f"diagnostics/summary/balances/{name}/units"] = rate_unit
                 else:
@@ -74,6 +79,21 @@ def test_missing_nonfinite_units_and_terminal_failures(output):
     solution, terminal = output()
     terminal.write_text(terminal.read_text().replace("1.20E+01", "1.30E+01"))
     assert "terminal/HDF5 content mismatch: n" in check_output(solution, terminal)["failures"]
+
+
+@pytest.mark.parametrize("mode", ["summary", "equations", "detailed"])
+@pytest.mark.parametrize("fields", [["rho", "Gamma"], ["rho", "Gamma", "nEi", "nEe"]])
+def test_plasma_diagnostics_follow_model_and_print_setting(output, mode, fields):
+    solution, terminal = output(mode, fields)
+    assert check_output(solution, terminal)["status"] == "passed"
+    terminal.with_name("param.txt").write_text("&UTILS_LST\n  printint = 0\n/\n")
+    assert check_output(solution, terminal)["status"] == "failed"
+    terminal.write_text("")
+    assert check_output(solution, terminal)["status"] == "passed"
+    with h5py.File(solution, "r+") as handle:
+        path = "summary/content/particles/n" if mode == "summary" else "equations/n/content"
+        del handle[f"diagnostics/{path}"]
+    assert check_output(solution, terminal)["status"] == "failed"
 
 
 def test_parallel_scaling_and_changed_scalar(output, tmp_path):
@@ -120,6 +140,22 @@ def test_known_puff_and_cli_attach_to_existing_output(output, tmp_path):
     with h5py.File(solution, "r+") as handle:
         handle["diagnostics/equations/n_n/physical/volume_components/puff"][()] = 90.
     assert run_command("compare", "--suite", "--diagnostics", str(summary)).returncode == 1
+
+
+def test_relocated_puff_uses_the_3d_sector(output):
+    solution, terminal = output("detailed")
+    with h5py.File(solution, "r+") as handle:
+        handle["mesh/Nnodes_toroidal"] = 3
+        handle["simulation_parameters/numerics/Max_extention_in_the_toroidal_direction"] = np.pi/2
+        handle["simulation_parameters/switches/neutral_wall_sources_in_elements"] = 1
+        handle["simulation_parameters/physics/puff"] = 100.
+        handle["diagnostics/equations/n_n/physical/volume_components/puff"] = 25.
+        handle["diagnostics/equations/n_n/bc/source_components/puff"] = 0.
+        handle["diagnostics/equations/n_n/bc/source_components/pump"] = 0.
+    assert check_output(solution, terminal)["status"] == "passed"
+    with h5py.File(solution, "r+") as handle:
+        handle["diagnostics/equations/n_n/physical/volume_components/puff"][()] = 100.
+    assert "integrated relocated puff differs from expected puff" in check_output(solution, terminal)["failures"]
 
 
 @pytest.mark.parametrize("mode", ["summary", "detailed"])
