@@ -18,7 +18,7 @@
     transport_1d        = .false.       ! Use the reduced Bohm / gyro-Bohm transport and pinch model
     neutral_perpendicular_diffusion = .false. ! Use perpendicular instead of isotropic neutral density diffusion
     neutral_wall_sources_in_elements = .false. ! Move neutral puff/pump wall sources into adjacent element volumes
-    neutral_flux_limiter_save_2d = .false. ! Save optional HDG nodal neutral limiter diagnostics
+    neutral_flux_limiter_save_diagnostics = .false. ! Save optional HDG nodal neutral limiter diagnostics
     driftdia            = .false.       ! Set to FALSE to ignore diamagnetic drifts terms
     driftexb            = .false.       ! Set to FALSE to ignore ExB drifts terms
     testcase            = 54            ! Determine the analytical solution and the body forces !!60 for circ CircLimAlign_Quads_Nel588_P6 mesh for circ case

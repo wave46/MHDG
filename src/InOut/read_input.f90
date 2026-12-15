@@ -140,14 +140,14 @@ SUBROUTINE READ_input()
 
   ! 1D diffusion
   LOGICAL               :: import_diffusion_1D, neutral_perpendicular_diffusion, neutral_wall_sources_in_elements
-  LOGICAL               :: neutral_flux_limiter_save_2d
+  LOGICAL               :: neutral_flux_limiter_save_diagnostics, neutral_flux_limiter_save_2d
   CHARACTER(1000)       :: diffusion_1D_path
 
   ! Defining the variables to READ from the file
   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym,external_heating, impurity_radiation, init, driftdia, driftexb, testcase, OhmicSrc, ME,diff_reverse_Ip, target_variable, RMP, Ripple, psdtime, diffred, diffred_min_decrement, diffmin, &
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
        & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
-       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d,saveNR_debug,dd_metis
+       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_diagnostics,neutral_flux_limiter_save_2d,saveNR_debug,dd_metis
   NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,field_direction_from_element_flux,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
@@ -278,6 +278,7 @@ SUBROUTINE READ_input()
   T_fluxlim_maxe = 50.d0
   core_heat_conduction_mode = 'off'
   neutral_flux_limiter_mode = 'off'
+  neutral_flux_limiter_save_diagnostics = .FALSE.
   neutral_flux_limiter_save_2d = .FALSE.
   neutral_flux_limiter_tn_source = 'ti'
   neutral_flux_limiter_tn_eV = 0.d0
@@ -685,7 +686,7 @@ SUBROUTINE READ_input()
   switch%neutral_wall_sources_in_elements = neutral_wall_sources_in_elements
   switch%neutral_flux_limiter = &
        &neutral_flux_limiter_mode == 'lagged_flux_limiter'
-  switch%neutral_flux_limiter_save_2d = neutral_flux_limiter_save_2d
+  switch%neutral_flux_limiter_save_diagnostics = neutral_flux_limiter_save_diagnostics .OR. neutral_flux_limiter_save_2d
   input%field_path        = TRIM(ADJUSTL(field_path))
   input%field_dimensions  = field_dimensions
   input%field_from_grid   = field_from_grid
@@ -1132,8 +1133,8 @@ SUBROUTINE READ_input()
      PRINT *, '                - neutral-pressure Ti suppression:                     ', phys%neutralp_ti_supp
      PRINT *, '                - neutral flux limiter mode:                           ', &
           TRIM(phys%neutral_flux_limiter_mode)
-     PRINT *, '                - neutral flux limiter 2D diagnostics:                 ', &
-          switch%neutral_flux_limiter_save_2d
+     PRINT *, '                - neutral flux limiter nodal diagnostics:               ', &
+          switch%neutral_flux_limiter_save_diagnostics
      PRINT *, '                - balance diagnostics mode:                            ', &
           TRIM(balance_diagnostics_mode_name(balance_diagnostics_mode_id))
      PRINT *, '                - neutral flux limiter Tn source:                      ', &

@@ -427,8 +427,12 @@ For example, with `'ti'` and `neutral_flux_limiter_tn_eV = 2.5`, the cap uses
 2.5 eV in colder cells and follows the local ion temperature in warmer cells.
 Earlier versions ignored this setting in `'ti'` mode.
 
-`neutral_flux_limiter_save_2d = .true.` in `SWITCH_LST` saves nodal limiter
-diagnostics and can be used with the limiter off.
+`neutral_flux_limiter_save_diagnostics = .true.` in `SWITCH_LST` saves the
+nodal limiter fields in `diagnostics/neutral_flux_limiter/fields`. Each field
+has one value per elemental solution node in the same order as `solution/u`,
+including every prism in 3D. This setting also works with the limiter off.
+Existing decks can use `neutral_flux_limiter_save_2d` as an alias. If both
+keys are present, either true value enables the output.
 
 `balance_diagnostics_mode` in `UTILS_LST` defaults to `'off'`:
 

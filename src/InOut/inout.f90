@@ -879,7 +879,7 @@ CONTAINS
       diagnostics_enabled = diagnostics_enabled .OR. (utils%line_integrated_density_diagnostics .AND. density_diagnostics_available)
 #if defined(NEUTRAL) && defined(TEMPERATURE)
       diagnostics_enabled = diagnostics_enabled .OR. &
-           &switch%neutral_flux_limiter_save_2d
+           &switch%neutral_flux_limiter_save_diagnostics
 #endif
       IF (.NOT. diagnostics_enabled) RETURN
 
@@ -888,7 +888,7 @@ CONTAINS
       CALL balance_diag%write_hdf5(diagnostics_id)
       CALL save_density_diagnostics(diagnostics_id)
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-      IF (switch%neutral_flux_limiter_save_2d) THEN
+      IF (switch%neutral_flux_limiter_save_diagnostics) THEN
          CALL save_neutral_flux_limiter_diagnostics(diagnostics_id, u_values, &
               &q_values, connectivity, magnetic_field)
       ENDIF
@@ -906,7 +906,8 @@ CONTAINS
       TYPE(neutral_flux_limiter_result_t) :: limiter_result
       INTEGER(HID_T) :: limiter_id, fields_id
       INTEGER :: iel, inode, field_index, u_index, q_index, node, ierr_local
-      INTEGER :: nelems, nodes_per_element
+      INTEGER :: nelems, nodes_per_element, poloidal_nodes, sectors, toroidal_nodes
+      INTEGER :: sector, toroidal_node, node_offset, state_nodes
       REAL*8 :: dnn, magnetic_norm
       REAL*8 :: u_local(simpar%Neq), q_local(simpar%Ndim*simpar%Neq)
       REAL*8 :: magnetic_direction(simpar%Ndim)
@@ -915,29 +916,43 @@ CONTAINS
 
       nelems = SIZE(connectivity, 1)
       nodes_per_element = SIZE(connectivity, 2)
-      ALLOCATE(dnn_field(nelems*nodes_per_element))
-      ALLOCATE(phi_field(nelems*nodes_per_element))
-      ALLOCATE(unlimited_norm_field(nelems*nodes_per_element))
-      ALLOCATE(cap_field(nelems*nodes_per_element))
+      poloidal_nodes = SIZE(magnetic_field, 1)
+      sectors = 1
+      toroidal_nodes = 1
+#ifdef TOR3D
+      sectors = numer%ntor
+      toroidal_nodes = refElTor%Nnodes1D
+      poloidal_nodes = poloidal_nodes/Mesh%Nnodes_toroidal
+#endif
+      state_nodes = nelems*nodes_per_element*sectors*toroidal_nodes
+      ALLOCATE(dnn_field(state_nodes), phi_field(state_nodes), &
+           &unlimited_norm_field(state_nodes), cap_field(state_nodes))
 
-      DO iel = 1, nelems
-         DO inode = 1, nodes_per_element
-            field_index = inode + (iel - 1)*nodes_per_element
-            u_index = 1 + (field_index - 1)*simpar%Neq
-            q_index = 1 + (field_index - 1)*simpar%Ndim*simpar%Neq
-            node = connectivity(iel, inode)
-            u_local = u_values(u_index:u_index + simpar%Neq - 1)
-            q_local = q_values(q_index:q_index + simpar%Ndim*simpar%Neq - 1)
-            magnetic_norm = SQRT(SUM(magnetic_field(node, :)**2))
-            magnetic_direction = magnetic_field(node, 1:simpar%Ndim)/magnetic_norm
+      ! Follow the checkpoint's prism ordering. Magnetic planes share the node
+      ! on a sector interface, while the elemental solution keeps both copies.
+      field_index = 0
+      DO sector = 1, sectors
+         DO iel = 1, nelems
+            DO toroidal_node = 1, toroidal_nodes
+               node_offset = ((sector - 1)*(toroidal_nodes - 1) + toroidal_node - 1)*poloidal_nodes
+               DO inode = 1, nodes_per_element
+                  field_index = field_index + 1
+                  u_index = 1 + (field_index - 1)*simpar%Neq
+                  q_index = 1 + (field_index - 1)*simpar%Ndim*simpar%Neq
+                  node = connectivity(iel, inode) + node_offset
+                  u_local = u_values(u_index:u_index + simpar%Neq - 1)
+                  q_local = q_values(q_index:q_index + simpar%Ndim*simpar%Neq - 1)
+                  magnetic_norm = SQRT(SUM(magnetic_field(node, :)**2))
+                  magnetic_direction = magnetic_field(node, 1:simpar%Ndim)/magnetic_norm
 
-            CALL evaluate_neutral_flux_limiter_state(u_local, q_local, &
-                 &magnetic_direction, dnn, limiter_result)
-            dnn_field(field_index) = dnn
-            phi_field(field_index) = limiter_result%phi
-            unlimited_norm_field(field_index) = &
-                 &limiter_result%unlimited_flux_norm
-            cap_field(field_index) = limiter_result%flux_cap
+                  CALL evaluate_neutral_flux_limiter_state(u_local, q_local, &
+                       &magnetic_direction, dnn, limiter_result)
+                  dnn_field(field_index) = dnn
+                  phi_field(field_index) = limiter_result%phi
+                  unlimited_norm_field(field_index) = limiter_result%unlimited_flux_norm
+                  cap_field(field_index) = limiter_result%flux_cap
+               ENDDO
+            ENDDO
          ENDDO
       ENDDO
 
@@ -1333,7 +1348,11 @@ CONTAINS
       CALL HDF5_logical_saving(group_id2, switch%import_diffusion_1D, 'import_diffusion_1D')
       CALL HDF5_logical_saving(group_id2, switch%neutral_perpendicular_diffusion, 'neutral_perpendicular_diffusion')
       CALL HDF5_logical_saving(group_id2, switch%neutral_wall_sources_in_elements, 'neutral_wall_sources_in_elements')
-      CALL HDF5_logical_saving(group_id2, switch%neutral_flux_limiter_save_2d, 'neutral_flux_limiter_save_2d')
+      CALL HDF5_logical_saving(group_id2, switch%neutral_flux_limiter_save_diagnostics, &
+           &'neutral_flux_limiter_save_diagnostics')
+#ifndef TOR3D
+      CALL HDF5_logical_saving(group_id2, switch%neutral_flux_limiter_save_diagnostics, 'neutral_flux_limiter_save_2d')
+#endif
       CALL HDF5_string_saving(group_id2, &
            balance_diagnostics_mode_name(balance_diag%get_mode()), &
            'balance_diagnostics_mode')
