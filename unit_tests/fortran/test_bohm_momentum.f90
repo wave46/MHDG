@@ -11,7 +11,7 @@ MODULE extracted_bohm
 #endif
   INTEGER, PARAMETER :: Ndim=2, Npfl=1
   TYPE physics_type
-    REAL*8 :: bohmth,bohm_energy_thresh
+    REAL*8 :: bohmth,bohm_energy_thresh,bohm_density_thresh
     LOGICAL :: bohm_momentum_always_include_diffusion=.TRUE.
   END TYPE
   TYPE(physics_type) :: phys
@@ -34,10 +34,10 @@ CONTAINS
   SUBROUTINE select_blend(uhat,bn,delta,free_weight,ddelta_du,target_coefficient,dtarget_du,weights)
     REAL*8, INTENT(IN) :: uhat(Neq),bn
     REAL*8, INTENT(OUT) :: delta,free_weight,ddelta_du(Neq),target_coefficient,dtarget_du(Neq),weights(3)
-    REAL*8 :: ufg(1,Neq),upg(1,9),SoundSpeed,inc,sn,bohm_suppresion,energy_zero_threshold,dcs_du(Neq)
+    REAL*8 :: ufg(1,Neq),upg(1,9),SoundSpeed,sn,dcs_du(Neq)
     REAL*8 :: p0,ps,pf,dp0(Neq),dps(Neq),dpf(Neq)
     INTEGER :: g
-    g=1;ufg(1,:)=uhat;upg=0;upg(1,2)=uhat(2)/uhat(1);inc=bn;energy_zero_threshold=1.d-20
+    g=1;ufg(1,:)=uhat;upg=0;upg(1,1)=uhat(1);upg(1,2)=uhat(2)/uhat(1)
 #ifdef TEMPERATURE
     CALL compute_cs(uhat,SoundSpeed)
     CALL compute_dcs_du(uhat,dcs_du)
@@ -52,9 +52,9 @@ CONTAINS
 #endif
   END SUBROUTINE
 
-  SUBROUTINE probe(u,uhat,q,iso,ani,b,n,tau_input,angle,energy,lag_velocity,tangent,retain,ju,jh,jq,rhs,weights,target,diagnostic) BIND(C)
+  SUBROUTINE probe(u,uhat,q,iso,ani,b,n,tau_input,angle,energy,density_threshold,lag_velocity,tangent,retain,ju,jh,jq,rhs,weights,target,diagnostic) BIND(C)
     REAL(c_double), INTENT(IN) :: u(Neq),uhat(Neq),q(2,Neq),iso(Neq,Neq),ani(Neq,Neq),b(2),n(2),tau_input(Neq,Neq)
-    REAL(c_double), VALUE :: angle,energy,lag_velocity
+    REAL(c_double), VALUE :: angle,energy,density_threshold,lag_velocity
     INTEGER(c_int), VALUE :: tangent,retain
     REAL(c_double), INTENT(OUT) :: ju(Neq,Neq),jh(Neq,Neq),jq(Neq,2*Neq),rhs(Neq),weights(3),target,diagnostic(3)
     TYPE matrix_type
@@ -73,16 +73,12 @@ CONTAINS
     LOGICAL :: ntang
     REAL*8 :: diagnostic_target(Neq)
     phys%bohmth=angle;phys%bohm_energy_thresh=energy
+    phys%bohm_density_thresh=density_threshold
     phys%bohm_momentum_always_include_diffusion=retain/=0
     bn=DOT_PRODUCT(b,n)
     CALL select_blend(uhat,bn,delta,free_weight,ddelta_du,target_coefficient,dtarget_du,weights)
     ufg=uhat;uefg=u
-#ifdef TEMPERATURE
 ! PRODUCTION_DIAGNOSTIC_TARGET
-#endif
-#ifndef TEMPERATURE
-    target=target_coefficient*u(1)+free_weight*u(2)
-#endif
     ufg=uhat;uefg=u;upfg=0;upfg(2)=lag_velocity;Qpr=q;diffiso=iso;diffani=ani;bg=b;ng=n;tau=tau_input
     elMat%All=0;elMat%Alu=0;elMat%Alq=0;elMat%fh=0
     iel=1;Neqstab=Neq;Neqgrad=Neq;inn=0;ign=0

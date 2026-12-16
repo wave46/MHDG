@@ -20,6 +20,9 @@ SUBROUTINE HDG_BC()
   USE globals
   USE LinearAlgebra
   USE physics
+#ifdef NEUTRAL
+  USE neutral_wall_reflection, ONLY: trim_reflection_coefficient
+#endif
   USE initialization, ONLY: prescribe_state
   USE hdg_stabilization, ONLY: add_tau_derivative
   USE transport_models_1d, ONLY: transport_model_1d
@@ -70,6 +73,9 @@ SUBROUTINE HDG_BC()
   REAL*8                    :: Bmod(refElTor%Ngl),b(refElTor%Ngl,3)
   REAL*8                    :: xy_face(refElTor%Ngl,2),rho_pol_norm(refElTor%Ngl),topology_normal(refElTor%Ngl,2)
   INTEGER                   :: topology_region(refElTor%Ngl)
+#ifdef KEQUATION
+  REAL*8                    :: q_cyl(refElTor%Ngl)
+#endif
   LOGICAL                   :: has_prescribed_state
 
   IF (utils%timing) THEN
@@ -244,7 +250,13 @@ SUBROUTINE HDG_BC()
       CALL cons2phys(ufg,upg)
 
       ! Compute diffusion at faces Gauss points
+#ifdef KEQUATION
+      q_cyl = MATMUL(refElTor%sFTF,phys%q_cyl(indbt))
+      CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac,q_cyl)
+#else
       CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+#endif
+      IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,diff_ani_fac,topology_region)
       diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
       CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
@@ -474,8 +486,8 @@ CONTAINS
 
 #ifndef TEMPERATURE
         soundSpeed = SQRT(phys%a)
-        CALL evaluate_isothermal_bohm_target(ufg(g,:),upg(g,2),soundSpeed,bn, &
-             phys%bohmth,phys%bohm_energy_thresh,delta,free_weight,target_coefficient)
+        CALL evaluate_isothermal_bohm_target(upg(g,1),upg(g,2),soundSpeed,bn, &
+             phys%bohmth,phys%bohm_density_thresh,delta,free_weight,target_coefficient)
         dtarget_du = 0.d0
         ddelta_du = 0.d0
 #else
@@ -495,7 +507,11 @@ CONTAINS
         CALL compute_wall_tau(g,tau_stab,dtau_du)
 
         CALL assembly_bohm_bc(iel3,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,NiNi,Ni,qfg(g,:), &
-             ufg(g,:),upg(g,:),ueg(g,:),b(g,:),rho_pol_norm(g),n_g(g,:),tau_stab,target_coefficient, &
+             ufg(g,:),upg(g,:),ueg(g,:),b(g,:),rho_pol_norm(g), &
+#ifdef DKLINEARIZED
+             q_cyl(g),xy_face(g,:), &
+#endif
+             n_g(g,:),tau_stab,target_coefficient, &
              dtarget_du,delta,free_weight,ddelta_du,diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),dsurfg,.TRUE., &
              topology_region(g),topology_normal(g,:),dtau_du=dtau_du)
 
@@ -516,7 +532,7 @@ CONTAINS
         tau(eq,eq) = numer%tau(eq)
       END DO
     ELSE
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
       CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),n_g(g,:),iel,xy_face(g,:),tau, &
            diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
@@ -714,9 +730,11 @@ CONTAINS
     
     
 
+#ifdef TEMPERATURE
     IF (switch%import_diffusion_1D) THEN
       CALL add_1D_diff(rho_pol_norm,diff_iso_fac,diff_ani_fac)
     ENDIF
+#endif
 
     IF (switch%transport_1d) THEN
       CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
@@ -883,7 +901,11 @@ CONTAINS
       !****************** Stabilization part******************************
       IF (numer%stab /= stab_prescribed) THEN
         ! Compute tau in the Gauss points
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
+#else
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)
+#endif
       ELSE
         tau_stab=0.
         DO i = 1,Neq
@@ -930,7 +952,11 @@ CONTAINS
       !****************** Stabilization part******************************
       IF (numer%stab /= stab_prescribed) THEN
         ! Compute tau in the Gauss points
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
+#else
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)
+#endif
       ELSE
         tau_stab=0.
         DO i = 1,Neq
@@ -1072,8 +1098,8 @@ CONTAINS
          dtarget_du = sn*(ps*dcs_du+SoundSpeed*dps)
          target_coefficient = sn*SoundSpeed*ps
 #else
-         CALL evaluate_isothermal_bohm_target(ufg(g,:),upg(g,2),SoundSpeed,bn, &
-              phys%bohmth,phys%bohm_energy_thresh,delta,free_weight,target_coefficient)
+         CALL evaluate_isothermal_bohm_target(upg(g,1),upg(g,2),SoundSpeed,bn, &
+              phys%bohmth,phys%bohm_density_thresh,delta,free_weight,target_coefficient)
          dtarget_du = 0.d0
 #endif
 #endif
@@ -1089,10 +1115,10 @@ CONTAINS
           tau_stab(i,i) = numer%tau(i)
         END DO
       ELSE
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
         CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,1:2),n_g,iel,xyg(g,:),tau_stab,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
-        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),qfg(g,:),b(g,1:2),n_g,iel,1.,xyg(g,:),tau_stab,diff_iso_tau(:,:,g))
+        CALL computeTauGaussPoints(upg(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifl,1.d0,xyg(g,:),tau_stab)
 #endif
       ENDIF
       !****************** End stabilization part******************************
@@ -1488,6 +1514,9 @@ CONTAINS
     real*8           :: momentum_diffusion_factor, momentum_diffusive_flux, target_affine
     TYPE(balance_plasma_bc_type) :: diagnostic_plasma_bc
     real*8           :: kmult(Npfl,Npfl),kmultf(Npfl)
+#ifdef NEUTRAL
+    REAL*8           :: energy_eV, incidence_degrees, RN
+#endif
 #ifdef TEMPERATURE
     TYPE(parallel_heat_conduction_flux) :: heat_flux
         REAL*8           :: W3(Neq), dW3_dU(Neq,Neq), QdW3(Ndim,Neq)
@@ -1496,7 +1525,6 @@ CONTAINS
         REAL*8           :: W5p(Neq), dW5p_dU(Neq,Neq), QdW5p(Ndim,Neq)
 #endif
 #ifdef NEUTRAL
-        REAL*8           :: E, theta, RN
         REAL*8           :: Dnn_dU(Neq), Dnn_dU_U
         REAL*8           :: neutral_recycling, dFw_dU(Neq)
 #endif
@@ -1538,6 +1566,7 @@ CONTAINS
     CALL compute_W2(ufg,W2,diffiso(1,1),diffiso(2,2))
     CALL compute_dW2_dU(ufg,dW2_dU,diffiso(1,1),diffiso(2,2))
         QdW2 = MATMUL(Qpr,dW2_dU)
+    APinch = 0.d0
 
     ! Begin diagonal Bohm stabilization
     DO i = 1,Neqstab
@@ -1617,7 +1646,6 @@ CONTAINS
       CALL jacobianMatricesBohm(ufg,Abohm)
 
       ! Jacobian matrix for pinch part
-      APinch = 0.d0
       IF (switch%transport_1d) THEN
         CALL transport_model_1d%compute_1D_pinch_matrix(bg,rho,APinch,&
           topology_region,outward_normal)
@@ -1869,9 +1897,9 @@ CONTAINS
 #ifdef NEUTRAL
       ! Reflection coefficient from TRIM
       IF (phys%apply_trim) THEN
-        E = 1./2.*1./simpar%refval_charge*simpar%refval_mass*(simpar%refval_speed*upfg(2))**2
-        theta = 180./acos(-1.D0)*acos(abs(bn))
-        call compute_RN(E,theta,RN)
+        energy_eV = 1./2.*1./simpar%refval_charge*simpar%refval_mass*(simpar%refval_speed*upfg(2))**2
+        incidence_degrees = 180./acos(-1.D0)*acos(MIN(ABS(bn),1.d0))
+        RN = trim_reflection_coefficient(energy_eV,incidence_degrees)
       ELSE
         RN=1.
       ENDIF
@@ -1907,10 +1935,9 @@ CONTAINS
       recycling_coeff = 0.d0
       cryopump_coeff = 0.d0
       puff_coeff = 0.d0
-      Fw = 0.d0
 #endif
-#ifndef TEMPERATURE
-      APinch = 0.d0
+#if !defined(NEUTRAL) || !defined(TEMPERATURE)
+      Fw = 0.d0
 #endif
       diagnostic_plasma_bc = balance_plasma_bc_type( &
         &momentum_diffusion_factor=momentum_diffusion_factor, &
@@ -1960,11 +1987,6 @@ CONTAINS
     ! Pinch
     indj = 1+ind_asf
     elMat%All(ind_ff(indi),ind_ff(indj),iel) = elMat%All(ind_ff(indi),ind_ff(indj),iel) + (APinch(1,1)*ng(1) + APinch(1,2)*ng(2))*NiNi*recycling_coeff
-    !Neutrals flux
-    DO j=1,Neq
-       indj = ind_asf + j
-           elMat%ALL(ind_ff(indi),ind_ff(indj),iel) = elMat%ALL(ind_ff(indi),ind_ff(indj),iel) + Abohm(k,j)*NiNi*bn
-    END DO
 #ifdef NEUTRALGAMMA
     IF (ign > 0) THEN
       indj = ign + ind_asf
@@ -1993,6 +2015,7 @@ CONTAINS
        indj = ind_ash+idm+(k-1)*Ndim
        kmult = NiNi*(ng(idm)*diffiso(k,k) - bn*bg(idm)*diffani(k,k))
        elMat%Alq(ind_ff(indi),ind_fG(indj),iel) = elMat%Alq(ind_ff(indi),ind_fG(indj),iel) - kmult
+#ifdef TEMPERATURE
        DO j=1,Neq
         indj = ind_asf + j
         kmult = Dnn_dU(j)*Qpr(idm,k)*ng(idm)*NiNi
@@ -2018,6 +2041,7 @@ CONTAINS
        IF (switch%neutral_perpendicular_diffusion) &
          &kmultf = kmultf - DOT_PRODUCT(QdW5p(idm,:),ufg)*bn*bg(idm)*Ni
        elMat%fh(ind_ff(indi),iel) = elMat%fh(ind_ff(indi),iel) - kmultf
+#endif
 #endif
     END DO
     elMat%fh(ind_ff(indi),iel) = elMat%fh(ind_ff(indi),iel) - puff_coeff*Ni

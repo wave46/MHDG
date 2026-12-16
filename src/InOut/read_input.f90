@@ -54,7 +54,7 @@ SUBROUTINE READ_input()
   REAL*8                :: projection_recovery_distance_ratio
   INTEGER               :: bcflags(1:10), ntor, ptor, npartor,bohmtypebc
   REAL*8                :: dt0, R0, diff_n, diff_u, tau(1:7), tNr, tTM, div, Tbg, neutralp_lambda
-  REAL*8                :: tfi, a, bohmth,bohm_energy_thresh, q, diffred, diffred_min_decrement, diffmin
+  REAL*8                :: tfi, a, bohmth,bohm_density_thresh,bohm_energy_thresh, q, diffred, diffred_min_decrement, diffmin
   REAL*8, PARAMETER     :: time_input_unset = -HUGE(1.d0)
   REAL*8                :: t_start, t_final
   LOGICAL               :: adaptive_continuation
@@ -163,7 +163,7 @@ SUBROUTINE READ_input()
   NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0, heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation,&
   & Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,&
   & feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr, cryopump_power,puff_slope, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,Zeff, Pohmic, Tbg, bcflags, bohmth,&
-    &bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
+    &bohm_density_thresh,bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
     &core_heat_conduction_mode,&
     &neutral_flux_limiter_mode,neutral_flux_limiter_tn_source,neutral_flux_limiter_tn_eV,&
     &neutral_flux_limiter_eps,neutral_flux_limiter_fs_fraction,neutral_flux_limiter_fs_flux_min,&
@@ -171,7 +171,7 @@ SUBROUTINE READ_input()
 #else
   NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr,cryopump_power,puff_slope, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,&
   & diff_k_min, diff_k_max, k_max, Zeff,Pohmic, Tbg, bcflags, bohmth,&
-    &bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
+    &bohm_density_thresh,bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
     &core_heat_conduction_mode,&
     &neutral_flux_limiter_mode,neutral_flux_limiter_tn_source,neutral_flux_limiter_tn_eV,&
     &neutral_flux_limiter_eps,neutral_flux_limiter_fs_fraction,neutral_flux_limiter_fs_flux_min,&
@@ -255,6 +255,8 @@ SUBROUTINE READ_input()
   diffmin = 0.d0 ! Compatibility input; the case-86 diffusion floor is retired.
   diff_nn_min = diff_nn_min_unset
   recycle_plasma_diffusion = .FALSE.
+  apply_trim = .FALSE.
+  bohm_density_thresh = 0.01d0
   bohm_momentum_always_include_diffusion = .TRUE.
   Re_n = 1.d0
   Re_n_pump = Re_n_pump_unset
@@ -420,6 +422,18 @@ SUBROUTINE READ_input()
      STOP 1
   ENDIF
 
+#ifndef TEMPERATURE
+  IF (transport_1d) ERROR STOP 'Reduced 1D transport requires a temperature model'
+  IF (import_diffusion_1D) ERROR STOP 'import_diffusion_1D requires a temperature model'
+#endif
+#ifdef TOR3D
+  IF (transport_1d) THEN
+     IF (.NOT. axisym .OR. Ripple .OR. RMP) &
+          ERROR STOP 'Reduced 1D transport in 3D requires an unperturbed axisymmetric equilibrium'
+     IF (npartor /= 1) ERROR STOP 'Reduced 1D transport in 3D requires npartor=1'
+  ENDIF
+#endif
+
   ! Resolve the optional split before dimensional inputs are scaled.
   IF (.NOT. ieee_is_finite(heating_power) .OR. heating_power < 0.d0) THEN
      PRINT *, 'heating_power must be finite and non-negative [W]: ', heating_power
@@ -518,6 +532,10 @@ SUBROUTINE READ_input()
      PRINT *, 'Allowed values: off, lagged_flux_limiter'
      STOP
   END SELECT
+#if defined(NEUTRAL) && !defined(TEMPERATURE)
+  IF (neutral_flux_limiter_mode /= 'off' .OR. neutral_flux_limiter_save_diagnostics .OR. &
+       &neutral_flux_limiter_save_2d) ERROR STOP 'The neutral flux limiter requires a thermal neutral model.'
+#endif
   neutral_flux_limiter_tn_source = TRIM(ADJUSTL(neutral_flux_limiter_tn_source))
   neutral_flux_limiter_tn_source_id = &
        parse_neutral_tn_source(neutral_flux_limiter_tn_source)
@@ -561,9 +579,6 @@ SUBROUTINE READ_input()
   IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
 #if !defined(NGAMMA) || defined(VORTICITY)
      PRINT *, 'Balance diagnostics require a supported plasma density and parallel momentum model.'
-     STOP 1
-#elif defined(NEUTRAL) && !defined(TEMPERATURE)
-     PRINT *, 'Balance diagnostics for neutral models require plasma temperature equations.'
      STOP 1
 #elif !defined(TEMPERATURE)
      IF (logrho) THEN
@@ -619,7 +634,8 @@ SUBROUTINE READ_input()
   IF(ANY(residual_scales<=0.d0)) &
        ERROR STOP 'residual_scales must be finite and positive'
 #ifdef TOR3D
-  IF(TRIM(newton_convergence)/='update')ERROR STOP 'HDG residual convergence currently supports 2D builds'
+  IF(npartor/=1.AND.(hdg_residual%get_mode()/='off'.OR.TRIM(newton_convergence)/='update')) &
+       ERROR STOP '3D HDG residual reporting and convergence require npartor=1'
 #endif
   numer%newton_convergence=newton_convergence
   SELECT CASE(TRIM(newton_formulation))
@@ -627,9 +643,9 @@ SUBROUTINE READ_input()
   CASE DEFAULT
     ERROR STOP 'newton_formulation must be absolute or incremental'
   END SELECT
-#if !defined(TEMPERATURE) || defined(TOR3D)
-  IF(TRIM(newton_formulation)/='absolute') &
-       ERROR STOP 'Incremental Newton currently supports 2D temperature builds'
+#ifdef TOR3D
+  IF(npartor/=1.AND.TRIM(newton_formulation)=='incremental') &
+       ERROR STOP '3D incremental Newton requires npartor=1'
 #endif
   numer%newton_formulation=newton_formulation
   numer%residual_atol=residual_atol;numer%residual_rtol=residual_rtol
@@ -792,8 +808,8 @@ SUBROUTINE READ_input()
   ENDIF
   IF (ALLOCATED(adapt%gradient_fields)) DEALLOCATE(adapt%gradient_fields)
   IF (adapt%align_mesh .OR. uses_gradient_sizing(evaluator)) THEN
-#if !defined(TEMPERATURE) || defined(TOR3D)
-     ERROR STOP 'Gradient adaptivity requires a 2D temperature model'
+#ifndef TEMPERATURE
+     ERROR STOP 'Gradient adaptivity requires a temperature model'
 #endif
      adapt%gradient_fields = PACK(gradient_fields,gradient_fields/=0)
   ENDIF
@@ -925,6 +941,9 @@ SUBROUTINE READ_input()
   phys%Tbg                = Tbg
   phys%bcflags            = bcflags
   phys%bohmth             = bohmth
+  IF (.NOT.ieee_is_finite(bohm_density_thresh) .OR. bohm_density_thresh<0.d0) &
+       ERROR STOP 'bohm_density_thresh must be finite and nonnegative'
+  phys%bohm_density_thresh = bohm_density_thresh
   phys%bohm_energy_thresh = bohm_energy_thresh
 #if defined(TEMPERATURE) && !defined(TOR3D)
   IF (.NOT. ieee_is_finite(bohm_energy_thresh) .OR. bohm_energy_thresh<0.d0) &

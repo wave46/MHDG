@@ -19,7 +19,7 @@ CONTAINS
 !                            VERSION 3D TOROIDAL
 !
 !***********************************************************************
-SUBROUTINE HDG_assembly()
+SUBROUTINE HDG_assembly(element_trace_residual)
   USE globals
   USE matrices_types
   USE printUtils
@@ -27,6 +27,7 @@ SUBROUTINE HDG_assembly()
   USE LinearAlgebra, ONLY: tensorSumInt
   USE MPI_OMP
 
+  REAL*8, OPTIONAL, INTENT(IN) :: element_trace_residual(:,:)
   INTEGER                        :: i, j, jj, k, iel, ifa, ifl, nnz, nn, cont, ieloc, iel3, itor, itorg
   INTEGER                        :: Neq, Nf, Nfl, Nfg, Nftot, Nfaces, Nfp, Nel, Nintf, Nextf, Ndirf, Nfunk, blk, blkp, blkt, Ndim, Np
   INTEGER                        :: Np1Dpol, Np1Dtor, Np2d, Npfl, auxnn
@@ -609,7 +610,12 @@ CONTAINS
     !write(6,*) "TEST 3"
     !Kel = Kel + A_ll
     !write(6,*) "TEST 4"
-    fel(:,iel3) = -(MATMUL(A_lu, U0) + MATMUL(A_lq, L0)) + f
+    fel(:,iel3) = -(MATMUL(A_lu, U0) + MATMUL(A_lq, L0))
+    IF (PRESENT(element_trace_residual)) THEN
+       fel(:,iel3) = fel(:,iel3) - element_trace_residual(:,iel3)
+    ELSE
+       fel(:,iel3) = fel(:,iel3) + f
+    ENDIF
 
     !call HDF5_save_vector(fel,"f1")
     !stop

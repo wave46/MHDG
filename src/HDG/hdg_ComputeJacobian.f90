@@ -75,7 +75,6 @@ SUBROUTINE HDG_computeJacobian()
   REAL*8                :: qe(Mesh%Nnodesperelem,phys%Neq*2),qef(refElPol%Nfacenodes,phys%Neq*2)
   REAL*8,ALLOCATABLE    :: qres(:,:)
   REAL*8                :: Bel(refElPol%Nnodes2d,3),fluxel(refElPol%Nnodes2d),psiel(refElPol%Nnodes2d),Bfl(refElPol%Nfacenodes,3),psifl(refElPol%Nfacenodes)
-  REAL*8                :: external_heating_ions_el(refElPol%Nnodes2d),external_heating_electrons_el(refElPol%Nnodes2d)
   real*8                :: omegael(refElPol%Nnodes2d),q_cylel(refElPol%Nnodes2d),q_cylfl(refElPol%Nfacenodes),omegafl(refElPol%Nfacenodes)
   REAL*8                :: Jtorel(refElPol%Nnodes2d)
   REAL*8                :: wall_source_totals_el(4)
@@ -112,6 +111,18 @@ SUBROUTINE HDG_computeJacobian()
     CALL balance_diag%begin_assembly(simpar%refval_density, &
          simpar%refval_length,simpar%refval_speed,simpar%refval_mass)
   ENDIF
+
+#ifdef TEMPERATURE
+  phys%heating_amplitude = 0.d0
+  IF (switch%testcase >= 50 .AND. switch%testcase <= 59 .AND. phys%heating_power > 0.d0) THEN
+     IF (phys%r_axis+phys%heating_dr <= 0.d0) THEN
+        PRINT *, 'Active Gaussian heating requires a positive radial source centre'
+        STOP 1
+     ENDIF
+     ! Existing full-torus normalization in the large-aspect-ratio, narrow-source limit.
+     phys%heating_amplitude = phys%heating_power/2./PI**2/phys%heating_sigmar/phys%heating_sigmaz/(phys%r_axis+phys%heating_dr)
+  ENDIF
+#endif
 
 #ifdef TOR3D
   !*************************************************************
@@ -436,6 +447,10 @@ CONTAINS
     REAL*8                      :: diff_iso_vol(Neq,Neq,Ngvo),diff_ani_vol(Neq,Neq,Ngvo)
     REAL*8                    :: neutral_limiter_phi(Ngvo)
     REAL*8                      :: sigma,sigmax,sigmay,x0,y0,A
+#ifdef KEQUATION
+    REAL*8                      :: q_cyl(Ngvo),q_cyl_pol(Ng2d),omega(Ng2d)
+    REAL*8                      :: b_tor_nod(Npel),b_tor(Ngvo),gradbtor(3)
+#endif
 #ifdef NEUTRAL
     REAL*8                      :: wall_source_totals(4)
 #endif
@@ -502,7 +517,19 @@ CONTAINS
     qeg = MATMUL(refElTor%N3D,qe)
 
     ! Compute diffusion at Gauss points
+#ifdef KEQUATION
+    ! The k closure uses the axisymmetric equilibrium data on every toroidal plane.
+    q_cyl_pol = MATMUL(refElPol%N2D,phys%q_cyl(Mesh%T(iel,:)))
+    q_cyl = RESHAPE(SPREAD(q_cyl_pol,2,Ng1dtor),[Ngvo])
+    omega = MATMUL(refElPol%N2D,phys%omega(Mesh%T(iel,:)))
+    b_tor_nod = ABS(Bel(:,3))
+    b_tor = MATMUL(refElTor%N3D,b_tor_nod)
+    CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol,q_cyl)
+#else
     CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol)
+#endif
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_vol,diff_ani_vol, &
+         RESHAPE(SPREAD(topology_region,2,Ng1dtor), [Ngvo]))
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ueg,qeg,b,diff_iso_vol,diff_ani_vol,neutral_limiter_phi)
 #else
@@ -585,6 +612,10 @@ CONTAINS
       END DO
     END IF
     !! end sources
+
+#ifdef TEMPERATURE
+    CALL add_prescribed_heating(iel,xy,force)
+#endif
 
     ! Loop in 2D Gauss points
     J11 = MATMUL(refElPol%Nxi2D,Xel(:,1))                           ! ng x 1
@@ -670,9 +701,19 @@ CONTAINS
           CALL cross_product(bg,gradbmod,driftg)
         driftg = phys%dfcoef*driftg/Bmod(g)
 
-        CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),rho_pol_norm(g),divbg,driftg,force(g,:),&
-          &ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),neutral_limiter_phi(g),Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
-          &ueg(g,:),qeg(g,:),u0eg(g,:,:),Jtor(g),topology_region=topology_region(igpol),&
+#ifdef KEQUATION
+        gradbtor = [DOT_PRODUCT(Nr,b_tor_nod),DOT_PRODUCT(Nz,b_tor_nod),0.d0]
+#endif
+        CALL assemblyVolumeContribution(Auq,Auu,rhs,b(g,:),rho_pol_norm(g),divbg,driftg, &
+#ifdef KEQUATION
+          &b_tor(g),gradbtor,omega(igpol),q_cyl(g), &
+#endif
+          &force(g,:),ktis,diff_iso_vol(:,:,g),diff_ani_vol(:,:,g),neutral_limiter_phi(g),Ni,NNi,Nxyzg,NNxy,NxyzNi,NNbb,upg(g,:),&
+          &ueg(g,:),qeg(g,:),u0eg(g,:,:), &
+#ifdef KEQUATION
+          &xy_volume(g,:), &
+#endif
+          &Jtor(g),topology_region=topology_region(igpol),&
           &outward_normal=topology_normal(igpol,:),diagnostics_on=collect_balance,diagnostics=diagnostics)
       END DO ! END loop in volume Gauss points
     END DO
@@ -720,6 +761,9 @@ CONTAINS
 
     REAL*8                :: rho(Ng2d),topology_normal(Ng2d,2)
     INTEGER               :: topology_region(Ng2d)
+#ifdef KEQUATION
+    REAL*8                :: q_cyl(Ng2d)
+#endif
 
     ind_asf = (/(i,i=0,Neq*(Np2D-1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Np2D-1)*Ndim,Neq*Ndim)/)
@@ -753,7 +797,13 @@ CONTAINS
     ufg = MATMUL(refElPol%N2D,uf)
 
     ! Compute diffusion at Gauss points
+#ifdef KEQUATION
+    q_cyl = MATMUL(refElPol%N2D,phys%q_cyl(Mesh%T(iel2,:)))
+    CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac,q_cyl)
+#else
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
+#endif
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 
     ! Loop in 2D Gauss points
@@ -805,6 +855,9 @@ CONTAINS
       CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
            xyf(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
       CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+#ifdef DKLINEARIZED
+           q_cyl(g),xyf(g,:), &
+#endif
            n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
            topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
     END DO
@@ -843,6 +896,9 @@ CONTAINS
     REAL*8                    :: diff_iso_tau(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
+#ifdef KEQUATION
+    REAL*8                    :: q_cyl(Ngfl),q_cyl_pol(Ng1dPol)
+#endif
 
     ind_asf = (/(i,i=0,Neq*(Npfl - 1),Neq)/)
     ind_ash = (/(i,i=0,Neq*(Npfl - 1)*Ndim,Neq*Ndim)/)
@@ -901,7 +957,14 @@ CONTAINS
     END DO
 
     ! Face diffusion uses the trace state, as in 2D.
+#ifdef KEQUATION
+    q_cyl_pol = MATMUL(refElPol%N1D,phys%q_cyl(Mesh%T(iel2,refElPol%face_nodes(ifa-1,:))))
+    q_cyl = RESHAPE(SPREAD(q_cyl_pol,2,Ng1dTor),[Ngfl])
+    CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac,q_cyl)
+#else
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+#endif
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
@@ -952,6 +1015,9 @@ CONTAINS
         CALL compute_toroidal_face_tau(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g(g,:),iel2,ifa,.FALSE., &
              xy_face(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
         CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+#ifdef DKLINEARIZED
+             q_cyl(g),xy_face(g,:), &
+#endif
              n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
              topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
 
@@ -997,6 +1063,9 @@ CONTAINS
     REAL*8                    :: diff_iso_tau(Neq,Neq,Ngfl)
     REAL*8                    :: rho(Ngfl),topology_normal(Ngfl,2)
     INTEGER                   :: topology_region(Ngfl)
+#ifdef KEQUATION
+    REAL*8                    :: q_cyl(Ngfl),q_cyl_pol(Ng1dPol)
+#endif
     INTEGER                   :: face
     LOGICAL                   :: physical_boundary,collect_balance
     TYPE(balance_accumulator_type), INTENT(INOUT) :: diagnostics
@@ -1083,7 +1152,14 @@ CONTAINS
     END DO
 
     ! Face diffusion uses the trace state, as in 2D.
+#ifdef KEQUATION
+    q_cyl_pol = MATMUL(refElPol%N1D,phys%q_cyl(Mesh%T(iel2,refElPol%face_nodes(ifa-1,:))))
+    q_cyl = RESHAPE(SPREAD(q_cyl_pol,2,Ng1dTor),[Ngfl])
+    CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac,q_cyl)
+#else
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
+#endif
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
@@ -1135,11 +1211,17 @@ CONTAINS
              xy_face(g,:),diff_iso_tau(:,:,g),rho(g),topology_region(g),tau,dtau_du)
         IF (physical_boundary) THEN
           CALL assemblyExtFacesContribution(iel,isdir,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+#ifdef DKLINEARIZED
+             q_cyl(g),xy_face(g,:), &
+#endif
                n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,uefg(g,:),ufg(g,:),qfg(g,:),tau, &
                topology_region(g),topology_normal(g,:),diagnostics_on=collect_balance,diagnostics=diagnostics,dtau_du=dtau_du)
         ELSE
           ! MPI partition faces contribute as interior faces.
           CALL assemblyIntFacesContribution(iel,ind_asf,ind_ash,ind_ff,ind_fe,ind_fg,b(g,:),rho(g), &
+#ifdef DKLINEARIZED
+             q_cyl(g),xy_face(g,:), &
+#endif
                n_g(g,:),diff_iso_fac(:,:,g),diff_ani_fac(:,:,g),neutral_limiter_phi(g),NNif,Nif,Nfbn,ufg(g,:),qfg(g,:),tau, &
                topology_region(g),topology_normal(g,:),uef=uefg(g,:),dtau_du=dtau_du)
         ENDIF
@@ -1163,7 +1245,7 @@ CONTAINS
         tau(i,i) = numer%tau(i)
       END DO
     ELSE
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
       CALL computeTauGaussPoints(up,uf,b,n,iel,xy,tau,diff_iso,dtau_du,region,rho)
 #else
       CALL computeTauGaussPoints(up,uf,b,Bmod,n,iel,ifa,MERGE(1.d0,0.d0,physical_boundary),xy,tau)
@@ -1194,17 +1276,6 @@ CONTAINS
 
 #else
 !TOR3D
-  phys%heating_amplitude = 0.d0
-#ifdef TEMPERATURE
-  IF (switch%testcase >= 50 .AND. switch%testcase <= 59 .AND. phys%heating_power > 0.d0) THEN
-     IF (phys%r_axis+phys%heating_dr <= 0.d0) THEN
-        PRINT *, 'Active Gaussian heating requires a positive radial source centre'
-        STOP 1
-     ENDIF
-    ! large aspect ratio assumption and low width of source
-     phys%heating_amplitude = phys%heating_power/2./PI**2/phys%heating_sigmar/phys%heating_sigmaz/(phys%r_axis+phys%heating_dr)
-  ENDIF
-#endif
   !********************************************
   !
   !                 2D routines
@@ -1216,7 +1287,7 @@ CONTAINS
   !************************************
 
   !$OMP PARALLEL DEFAULT(SHARED) &
-  !$OMP PRIVATE(iel,ifa,iface,inde,indf,Xel,Xfl,i,qe,qef,ue,uef,uf,u0e,Bel,Bfl,fluxel,omegael,q_cylel,psiel,external_heating_ions_el,external_heating_electrons_el,psifl,q_cylfl,omegafl,isdir,Jtorel,wall_source_totals_el) &
+  !$OMP PRIVATE(iel,ifa,iface,inde,indf,Xel,Xfl,i,qe,qef,ue,uef,uf,u0e,Bel,Bfl,fluxel,omegael,q_cylel,psiel,psifl,q_cylfl,omegafl,isdir,Jtorel,wall_source_totals_el) &
   !$OMP PRIVATE(element_diagnostics_on,face_diagnostics_on,thread_diagnostics) &
   !$OMP FIRSTPRIVATE(phys)
 
@@ -1236,13 +1307,6 @@ CONTAINS
     fluxel = phys%magnetic_flux(Mesh%T(iel,:))
     
     !external heating
-    IF (switch%external_heating) THEN
-      external_heating_ions_el = phys%external_heating_ions(Mesh%T(iel,:))
-      external_heating_electrons_el = phys%external_heating_electrons(Mesh%T(iel,:))
-    ELSE
-      external_heating_ions_el = 0.
-      external_heating_electrons_el = 0.
-    ENDIF
 
     ! Normalized magnetic flux of the nodes of the element: PSI el
     psiel = phys%magnetic_psi(Mesh%T(iel,:))
@@ -1280,7 +1344,7 @@ CONTAINS
 #endif
 
     ! Compute the matrices for the element
-    CALL elemental_matrices_volume(iel,Xel,Bel,fluxel,omegael,q_cylel,psiel,external_heating_ions_el,external_heating_electrons_el,qe,ue,u0e,Jtorel,wall_source_totals_el, &
+    CALL elemental_matrices_volume(iel,Xel,Bel,fluxel,omegael,q_cylel,psiel,qe,ue,u0e,Jtorel,wall_source_totals_el, &
       &element_diagnostics_on,thread_diagnostics)
 
 
@@ -1389,12 +1453,11 @@ CONTAINS
   !***************************************************
   ! Volume computation in 2D
   !***************************************************
-  SUBROUTINE elemental_matrices_volume(iel,Xel,Bel,fluxel,omegael,q_cylel,psiel,external_heating_ions_el,external_heating_electrons_el,qe,ue,u0e,Jtorel,wall_source_totals_el,diagnostics_on,diagnostics)
+  SUBROUTINE elemental_matrices_volume(iel,Xel,Bel,fluxel,omegael,q_cylel,psiel,qe,ue,u0e,Jtorel,wall_source_totals_el,diagnostics_on,diagnostics)
 
       INTEGER,INTENT(IN)            :: iel
       REAL*8,INTENT(IN)             :: Xel(:,:)
       REAL*8,INTENT(IN)             :: Bel(:,:),fluxel(:),psiel(:),Jtorel(:)
-      REAL*8,INTENT(IN)             :: external_heating_ions_el(:),external_heating_electrons_el(:)
       REAL*8,INTENT(IN)             :: omegael(:),q_cylel(:)
       REAL*8,INTENT(IN)             :: qe(:,:)
       REAL*8,INTENT(IN)             :: ue(:,:),u0e(:,:,:)
@@ -1427,11 +1490,9 @@ CONTAINS
     real*8                        :: auxdiffsc(Ng2d)
     real*8                        :: Pi,sigma,x0,A,r
 #ifdef TEMPERATURE
-    real*8                        :: gaussian_heating
 #endif
     real*8                        :: th_n = 1.e-14
     real*8                        :: neutral_limiter_phi(Ng2d)
-      REAL*8                        :: external_heating_ions_gauss(Ng2d), external_heating_electrons_gauss(Ng2d)
 
       inn = phys%idx_rhon_eq
 
@@ -1499,15 +1560,6 @@ CONTAINS
       Jtor = 0.
     END IF
 
-    ! External heating at Gauss points
-    IF (switch%external_heating) THEN
-      external_heating_ions_gauss = MATMUL(refElPol%N2D,external_heating_ions_el)
-      external_heating_electrons_gauss = MATMUL(refElPol%N2D,external_heating_electrons_el)
-    ELSE
-      external_heating_ions_gauss = 0.
-      external_heating_electrons_gauss = 0.
-    END IF
-
     ! Solution at Gauss points
       ueg = MATMUL(refElPol%N2D,ue)
       qeg = MATMUL(refElPol%N2D,qe)
@@ -1519,9 +1571,11 @@ CONTAINS
     CALL setLocalDiff(xy,ueg,diff_iso_vol,diff_ani_vol)
 #endif
 
+#ifdef TEMPERATURE
     IF (switch%import_diffusion_1D) THEN
       CALL add_1D_diff(rho_pol_norm,diff_iso_vol,diff_ani_vol)
     ENDIF
+#endif
 
     IF (switch%transport_1d) THEN
       CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_vol,&
@@ -1607,20 +1661,6 @@ CONTAINS
 !          ENDIF
 !#endif
         ENDIF
-#ifdef TEMPERATURE
-      ! additional heating
-
-      if (phys%heating_amplitude>1e-10) then
-        if (abs(xy(g,1)-(phys%r_axis+phys%heating_dr))<3.*abs(phys%heating_sigmar)) then
-          if (abs(xy(g,2)-(phys%z_axis+phys%heating_dz))<3.*abs(phys%heating_sigmaz)) then
-            gaussian_heating = phys%heating_amplitude*exp(-((xy(g,1)-(phys%r_axis+phys%heating_dr))**2)/(phys%heating_sigmar**2)) &
-                                                    *exp(-((xy(g,2)-(phys%z_axis+phys%heating_dz))**2)/(phys%heating_sigmaz**2))
-            force(g,3) = force(g,3)+phys%heating_ion_fraction*gaussian_heating
-            force(g,4) = force(g,4)+(1.d0-phys%heating_ion_fraction)*gaussian_heating
-          endif
-        endif
-      endif
-#endif
       END DO
     END IF
 
@@ -1652,11 +1692,7 @@ CONTAINS
 		!! end sources
 
 #ifdef TEMPERATURE
-    ! Add imported heating after testcase-specific sources, including 61/62.
-    IF (switch%external_heating .AND. switch%testcase >= 50 .AND. switch%testcase <= 69) THEN
-      force(:,3) = force(:,3)+external_heating_ions_gauss
-      force(:,4) = force(:,4)+external_heating_electrons_gauss
-    ENDIF
+    CALL add_prescribed_heating(iel,xy,force)
 #endif
 
     Ngauss = Ng2d
@@ -1871,9 +1907,11 @@ CONTAINS
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
 #endif
 
+#ifdef TEMPERATURE
     IF (switch%import_diffusion_1D) THEN
       CALL add_1D_diff(rho_pol_norm,diff_iso_fac,diff_ani_fac)
     ENDIF
+#endif
 
     IF (switch%transport_1d) THEN
       CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
@@ -1930,10 +1968,10 @@ CONTAINS
       ELSE
         ! Non constant stabilization
         ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
           CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g,iel,xyf(g,:),tau,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g,iel,0.,xyf(g,:),tau,diff_iso_tau(:,:,g))
+          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifa,0.d0,xyf(g,:),tau)
 #endif
       END IF
 
@@ -2075,9 +2113,11 @@ CONTAINS
 #endif
 
 
+#ifdef TEMPERATURE
     IF (switch%import_diffusion_1D) THEN
       CALL add_1D_diff(rho_pol_norm,diff_iso_fac,diff_ani_fac)
     ENDIF
+#endif
 
     IF (switch%transport_1d) THEN
       CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
@@ -2136,10 +2176,10 @@ CONTAINS
       ELSE
         ! Non constant stabilization
         ! Compute tau in the Gauss points
-#ifdef TEMPERATURE
+#if defined(TEMPERATURE) || (defined(NGAMMA) && !defined(VORTICITY))
           CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),n_g,iel,xyf(g,:),tau,diff_iso_tau(:,:,g),dtau_du,topology_region(g),rho_pol_norm(g))
 #else
-          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),qfg(g,:),b(g,:),n_g,iel,isext,xyf(g,:),tau,diff_iso_tau(:,:,g))
+          CALL computeTauGaussPoints(upgf(g,:),ufg(g,:),b(g,:),Bmod(g),n_g,iel,ifa,isext,xyf(g,:),tau)
 #endif
       END IF
 
@@ -2445,6 +2485,40 @@ CONTAINS
     pump_totals(2) = SUM(MATMUL(pump_matrix,ue(:,inn)))
 
   ENDSUBROUTINE assemble_neutral_pump_source
+#endif
+
+#ifdef TEMPERATURE
+  SUBROUTINE add_prescribed_heating(iel,xy,force)
+    INTEGER, INTENT(IN) :: iel
+    REAL*8, INTENT(IN) :: xy(:,:)
+    REAL*8, INTENT(INOUT) :: force(:,:)
+    REAL*8 :: dr,dz,gaussian,ions(SIZE(xy,1)),electrons(SIZE(xy,1))
+    INTEGER :: g,first,last,npol
+
+    ! In 3D each toroidal quadrature plane uses the same poloidal R-Z profile.
+    npol = SIZE(xy,1)
+    IF (phys%heating_amplitude > 1.d-10) THEN
+      DO g = 1,npol
+        dr = xy(g,1) - (phys%r_axis + phys%heating_dr)
+        dz = xy(g,2) - (phys%z_axis + phys%heating_dz)
+        IF (ABS(dr) < 3.d0*ABS(phys%heating_sigmar) .AND. ABS(dz) < 3.d0*ABS(phys%heating_sigmaz)) THEN
+          gaussian = phys%heating_amplitude*EXP(-dr**2/phys%heating_sigmar**2)*EXP(-dz**2/phys%heating_sigmaz**2)
+          force(g::npol,3) = force(g::npol,3) + phys%heating_ion_fraction*gaussian
+          force(g::npol,4) = force(g::npol,4) + (1.d0-phys%heating_ion_fraction)*gaussian
+        ENDIF
+      ENDDO
+    ENDIF
+
+    IF (switch%external_heating .AND. switch%testcase >= 50 .AND. switch%testcase <= 69) THEN
+      ions = MATMUL(refElPol%N2D,phys%external_heating_ions(Mesh%T(iel,:)))
+      electrons = MATMUL(refElPol%N2D,phys%external_heating_electrons(Mesh%T(iel,:)))
+      DO first = 1,SIZE(force,1),npol
+        last = first + npol - 1
+        force(first:last,3) = force(first:last,3) + ions
+        force(first:last,4) = force(first:last,4) + electrons
+      ENDDO
+    ENDIF
+  END SUBROUTINE add_prescribed_heating
 #endif
 
   SUBROUTINE setTimeIntegrationCoefficients(ktis)

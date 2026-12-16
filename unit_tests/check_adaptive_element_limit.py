@@ -156,7 +156,7 @@ def main():
                         evaluator = 4
                         params = re.sub(r"(?m)^( *param_est\s*=).*", r"\1 1", params)
                         params = re.sub(r"(?m)^( *tol_est\s*=).*", r"\1 1e-10", params)
-                    params = re.sub(r"(?m)^(\s*evaluator\s*=\s*)0", rf"\g<1>{evaluator}", params)
+                    params = re.sub(r"(?m)^(\s*evaluator\s*=\s*)\d+", rf"\g<1>{evaluator}", params)
                     (scratch / "param.txt").write_text(params.replace("&ADAPT_LST",
                                                        "&ADAPT_LST\n    " + mesh_options[mode], 1))
                 if mode in ("reject", "periodic", "curve_cap", "curve_exhausted", "curve_disabled", "curve_limited", "curve_iso_disabled"):

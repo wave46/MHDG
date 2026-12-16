@@ -296,6 +296,41 @@ CONTAINS
 
   SUBROUTINE fs_reshape_solution_fields(ures, qres)
     REAL*8, ALLOCATABLE, INTENT(OUT) :: ures(:, :), qres(:, :)
+#ifdef TOR3D
+    REAL*8, POINTER :: u(:,:,:,:,:), q(:,:,:,:,:,:)
+    REAL*8 :: weights(refElTor%Nnodes1d)
+    REAL*8 :: u_average(phys%Neq,refElPol%Nnodes2D)
+    REAL*8 :: q_average(Mesh%Ndim,phys%Neq,refElPol%Nnodes2D)
+    INTEGER :: pol_nodes, tor_nodes, cells, iel, sector, node, first, last
+
+    pol_nodes = refElPol%Nnodes2D
+    tor_nodes = refElTor%Nnodes1d
+    cells = Mesh%Nelems
+    u(1:phys%Neq,1:pol_nodes,1:tor_nodes,1:cells,1:numer%ntor) => sol%u
+    q(1:3,1:phys%Neq,1:pol_nodes,1:tor_nodes,1:cells,1:numer%ntor) => sol%q
+    ALLOCATE(ures(cells*pol_nodes,phys%Neq), qres(cells*pol_nodes,Mesh%Ndim*phys%Neq))
+
+    ! For an axisymmetric equilibrium, the radial labels and poloidal
+    ! measures are constant in phi. Average the elemental polynomials in
+    ! phi first and keep only the gradient components in the poloidal plane.
+    weights = MATMUL(refElTor%gauss_weights1D,refElTor%N1D)/(2.d0*numer%ntor)
+    !$OMP PARALLEL DO PRIVATE(sector,node,first,last,u_average,q_average)
+    DO iel = 1,cells
+       u_average = 0.d0
+       q_average = 0.d0
+       DO sector = 1,numer%ntor
+          DO node = 1,tor_nodes
+             u_average = u_average + weights(node)*u(:,:,node,iel,sector)
+             q_average = q_average + weights(node)*q(:Mesh%Ndim,:,:,node,iel,sector)
+          ENDDO
+       ENDDO
+       first = (iel - 1)*pol_nodes + 1
+       last = iel*pol_nodes
+       ures(first:last,:) = TRANSPOSE(u_average)
+       qres(first:last,:) = TRANSPOSE(RESHAPE(q_average,[Mesh%Ndim*phys%Neq,pol_nodes]))
+    ENDDO
+    !$OMP END PARALLEL DO
+#else
     INTEGER :: sizeu
 
     sizeu = SIZE(sol%u)
@@ -303,6 +338,7 @@ CONTAINS
     ALLOCATE(qres(sizeu/phys%Neq, phys%Neq*Mesh%Ndim))
     ures = TRANSPOSE(RESHAPE(sol%u, [phys%Neq, sizeu/phys%Neq]))
     qres = TRANSPOSE(RESHAPE(sol%q, [phys%Neq*Mesh%Ndim, sizeu/phys%Neq]))
+#endif
   END SUBROUTINE fs_reshape_solution_fields
 
   FUNCTION fs_compute_rho_max(region_policy) RESULT(rho_max_glob)
@@ -428,7 +464,11 @@ CONTAINS
        irho = FLOOR(rho_g/this%drho) + 1
        irho = MIN(MAX(irho, 1), this%nrho)
        weight_g = refElPol%gauss_weights2D(g)*ABS(detJ(g))
+#ifdef TOR3D
+       weight_g = numer%tmax*xy(g, 1)*weight_g
+#else
        IF (switch%axisym) weight_g = 2.d0*twopi_const*xy(g, 1)*weight_g
+#endif
 
        this%shell_weight(irho) = this%shell_weight(irho) + weight_g
        this%U_sum(:, irho) = this%U_sum(:, irho) + ueg(g, :)*weight_g

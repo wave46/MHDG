@@ -38,12 +38,29 @@ def check_dimension(build, ndim):
             raise RuntimeError(f'{ndim}D coefficient check did not finish')
 
 
+def check_isothermal(build):
+    flags = [flag for flag in FLAGS if not flag.startswith('-D') or flag == '-DNGAMMA']
+    with tempfile.TemporaryDirectory(prefix='tau_values_isothermal_') as directory:
+        tmp = Path(directory)
+        includes = ['-I', str(tmp), '-I', str(build), '-J', str(tmp)]
+        subprocess.run(['gfortran', *flags, *includes, '-c', str(ROOT/'src/Models/NGamma/physics.f90'),
+                        '-o', 'physics.o'], cwd=tmp, check=True)
+        subprocess.run(['gfortran', *flags, *includes,
+                        str(ROOT/'unit_tests/fortran/test_stabilization_isothermal.f90'),
+                        'physics.o', str(build/'globals.o'), '-Wl,--gc-sections', '-o', 'probe'], cwd=tmp, check=True)
+        result = subprocess.run([str(tmp/'probe')], cwd=tmp, check=True, capture_output=True, text=True)
+        print(result.stdout, end='')
+        if 'Isothermal stabilization values: PASS' not in result.stdout:
+            raise RuntimeError('Isothermal coefficient check did not finish')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, default=ROOT/'lib')
     args = parser.parse_args()
     for ndim in (2, 3):
         check_dimension(args.build_dir.resolve(), ndim)
+    check_isothermal(args.build_dir.resolve())
 
 
 if __name__ == '__main__':

@@ -49,6 +49,7 @@ class Fixture:
     angle: float
     energy_threshold: float
     derivatives: bool = True
+    density_threshold: float = .01
 
 
 @dataclass
@@ -109,9 +110,8 @@ def production_wrapper(model):
     blocks["DIFFUSION_FACTOR"] = "    momentum_diffusion_factor =" + blocks["DIFFUSION_FACTOR"]
     factor = re.search(r"momentum_diffusion_factor=(.*?), &", boundary_path.read_text())[1]
     blocks["DIAGNOSTIC_FACTOR"] = "plasma%momentum_diffusion_factor=" + factor
-    if not model.isothermal:
-        expression = re.search(r"momentum_target=(.*?), &", boundary_path.read_text(), re.S)[1]
-        blocks["DIAGNOSTIC_TARGET"] = "target=" + expression.replace("&", "").replace("\n", "")
+    expression = re.search(r"diagnostic_plasma_bc%momentum_target\s*=\s*([^\n]+)", assembly)[1]
+    blocks["DIAGNOSTIC_TARGET"] = "target=" + expression
     wrapper = (ROOT / "unit_tests/fortran/test_bohm_momentum.f90").read_text()
     for name, block in blocks.items():
         wrapper = wrapper.replace("! PRODUCTION_" + name, block)
@@ -127,7 +127,7 @@ class BohmProbe:
         self.iso = np.diag(np.linspace(.3, .8, neq))
         self.ani = np.diag(np.linspace(.06, .12, neq))
         array = np.ctypeslib.ndpointer(dtype=np.float64, flags="F_CONTIGUOUS")
-        library.probe.argtypes = [array]*8 + [ctypes.c_double]*3 + [ctypes.c_int]*2 + [array]*7
+        library.probe.argtypes = [array]*8 + [ctypes.c_double]*4 + [ctypes.c_int]*2 + [array]*7
         library.probe.restype = None
 
     def evaluate(self, fixture, element, tau, tangent, retain):
@@ -139,7 +139,7 @@ class BohmProbe:
                   fixture.magnetic, NORMAL, tau)
         lag_velocity = fixture.trace[1]/fixture.trace[0]
         self.library.probe(*[np.asfortranarray(a) for a in arrays], fixture.angle,
-                           fixture.energy_threshold, lag_velocity, tangent, retain,
+                           fixture.energy_threshold, fixture.density_threshold, lag_velocity, tangent, retain,
                            ju, jh, jq, rhs, weights, target, diagnostic)
         return ju, jh, jq, rhs, weights, target[0], diagnostic
 
@@ -166,17 +166,18 @@ def smoothstep(z):
 def reference_target(model, fixture, element, trace):
     bn = fixture.magnetic[0]*NORMAL[0]+fixture.magnetic[1]*NORMAL[1]
     sign = 1. if bn >= 0 else -1.
-    beta = max(trace[2], 1.e-20)/(max(trace[2], 1.e-20) + fixture.energy_threshold)
     if model.isothermal:
-        original = max(fixture.trace[2], 1.e-20)
-        beta = original/(original + fixture.energy_threshold)  # Existing frozen suppression.
-        active = float(abs(trace[1]/trace[0]) <= 1./beta or abs(bn) <= fixture.angle)
+        density = max(fixture.trace[0], 0.)
+        # The isothermal wall freezes this factor in the linearization.
+        beta = density/(density + fixture.density_threshold) if fixture.density_threshold > 0 else 1.
+        active = float(beta*abs(trace[1]/trace[0]) <= 1. or abs(bn) <= fixture.angle)
         angle = 1.
         if abs(bn) <= fixture.angle:
             angle = abs(bn)/fixture.angle if fixture.angle > 0 else 0.
         weights = np.array([0., active, 1.-active])
         target = active*sign*beta*angle*element[0] + (1.-active)*element[1]
         return weights, target
+    beta = max(trace[2], 1.e-20)/(max(trace[2], 1.e-20) + fixture.energy_threshold)
     cs = np.sqrt(2./3./trace[0]*(trace[2]+trace[3]-.5*trace[1]**2/trace[0]))
     angle = smoothstep(abs(bn)/fixture.angle) if fixture.angle > 0 else float(bn != 0)
     active = 1.-smoothstep((sign*trace[1]/(trace[0]*cs)-1./beta)/MACH_WIDTH)
@@ -242,6 +243,15 @@ def special_fixtures(model):
     if model.isothermal:
         trace = np.array([.8, .2, 1.6, 1., *tail])
         yield Fixture('zero angular threshold at exact tangency', trace, np.zeros(2), 0., .2)
+        # Half suppression at normalized plasma density .01. A third
+        # field and the thermal threshold must have no effect.
+        for third, threshold, mach in product([1.e-6, 2.], [0., .2], [1.5, 2.5]):
+            trace = np.array([.01, .01*mach, third, 1., *tail])
+            yield Fixture('isothermal density scale and release', trace, .2*NORMAL, .1, threshold)
+        for threshold, mach in product([0., .04], [.5, 1.5]):
+            trace = np.array([.01, .01*mach, .1, 1., *tail])
+            yield Fixture('isothermal density override', trace, .2*NORMAL, .1, .2,
+                          density_threshold=threshold)
     for sign in [-1., 1.]:
         trace = np.array([.8, -sign*.3, 2., 1., *tail])
         yield Fixture('inward flow without angular threshold', trace, sign*.03*NORMAL, 0., .2)
@@ -278,7 +288,8 @@ def check_case(probe, fixture, stabilization, tangent, retain, results):
     results.states += 1
     derivatives = fixture.derivatives
     if probe.model.isothermal:
-        derivatives = derivatives and abs(abs(trace[1]/trace[0])-1.) > .1
+        density = trace[0]
+        derivatives = derivatives and abs(abs(trace[1])/(density + fixture.density_threshold)-1.) > .1
     if derivatives:
         check_jacobian(probe, fixture, element, tau, tangent, retain, np.column_stack((ju, jh, jq)), results)
 

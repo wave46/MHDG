@@ -88,6 +88,9 @@ scaling, capped temperatures and a trial undershoot.
 For admissible states it also checks the common coefficient against the
 characteristic speeds and their polynomial identity in the production
 convection Jacobian.
+The isothermal fixture checks the two automatic NGamma coefficients against
+the normal flux Jacobian for conservative and logarithmic density, including
+a tangential face and both 3D face orientations.
 
 `make check-temperature-exchange` checks source values, finite-difference
 Jacobians, continuity at zero electron temperature, recovery signs and

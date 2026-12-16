@@ -11,7 +11,7 @@ CAD constraints and meshing can affect the lengths of individual edges.
 
 ## Directional triangles
 
-For 2D temperature models, set `align_mesh = .true.` to generate directional
+For 2D and toroidal 3D temperature models, set `align_mesh = .true.` to generate directional
 triangles with BAMG. The optional `alignment_max_stretch` defaults to 10
 and caps the requested elongation. The default `align_mesh = .false.` uses
 isotropic Delaunay triangles and ignores the stretch setting. An explicit cap
@@ -28,6 +28,13 @@ weight. Their average at each shared vertex gives the principal directions.
 The larger eigenvalue sets the short axis. Normalizing by that eigenvalue
 gives a shape $S$ with unit short-axis coefficient. The stretch cap bounds
 the long axis, and a uniform field gives an isotropic shape.
+
+In 3D, each toroidal solution plane contributes a tensor built from its
+radial and vertical gradients. The angular average of those tensors gives
+the directions and stretch of a single poloidal mesh, which is then
+extruded at the existing toroidal resolution. For gradient-length sizing,
+the smallest width requested at each vertex across the planes sets the
+gradient constraint. Toroidal remeshing uses `npartor = 1`.
 
 With estimator or indicator sizing, the incoming triangle length is
 $h_K=\max_e\sqrt{e^T\bar S_K e}$ over its three corner edges.
@@ -133,6 +140,16 @@ vary sufficiently slowly. In the exactly uniform case the averaged tensor
 has zero largest eigenvalue, so the gradients make no refinement request.
 There is no flatness threshold. Weaker relative gradients permit coarsening
 at the next remesh, subject to any incident indicator request.
+
+## Projection near curved walls
+
+When a new point on the curved CAD wall lies outside the donor mesh,
+projection can reuse the value at the closest point in the old mesh.
+`projection_recovery_distance_ratio` bounds that gap as a fraction of the
+shortest corner edge of the nearest donor triangle. The reference decks
+set 0.03. If the setting is omitted, the solver uses 0.01.
+For a linear donor along a curved wall, use the measured chord-to-wall gap
+relative to that edge length to choose a case-specific value.
 
 ## Positivity after mesh transfer
 

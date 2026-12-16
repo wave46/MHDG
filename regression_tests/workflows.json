@@ -186,7 +186,8 @@
     "cold_3d_ngamma": {
       "extends": "cold_3d_ngammatite",
       "model": "NGamma",
-      "parameter_overrides": {"stab": 5}
+      "description": "Take one Newton update on a short physical step from the isothermal 3D cold start",
+      "parameter_overrides": {"stab": 2, "steady": false, "dt0": 1e-4, "tNR": 2e-4}
     },
     "bootstrap_3d": {
       "extends": "cold_3d_ngammatite",

@@ -658,9 +658,7 @@ CONTAINS
     TYPE(hdg_residual_t) :: residual
 
     result = newton_result_t()
-#ifndef TOR3D
     CALL hdg_residual%begin_solve()
-#endif
     use_prediction = .FALSE.
     IF (PRESENT(predicted)) use_prediction = predicted
     ! A rejected prediction retries from the accepted fields on the same mesh first.
@@ -677,7 +675,6 @@ CONTAINS
           IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
           RETURN
        ENDIF
-#ifndef TOR3D
        IF(hdg_residual%converged(errNR))THEN
           physical_iterate_valid=physical_solution_is_admissible(sol%u)
           IF(newton_candidate_is_acceptable(physical_iterate_valid))THEN
@@ -685,7 +682,6 @@ CONTAINS
              RETURN
           ENDIF
        ENDIF
-#endif
        restart_refinement = adapt%adaptivity .AND. restart_adapt
        CALL compute_newton_update(result%status,residual,accepted,species_rejected,linear_failed)
        IF (result%status%outcome /= solve_success) THEN
@@ -799,7 +795,6 @@ CONTAINS
     CALL HDG_computeJacobian()
     ! Set boundary conditions
     CALL hdg_BC()
-#ifndef TOR3D
     IF(TRIM(numer%newton_formulation)=='incremental')THEN
       CALL evaluate_hdg_residual(residual)
       CALL hdg_residual%evaluate(residual)
@@ -807,7 +802,6 @@ CONTAINS
       CALL hdg_residual%evaluate()
     ENDIF
     CALL hdg_residual%report()
-#endif
   END SUBROUTINE assemble_newton_system
 
   SUBROUTINE compute_newton_update(status, residual, accepted, species_rejected, linear_failed)
@@ -819,7 +813,6 @@ CONTAINS
 
     species_rejected=.FALSE.
     previous_u=sol%u;previous_q=sol%q;previous_trace=sol%u_tilde
-#ifndef TOR3D
     IF(TRIM(numer%newton_formulation)=='incremental')THEN
       ! Only the elimination RHS changes; physical matrices remain intact.
       CALL hdg_Mapping(element_conservation_residual=residual%u, &
@@ -828,12 +821,9 @@ CONTAINS
       ! Prescribed traces have no unknown columns and receive zero increments.
       sol%u_tilde=0.d0
     ELSE
-#endif
       CALL hdg_Mapping()
       CALL hdg_Assembly()
-#ifndef TOR3D
     ENDIF
-#endif
 
     ! Obtain the complete condensed Newton trial before relaxing any field.
 #ifdef WITH_PETSC
@@ -843,13 +833,11 @@ CONTAINS
 #endif
     linear_failed = status%outcome /= solve_success
     IF (.NOT.linear_failed) CALL compute_element_solution()
-#ifndef TOR3D
     IF(status%outcome==solve_success.AND.TRIM(numer%newton_formulation)=='incremental')THEN
       sol%u=previous_u+sol%u
       sol%q=previous_q+sol%q
       sol%u_tilde=previous_trace+sol%u_tilde
     ENDIF
-#endif
 #if defined(TEMPERATURE) && !defined(TOR3D)
     IF (status%outcome==solve_success .AND. numer%newton_positivity_backtracking) THEN
        CALL limit_species_trial(previous_u,sol%u,numer%dumpnr,status)
@@ -1811,9 +1799,7 @@ CONTAINS
 
     ! Re-Compute first equation (definition of the gradient)
     CALL HDG_precalculatedfirstequation()
-#ifndef TOR3D
     CALL hdg_residual%invalidate_mesh()
-#endif
 
   END SUBROUTINE rebuild_mesh_solver_state
 
