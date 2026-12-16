@@ -2,7 +2,28 @@ MODULE input_files
   IMPLICIT NONE
   PRIVATE
   PUBLIC :: resolve_input_filename, numbered_stem, numbered_filename, last_numbered_frame
+  PUBLIC :: set_mesh_order_suffix
 CONTAINS
+  SUBROUTINE set_mesh_order_suffix(name, degree)
+    CHARACTER(*), INTENT(INOUT) :: name
+    INTEGER, INTENT(IN) :: degree
+    CHARACTER(16) :: number
+    INTEGER :: marker, last, digits
+
+    ! Only a trailing _P<degree> in the mesh stem identifies its order.
+    marker = INDEX(name, '_P', BACK=.TRUE.)
+    IF (marker <= INDEX(name, '/', BACK=.TRUE.)) RETURN
+    last = LEN_TRIM(name)
+    IF (last >= 3) THEN
+       IF (name(last-2:last) == '.h5') last = last-3
+    ENDIF
+    digits = marker+2
+    IF (digits > last) RETURN
+    IF (VERIFY(name(digits:last),'0123456789') /= 0) RETURN
+    WRITE(number,'(I0)') degree
+    name = name(:digits-1)//TRIM(number)//name(last+1:)
+  END SUBROUTINE set_mesh_order_suffix
+
   SUBROUTINE resolve_input_filename(path, extension, filename, ierr)
     CHARACTER(LEN=*), INTENT(IN) :: path, extension
     CHARACTER(LEN=*), INTENT(OUT) :: filename

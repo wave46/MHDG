@@ -17,7 +17,7 @@ MODULE Main_utils
   USE global_system_solver, ONLY: solve_global_system
   USE element_solution_module, ONLY: compute_element_solution
   USE adaptivity_indicator_module, ONLY: compute_error_oscillations
-  USE input_files, ONLY: resolve_input_filename
+  USE input_files, ONLY: resolve_input_filename, set_mesh_order_suffix
   USE in_out
   USE GMSH_io_module, ONLY: load_gmsh_mesh, HDF5_save_mesh, convert_gmsh_to_hdf5, gmsh_mesh2d_write, hdf5_save_mesh_struct
   USE reference_element
@@ -1298,7 +1298,9 @@ CONTAINS
       ENDIF
       WRITE (nid, *) MPIvar%glob_id + 1
       WRITE (npr, *) MPIvar%glob_size
-      h5_filename = TRIM(ADJUSTL(mesh_name)) // '_' // TRIM(ADJUSTL(nid)) // '_' // TRIM(ADJUSTL(npr)) // '.h5'
+      h5_filename = TRIM(ADJUSTL(mesh_name))
+      CALL set_mesh_order_suffix(h5_filename, Mesh%Nnodesperface-1)
+      h5_filename = TRIM(h5_filename) // '_' // TRIM(ADJUSTL(nid)) // '_' // TRIM(ADJUSTL(npr)) // '.h5'
       Mesh%X = Mesh%X*phys%lscale
       CALL HDF5_save_mesh_struct(Mesh, h5_filename)
       Mesh%X = Mesh%X/phys%lscale
@@ -1886,11 +1888,7 @@ CONTAINS
     l = LEN(save_name)
     i = INDEX(save_name, '/', .TRUE.)
     save_name = save_name(i + 1:l)
-    ! look for the P of the order of the polynomial (P4 for example)
-    i = INDEX(save_name, 'P', .TRUE.)
-    WRITE (Num, "(i10)") refElPol%nDeg
-    save_name(i+1:i+1) = TRIM(ADJUSTL(Num))
-
+    CALL set_mesh_order_suffix(save_name, refElPol%nDeg)
 
 #ifdef TOR3D
     ! Add the number of toroidal elements
