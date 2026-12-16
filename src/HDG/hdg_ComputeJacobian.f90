@@ -508,6 +508,11 @@ CONTAINS
     ! toroidal current at Gauss points
     IF (switch%ohmicsrc) THEN
        Jtor = MATMUL(refElTor%N3D,Jtorel)
+       IF (toroidal_current_from_flux .AND. magnetic_geometry_cache%is_initialized) THEN
+          DO igtor = 1, Ng1dtor
+             WHERE (topology_region /= magnetic_region_core) Jtor((igtor-1)*Ng2d+1:igtor*Ng2d) = 0.d0
+          END DO
+       ENDIF
     ELSE
       Jtor = 0.
     END IF
