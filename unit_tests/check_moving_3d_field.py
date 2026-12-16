@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -107,6 +108,36 @@ def check_checkpoint(directory, phi):
             assert np.all(np.isfinite(h[f"solution/{field}"][:])), field
 
 
+def check_legacy_restart(directory, command, env):
+    # Numbered legacy frames use the previous accepted clock to validate dt.
+    param = directory / "param.txt"
+    text = re.sub(r"(?m)^  (time_mode|time_units|t_final) = .*\n", "", param.read_text())
+    text = text.replace("&SWITCH_LST", "&SWITCH_LST\n  ME = .true.")
+    text = text.replace("equilibrium.h5", "field_0000.h5").replace("nts = 1", "nts = 2")
+    param.write_text(text)
+    shutil.copyfile(directory / "field_0001.h5", directory / "field_0002.h5")
+    for step in range(3):
+        with h5py.File(directory / f"field_{step:04d}.h5", "r+") as frame:
+            frame["time"][...] = step * FRAME_TIME
+            frame["dt"] = FRAME_TIME
+
+    def solve(*args):
+        result = subprocess.run([*command, *args], cwd=directory, env=env,
+                                text=True, capture_output=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    solve()
+    seed, = directory.glob("Sol3D_mesh_*_0001.h5")
+    last, = directory.glob("Sol3D_mesh_*_0002.h5")
+    continuous = directory / "continuous.h5"
+    last.rename(continuous)
+    solve(seed.name)
+    with h5py.File(continuous) as expected, h5py.File(last) as actual:
+        for key in ("simulation_parameters/time/Current_time", "simulation_parameters/time/Current_time_step_number",
+                    "magnetic/magnetic_field", "solution/u", "solution/q", "solution/u_tilde"):
+            np.testing.assert_allclose(actual[key][:], expected[key][:], rtol=1.e-12, atol=1.e-13)
+
+
 def main(executable, mode):
     executable = str(Path(executable).resolve())
     launcher = shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")) + ["-n", "2"] if mode == "parall" else []
@@ -123,7 +154,8 @@ def main(executable, mode):
             raise SystemExit(run.stdout + run.stderr)
         assert "Balance diagnostics (" not in run.stdout
         check_checkpoint(directory, phi)
-    print("Moving 3D field cold check: PASS")
+        check_legacy_restart(directory, [*launcher, executable, "mesh.msh"], env)
+    print("Moving 3D field cold and restart checks passed")
 
 
 if __name__ == "__main__":

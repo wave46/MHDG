@@ -1816,12 +1816,10 @@ CONTAINS
     INTEGER, ALLOCATABLE :: ind_q_add(:), indu2D(:), indq2D(:), indu3D(:), indq3D(:), indufp(:), induf2D(:), induf3D(:), indul(:), indql(:), indutl(:)
     REAL*8, ALLOCATABLE    :: u2D(:), q2D(:), ut2D(:), q2D_add(:, :)
     REAL, POINTER:: u_aux(:), u_tilde_aux(:), q_aux(:)
-#else
-    REAL*8               :: t
 #endif
     INTEGER :: Neq, Ndim, Nel, Np, Nfg, Nf, sizeutilde, sizeu, it
     REAL*8, ALLOCATABLE       :: uaux(:,:),utaux(:,:),qaux(:,:)
-    INTEGER              :: logrho_ptr = 0, saved_ME
+    INTEGER              :: logrho_ptr = 0
     Neq = phys%Neq
     mod_ptr => model_string
 #ifdef TOR3D
@@ -1916,10 +1914,10 @@ CONTAINS
           STOP
        ENDIF
 
-       IF (.NOT. time%legacy_input) CALL load_physical_checkpoint(group_id)
+       CALL restore_restart_time(group_id)
        CALL HDF5_group_close(group_id, ierr)
        CALL load_restart_arrays(sol%u, sol%q, sol%u_tilde)
-       IF (time%legacy_input) CALL HDF5_integer_reading(file_id, time%it, 'it')
+       IF (time%legacy_input .AND. .NOT. switch%ME) CALL HDF5_integer_reading(file_id, time%it, 'it')
        CALL HDF5_close(file_id)
     ELSE
        ! Initialization with a 2D solution
@@ -2088,33 +2086,7 @@ CONTAINS
        logrho_ptr = 0
     ENDIF
 #endif
-    IF (.NOT. time%legacy_input) THEN
-       CALL load_physical_checkpoint(group_id)
-    ELSEIF (switch%ME) THEN
-       CALL HDF5_group_open(group_id, 'switches', group_id2, ierr)
-       CALL HDF5_integer_reading(group_id2, saved_ME, 'ME')
-       CALL HDF5_group_close(group_id2, ierr)
-       CALL HDF5_group_open(group_id, 'time', group_id2, ierr)
-       CALL HDF5_integer_reading(group_id2, it, 'Current_time_step_number')
-       CALL HDF5_real_reading(group_id2, t, 'Current_time')
-       ! Preserve static step-1 bootstrap initialization, but restore a real
-       ! ME checkpoint at step 1 just as any later ME checkpoint.
-       IF (saved_ME .NE. 0 .OR. it .GT. 1) THEN
-          IF (it .LT. 0 .OR. it .GT. SIZE(sol%time)) THEN
-             IF (MPIvar%glob_id .EQ. 0) THEN
-                WRITE (6, *) 'ME restart step ', it, ' is outside [0, nts = ', SIZE(sol%time), ']'
-             ENDIF
-             STOP 1
-          ENDIF
-          time%it = it
-          time%ik = it
-          time%t = t
-          sol%Nt = it
-          IF (it .GT. 0) sol%time(it) = t
-       END IF
-       CALL HDF5_group_close(group_id2, ierr)
-       CALL load_feedback_state(group_id)
-    END IF
+    CALL restore_restart_time(group_id)
     CALL HDF5_group_close(group_id, ierr)
 
 
@@ -2212,6 +2184,41 @@ CONTAINS
 
 #endif
   ENDSUBROUTINE HDF5_load_solution
+
+  SUBROUTINE restore_restart_time(group_id)
+    INTEGER(HID_T), INTENT(IN) :: group_id
+    INTEGER(HID_T) :: group_id2
+    INTEGER :: ierr, it, saved_ME
+    REAL*8 :: t
+
+    IF (.NOT. time%legacy_input) THEN
+       CALL load_physical_checkpoint(group_id)
+    ELSEIF (switch%ME) THEN
+       CALL HDF5_group_open(group_id, 'switches', group_id2, ierr)
+       CALL HDF5_integer_reading(group_id2, saved_ME, 'ME')
+       CALL HDF5_group_close(group_id2, ierr)
+       CALL HDF5_group_open(group_id, 'time', group_id2, ierr)
+       CALL HDF5_integer_reading(group_id2, it, 'Current_time_step_number')
+       CALL HDF5_real_reading(group_id2, t, 'Current_time')
+       ! Preserve static step-1 bootstrap initialization, but restore a real
+       ! ME checkpoint at step 1 just as any later ME checkpoint.
+       IF (saved_ME .NE. 0 .OR. it .GT. 1) THEN
+          IF (it .LT. 0 .OR. it .GT. SIZE(sol%time)) THEN
+             IF (MPIvar%glob_id .EQ. 0) THEN
+                WRITE (6, *) 'ME restart step ', it, ' is outside [0, nts = ', SIZE(sol%time), ']'
+             ENDIF
+             STOP 1
+          ENDIF
+          time%it = it
+          time%ik = it
+          time%t = t
+          sol%Nt = it
+          IF (it .GT. 0) sol%time(it) = t
+       END IF
+       CALL HDF5_group_close(group_id2, ierr)
+       CALL load_feedback_state(group_id)
+    END IF
+  END SUBROUTINE restore_restart_time
 
   SUBROUTINE save_equilibrium_position(time_group)
     INTEGER(HID_T), INTENT(IN) :: time_group
