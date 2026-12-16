@@ -35,6 +35,7 @@ CONTAINS
     REAL*8 :: aux
 
     u = 0.
+    up = 0.d0
     a = 2*pi
     N2D = SIZE(x, 1)
     N1D = SIZE(t, 1)
@@ -112,6 +113,10 @@ CONTAINS
     ymin = Mesh%ymin
     xm = 0.5*(xmax + xmin)
     ym = 0.5*(ymax + ymin)
+    ! Additional constant fields have zero conservative gradients.
+    ux = 0.d0
+    uy = 0.d0
+    ut = 0.d0
     upx = 0.
     upy = 0.
     upt = 0.
