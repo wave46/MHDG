@@ -36,7 +36,7 @@ SUBROUTINE READ_input()
   LOGICAL               :: check_neutral_positivity, saveNR_debug
   LOGICAL               :: valid_wall_recycling
   INTEGER               :: thresh, difcor, tis, stab,pertini,init,order_2d
-  INTEGER               :: itmax, itrace, rest, istop, sollib, kspitrace,rprecond, Nrprecond, kspitmax, kspnorm, gmresres,mglevels,mgtypeform
+  INTEGER               :: itmax, itrace, rest, istop, sollib, kspitrace,rprecond, Nrprecond, kspitmax, kspnorm, gmresres,mglevels,mgtypeform,mgcycletype
   INTEGER               :: uinput, printint, testcase, nrp, i
   INTEGER               :: neutral_flux_limiter_tn_source_id
   INTEGER               :: balance_diagnostics_mode_id
@@ -178,7 +178,7 @@ SUBROUTINE READ_input()
     &ionization_ion_energy_fraction, heating_ion_fraction
 #endif
   NAMELIST /UTILS_LST/ PRINTint, dotiming, freqdisp, freqsave, balance_diagnostics_mode,residual_diagnostics_mode, line_integrated_density_diagnostics
-  NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,mglevels, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
+  NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,mglevels, mgtypeform,mgcycletype,itmax, itrace, rest, istop, tol, kmethd, ptype,&
        &petsc_factor_solver, coo_assembly,&
        &smther, jsweeps,&
        &novr, restr, prol, solve, fill, thrsol, smther2, jsweeps2, novr2, restr2, prol2, solve2, fill2, thrsol2, mlcycle,&
@@ -296,8 +296,10 @@ SUBROUTINE READ_input()
   coo_assembly = .TRUE.
   dd_metis = .TRUE.
   igz = .TRUE.
+  gmresres = 30
   mglevels = 1
   mgtypeform = 1
+  mgcycletype = 1
   ME = .FALSE.
   diff_reverse_Ip = .FALSE.
   puff_slope = 0.d0 ! Accepted only for old namelist compatibility.
@@ -406,14 +408,17 @@ SUBROUTINE READ_input()
      ENDIF
   ENDIF
 
+  IF (sollib == 3 .AND. pctype == 'PCMG' .AND. mglevels < 1) ERROR STOP 'PETSc mglevels must be positive'
   IF (sollib == 3 .AND. pctype == 'PCMG' .AND. mglevels > 1) THEN
 #ifdef TOR3D
      IF (npartor /= 1) ERROR STOP '3D PETSc polynomial multigrid currently requires npartor = 1'
 #endif
-     IF (mglevels /= 2 .OR. mgtypeform /= 1) &
-          ERROR STOP 'PETSc polynomial multigrid requires mglevels = 2 and mgtypeform = 1'
-     IF (kspmethd /= 'KSPFGMRES' .OR. kspnorm /= 2) &
-          ERROR STOP 'PETSc polynomial multigrid requires KSPFGMRES with kspnorm = 2'
+     IF (mgtypeform < 1 .OR. mgtypeform > 4) ERROR STOP 'PETSc mgtypeform must be 1 through 4'
+     IF (mgcycletype < 1 .OR. mgcycletype > 2) ERROR STOP 'PETSc mgcycletype must be 1 (V) or 2 (W)'
+     IF ((kspmethd /= 'KSPFGMRES' .AND. kspmethd /= 'KSPGMRES') .OR. kspnorm /= 2) &
+          ERROR STOP 'PETSc polynomial multigrid requires KSPFGMRES or KSPGMRES with kspnorm = 2'
+     IF (kspmethd == 'KSPGMRES' .AND. gmresres < 1) ERROR STOP 'PETSc gmresres must be positive'
+     IF (rprecond == 2 .AND. Nrprecond < 1) ERROR STOP 'PETSc Nrprecond must be positive for periodic reuse'
   ENDIF
 
   ! In moving-equilibrium runs nts is the final global step, not a count of
@@ -989,6 +994,7 @@ SUBROUTINE READ_input()
   lssolver%gmresres       = gmresres
   lssolver%mglevels       = mglevels
   lssolver%mgtypeform     = mgtypeform
+  lssolver%mgcycletype    = mgcycletype
   lssolver%itmax          = itmax
   lssolver%itrace         = itrace
   lssolver%rest           = rest
@@ -1357,6 +1363,7 @@ SUBROUTINE READ_input()
         PRINT *, '                - Gmres restart value                               ', lssolver%gmresres
         PRINT *, '                - Display convergence at each iteration             ', lssolver%kspitrace
         PRINT *, '                - MultiGrid (MG) levels                             ', lssolver%mglevels
+        PRINT *, '                - MultiGrid (MG) cycle type                         ', lssolver%mgcycletype
         PRINT *, '                - MultiGrid (MG) type form                          ', lssolver%mgtypeform
      ENDIF
 

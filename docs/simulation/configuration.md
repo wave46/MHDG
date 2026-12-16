@@ -403,17 +403,45 @@ If FGMRES reports a nonfinite residual with an exactly satisfied initial
 guess, retry with `igz = .true.`. Forcing a first iteration can make
 PETSc 3.26 normalize a zero residual.
 
-For a two-level polynomial multigrid solve, use
-`pctype = 'PCMG'`, `kspmethd = 'KSPFGMRES'`, `kspnorm = 2`,
-`mglevels = 2` and `mgtypeform = 1` with `sollib = 3`. Leave
-`petsc_factor_solver` empty. The coarse level uses half the fine trace
-polynomial degree rounded down. The fine degree must be at least two.
-Both levels use the same mesh geometry. The fine-level Schwarz smoother
-uses direct LU on each subdomain. For a multirank run, PETSc also needs a
-distributed LU backend such as MUMPS for the coarse solve. In 3D, the
-poloidal mesh must be triangular and `npartor = 1` places all toroidal
-sectors on each poloidal MPI partition. The toroidal degree is also halved,
-with a minimum coarse degree of one.
+For polynomial multigrid, a three-level example for degree four is
+
+```fortran
+  sollib = 3
+  pctype = 'PCMG'
+  kspmethd = 'KSPFGMRES'
+  kspnorm = 2
+  mglevels = 3
+  mgtypeform = 1
+  mgcycletype = 1
+  rprecond = 1
+```
+
+Leave `petsc_factor_solver` empty. Set `mglevels = 2` for one coarsening
+step. At step $i$ starting at one, each degree $p$ becomes
+$\max(1,\lfloor p/(2i)\rfloor)$, using the original fine degree.
+For example, degree four gives 4 → 2 → 1. In 3D the toroidal degree follows
+the same rule independently. Each step must reduce at least one degree.
+The mesh geometry and integration points stay fixed across levels.
+
+Choose `mgtypeform` 1 for multiplicative, 2 for additive, 3 for full
+multigrid or 4 for Kaskade. For multiplicative cycles, `mgcycletype` 1
+selects a V-cycle and 2 a W-cycle. GMRES smoothers use restricted additive
+Schwarz with one subdomain per rank and an overlap of three. Local solves
+use LU on the finest level and ILU(1) on intermediate levels. The coarsest
+level uses direct LU. Multiple MPI ranks require a distributed LU backend
+such as MUMPS for this solve. In 3D use triangular poloidal elements and
+`npartor = 1` so each poloidal MPI partition has all toroidal sectors.
+
+The outer solver uses flexible GMRES because the Krylov smoothers can
+change the effect of a cycle from one iteration to the next. With multiple
+levels, the legacy setting `kspmethd = 'KSPGMRES'` also selects flexible
+GMRES and applies `gmresres` as its restart length (default 30).
+
+Use `rprecond = 1` to rebuild the preconditioner at every Newton update.
+With multilevel `PCMG`, `rprecond = 4` rebuilds on the first update and
+again when the previous outer iteration count reaches `kspitmax` or
+rises by at least 25% over the count at the last rebuild. All levels
+follow the same reuse decision.
 
 ## Bohm wall recycling
 

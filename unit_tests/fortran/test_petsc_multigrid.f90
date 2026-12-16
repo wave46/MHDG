@@ -63,7 +63,7 @@ PROGRAM test_petsc_multigrid
   CALL MatCreateAIJ(PETSC_COMM_WORLD, fine_size, fine_size, determine, determine, zero, &
        PETSC_NULL_INTEGER_ARRAY, zero, PETSC_NULL_INTEGER_ARRAY, system%matK, ierr)
   CHKERRA(ierr)
-  CALL create_trace_transfers_2d(system, prolongation, restriction)
+  CALL create_trace_transfers_2d(system, prolongation, restriction, 0)
   CALL MatCreateVecs(prolongation, coarse, fine, ierr); CHKERRA(ierr)
   CALL VecDuplicate(coarse, restricted, ierr); CHKERRA(ierr)
   coarse_offset = MPIvar%glob_id*coarse_size
