@@ -344,6 +344,11 @@ checkpoints and their logs and namelists, and `scan.json` are kept.
 
 ## MPI mesh partitioning
 
+For toroidal 3D runs, set `npartor = 1` in `NUMER_LST`. MPI divides the
+poloidal mesh, and each rank holds every toroidal sector for its part of
+that mesh. Independent toroidal partitioning is unsupported. Increase
+`ntor` to refine the toroidal grid without changing the MPI layout.
+
 `dd_metis` in `SWITCH_LST` defaults to `.true.` for initial mesh partitioning
 and repartitioning after remeshing. MPI builds with METIS use it for 2D
 meshes and the poloidal mesh of a toroidally extruded 3D case. Set `dd_metis`
@@ -391,6 +396,10 @@ subsequent Newton iterations. The solver rebuilds the coordinate pattern when
 it recreates the matrix after a mesh change. Set `coo_assembly = .false.` to
 use row-wise insertion. Other solver libraries ignore this setting.
 
+The PETSc interface does not expose optional trace-matrix permutation or
+scaling of the multigrid matrices. A factorization package can still apply
+its own ordering during LU factorization.
+
 For iterative PETSc solves, `igz = .true.` (default) starts from zero.
 With `igz = .false.`, absolute Newton uses the current trace on owned
 unknown faces, including after a restart. PETSc must then take at least
@@ -430,7 +439,7 @@ Schwarz with one subdomain per rank and an overlap of three. Local solves
 use LU on the finest level and ILU(1) on intermediate levels. The coarsest
 level uses direct LU. Multiple MPI ranks require a distributed LU backend
 such as MUMPS for this solve. In 3D use triangular poloidal elements and
-`npartor = 1` so each poloidal MPI partition has all toroidal sectors.
+the [poloidal MPI layout](#mpi-mesh-partitioning).
 
 The outer solver uses flexible GMRES because the Krylov smoothers can
 change the effect of a cycle from one iteration to the next. With multiple
@@ -482,7 +491,7 @@ keys are present, either true value enables the output.
 | `'detailed'` | Physical, discrete and boundary-condition components |
 
 Balance diagnostics cover `NGamma`, `NGammaTiTe`, `NGammaTiTeNeutral`, and
-`NGammaTiTeNeutralGamma` in 3D with `npartor = 1`.
+`NGammaTiTeNeutralGamma` in 3D.
 For `NGamma` the density variable must be conservative (`logrho = .false.`).
 The 3D totals refer to the modeled toroidal span. The 2D thermal plasma and
 temperature-neutral diagnostics use the full torus for axisymmetric cases.

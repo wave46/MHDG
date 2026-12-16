@@ -34,7 +34,7 @@ radial and vertical gradients. The angular average of those tensors gives
 the directions and stretch of a single poloidal mesh, which is then
 extruded at the existing toroidal resolution. For gradient-length sizing,
 the smallest width requested at each vertex across the planes sets the
-gradient constraint. Toroidal remeshing uses `npartor = 1`.
+gradient constraint.
 
 With estimator or indicator sizing, the incoming triangle length is
 $h_K=\max_e\sqrt{e^T\bar S_K e}$ over its three corner edges.

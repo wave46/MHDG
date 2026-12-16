@@ -2,8 +2,7 @@
 
 In `NUMER_LST`, `newton_formulation='absolute'` (default) or `'incremental'`
 selects the linear unknown in the main `MHDG` driver. Incremental solves use
-the equations assembled by the selected model in 2D and in toroidal 3D with
-`npartor = 1`.
+the equations assembled by the selected model in 2D and in toroidal 3D.
 The manufactured-solution `Convergence` driver requires `absolute`.
 
 For the complete current state $X_k=(U_k,Q_k,\widehat U_k)$ and the assembled

@@ -416,7 +416,22 @@ selects contiguous numbered 3D snapshots. Each snapshot supplies one
 scalar `time`, with the same spatial axes and datasets as a stationary file.
 If an older deck uses the legacy numbered clock with `ME = .true.` and
 `steady = .false.`, each numbered snapshot also supplies scalar `dt`.
-Surface-dependent physics still requires magnetic surface data.
+
+### Physics available with stored 3D fields
+
+Supply all three magnetic components for stationary and time-dependent
+fields. The solver interpolates them directly. It cannot reconstruct a
+general non-axisymmetric equilibrium from the raw flux array.
+
+- Raw flux alone does not define the magnetic surfaces needed for 1D
+  transport profiles, Gaussian initialization (`flux_gaussian_width > 0`)
+  or Gaussian heating (`heating_power > 0`). Leave these options off for
+  standalone 3D fields.
+- Ohmic heating (`OhmicSrc`) requires equilibrium toroidal current. Use a
+  compatible poloidal equilibrium with stored or reconstructed current.
+- The 3D $k$ equation requires an unperturbed axisymmetric equilibrium
+  grid for its cylindrical safety factor `q_cyl`. The closure excludes
+  non-axisymmetric fields, including ripple and RMP perturbations.
 
 ## Converting legacy files
 
