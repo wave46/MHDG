@@ -121,10 +121,14 @@ def check_legacy_restart(directory, command, env):
             frame["time"][...] = step * FRAME_TIME
             frame["dt"] = FRAME_TIME
 
-    def solve(*args):
+    def solve(*args, expected_error=None):
         result = subprocess.run([*command, *args], cwd=directory, env=env,
                                 text=True, capture_output=True, timeout=60)
-        assert result.returncode == 0, result.stdout + result.stderr
+        log = result.stdout + result.stderr
+        if expected_error is None:
+            assert result.returncode == 0, log
+        else:
+            assert result.returncode != 0 and expected_error in log, log
 
     solve()
     seed, = directory.glob("Sol3D_mesh_*_0001.h5")
@@ -136,6 +140,17 @@ def check_legacy_restart(directory, command, env):
         for key in ("simulation_parameters/time/Current_time", "simulation_parameters/time/Current_time_step_number",
                     "magnetic/magnetic_field", "solution/u", "solution/q", "solution/u_tilde"):
             np.testing.assert_allclose(actual[key][:], expected[key][:], rtol=1.e-12, atol=1.e-13)
+
+    for name, message in (("toroidal", "Toroidal restart angles"), ("X", "Restart coordinates"),
+                          ("T", "Restart connectivity")):
+        bad = directory / "Sol3D_bad.h5"
+        shutil.copyfile(seed, bad)
+        with h5py.File(bad, "r+") as checkpoint:
+            data = checkpoint["mesh/" + name]
+            values = data[:]
+            values.flat[-1] += 1
+            data[...] = values
+        solve(bad.name, expected_error=message)
 
 
 def main(executable, mode):

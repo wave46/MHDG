@@ -1914,6 +1914,7 @@ CONTAINS
           STOP
        ENDIF
 
+       CALL check_restart_mesh(.TRUE.)
        CALL restore_restart_time(group_id)
        CALL HDF5_group_close(group_id, ierr)
        CALL load_restart_arrays(sol%u, sol%q, sol%u_tilde)
@@ -1956,6 +1957,7 @@ CONTAINS
        ENDIF
 
        ! The seed contains the poloidal mesh before toroidal extrusion.
+       CALL check_restart_mesh(.FALSE.)
        ALLOCATE (u_aux(Neq*N2d*Np2d))
        ALLOCATE (u_tilde_aux(Neq*Mesh%Nfaces*Mesh%Nnodesperface))
        ALLOCATE (u2D(Np2D*Neq))
@@ -2150,6 +2152,52 @@ CONTAINS
 
 #ifdef TOR3D
   CONTAINS
+
+    SUBROUTINE check_restart_mesh(extruded)
+      LOGICAL, INTENT(IN) :: extruded
+      LOGICAL :: has_mesh
+      INTEGER :: status
+      INTEGER, POINTER :: connectivity(:,:)
+      REAL*8, ALLOCATABLE :: coordinates(:,:), angles(:)
+      REAL*8, PARAMETER :: tolerance = 1.d-12
+
+      ! Older root-only files have no mesh metadata to compare.
+      CALL H5Lexists_f(file_id, 'mesh', has_mesh, status)
+      IF (status /= 0) ERROR STOP 'Cannot inspect restart mesh'
+      IF (.NOT. has_mesh) THEN
+         IF (MPIvar%glob_id == 0) PRINT *, 'Restart has no mesh metadata. Mesh compatibility is unchecked.'
+         RETURN
+      ENDIF
+      IF (extruded) THEN
+         ALLOCATE(angles(SIZE(Mesh%toroidal)))
+         CALL HDF5_array1D_reading(file_id, angles, 'mesh/toroidal', status, check_shape=.TRUE.)
+         IF (status /= 0) ERROR STOP 'Cannot read matching toroidal restart grid'
+         IF (.NOT. ALL(ABS(angles-Mesh%toroidal) <= tolerance)) ERROR STOP 'Toroidal restart angles do not match'
+      ENDIF
+      CALL check_mesh_shape('mesh/X', SHAPE(Mesh%X))
+      ALLOCATE(coordinates(SIZE(Mesh%X,1), SIZE(Mesh%X,2)))
+      CALL HDF5_array2D_reading(file_id, coordinates, 'mesh/X', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart coordinates'
+      IF (.NOT. ALL(ABS(coordinates-Mesh%X*phys%lscale) <= tolerance)) ERROR STOP 'Restart coordinates do not match'
+      CALL check_mesh_shape('mesh/T', SHAPE(Mesh%T))
+      ALLOCATE(connectivity(SIZE(Mesh%T,1), SIZE(Mesh%T,2)))
+      CALL HDF5_array2D_reading_int(file_id, connectivity, 'mesh/T', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart connectivity'
+      IF (ANY(connectivity /= Mesh%T)) ERROR STOP 'Restart connectivity does not match'
+      DEALLOCATE(connectivity)
+    END SUBROUTINE check_restart_mesh
+
+    SUBROUTINE check_mesh_shape(dataset, expected)
+      CHARACTER(*), INTENT(IN) :: dataset
+      INTEGER, INTENT(IN) :: expected(2)
+      INTEGER(HSIZE_T), ALLOCATABLE :: dimensions(:)
+      INTEGER :: status
+
+      CALL HDF5_dataset_shape(file_id, dataset, dimensions, status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart mesh dimensions'
+      IF (SIZE(dimensions) /= 2) ERROR STOP 'Invalid rank for restart mesh data'
+      IF (ANY(dimensions /= expected)) ERROR STOP 'Restart mesh dimensions do not match'
+    END SUBROUTINE check_mesh_shape
 
     SUBROUTINE load_restart_arrays(u, q, u_tilde)
       REAL*8, INTENT(OUT) :: u(:), q(:), u_tilde(:)
