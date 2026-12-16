@@ -462,7 +462,7 @@ density_diagnostics.F : $(SDIR)/Utils/Diagnostics/density_diagnostics.f90
 density_diagnostics.o : density_diagnostics.F globals.o MPI_OMP.o interpolation.o magnetic_geometry_state.o HDF5_io.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
-magnetic_field.o : magnetic_field.F adaptivity_field.o flux_surface_geometry.o globals.o prec_const.o HDF5_io.o MPI_OMP.o interpolation.o magnetic_topology.o magnetic_geometry_state.o input_files.o equilibrium_series.o rectangular_series_io.o
+magnetic_field.o : magnetic_field.F density_diagnostics.o adaptivity_field.o flux_surface_geometry.o globals.o prec_const.o HDF5_io.o MPI_OMP.o interpolation.o magnetic_topology.o magnetic_geometry_state.o input_files.o equilibrium_series.o rectangular_series_io.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
 flux_surface_geometry.F : $(SDIR)/Models/flux_surface_geometry.f90

@@ -16,7 +16,8 @@ MODULE in_out
   USE balance_diagnostics, ONLY: balance_diag, balance_diagnostics_mode_name
   USE GLOBALS
   USE density_diagnostics_module, ONLY: density_diagnostics_available, save_density_diagnostics
-  USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position, uses_3d_field_grid
+  USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position, uses_3d_field_grid, &
+       save_feedback_chords
   USE MPI_OMP
   USE printutils
   USE magnetic_geometry_state, ONLY: magnetic_equilibrium, &
@@ -1816,12 +1817,10 @@ CONTAINS
     INTEGER, ALLOCATABLE :: ind_q_add(:), indu2D(:), indq2D(:), indu3D(:), indq3D(:), indufp(:), induf2D(:), induf3D(:), indul(:), indql(:), indutl(:)
     REAL*8, ALLOCATABLE    :: u2D(:), q2D(:), ut2D(:), q2D_add(:, :)
     REAL, POINTER:: u_aux(:), u_tilde_aux(:), q_aux(:)
-#else
-    REAL*8               :: t
 #endif
     INTEGER :: Neq, Ndim, Nel, Np, Nfg, Nf, sizeutilde, sizeu, it
     REAL*8, ALLOCATABLE       :: uaux(:,:),utaux(:,:),qaux(:,:)
-    INTEGER              :: logrho_ptr = 0, saved_ME
+    INTEGER              :: logrho_ptr = 0
     Neq = phys%Neq
     mod_ptr => model_string
 #ifdef TOR3D
@@ -1916,10 +1915,11 @@ CONTAINS
           STOP
        ENDIF
 
-       IF (.NOT. time%legacy_input) CALL load_physical_checkpoint(group_id)
+       CALL check_restart_mesh(.TRUE.)
+       CALL restore_restart_time(group_id)
        CALL HDF5_group_close(group_id, ierr)
        CALL load_restart_arrays(sol%u, sol%q, sol%u_tilde)
-       IF (time%legacy_input) CALL HDF5_integer_reading(file_id, time%it, 'it')
+       IF (time%legacy_input .AND. .NOT. switch%ME) CALL HDF5_integer_reading(file_id, time%it, 'it')
        CALL HDF5_close(file_id)
     ELSE
        ! Initialization with a 2D solution
@@ -1958,6 +1958,7 @@ CONTAINS
        ENDIF
 
        ! The seed contains the poloidal mesh before toroidal extrusion.
+       CALL check_restart_mesh(.FALSE.)
        ALLOCATE (u_aux(Neq*N2d*Np2d))
        ALLOCATE (u_tilde_aux(Neq*Mesh%Nfaces*Mesh%Nnodesperface))
        ALLOCATE (u2D(Np2D*Neq))
@@ -2088,33 +2089,7 @@ CONTAINS
        logrho_ptr = 0
     ENDIF
 #endif
-    IF (.NOT. time%legacy_input) THEN
-       CALL load_physical_checkpoint(group_id)
-    ELSEIF (switch%ME) THEN
-       CALL HDF5_group_open(group_id, 'switches', group_id2, ierr)
-       CALL HDF5_integer_reading(group_id2, saved_ME, 'ME')
-       CALL HDF5_group_close(group_id2, ierr)
-       CALL HDF5_group_open(group_id, 'time', group_id2, ierr)
-       CALL HDF5_integer_reading(group_id2, it, 'Current_time_step_number')
-       CALL HDF5_real_reading(group_id2, t, 'Current_time')
-       ! Preserve static step-1 bootstrap initialization, but restore a real
-       ! ME checkpoint at step 1 just as any later ME checkpoint.
-       IF (saved_ME .NE. 0 .OR. it .GT. 1) THEN
-          IF (it .LT. 0 .OR. it .GT. SIZE(sol%time)) THEN
-             IF (MPIvar%glob_id .EQ. 0) THEN
-                WRITE (6, *) 'ME restart step ', it, ' is outside [0, nts = ', SIZE(sol%time), ']'
-             ENDIF
-             STOP 1
-          ENDIF
-          time%it = it
-          time%ik = it
-          time%t = t
-          sol%Nt = it
-          IF (it .GT. 0) sol%time(it) = t
-       END IF
-       CALL HDF5_group_close(group_id2, ierr)
-       CALL load_feedback_state(group_id)
-    END IF
+    CALL restore_restart_time(group_id)
     CALL HDF5_group_close(group_id, ierr)
 
 
@@ -2142,8 +2117,7 @@ CONTAINS
        uaux = TRANSPOSE(RESHAPE(sol%u,[phys%neq,SIZE(sol%u)/phys%neq]))
        utaux = TRANSPOSE(RESHAPE(sol%u_tilde,[phys%neq,SIZE(sol%u_tilde)/phys%neq]))
        qaux = TRANSPOSE(RESHAPE(sol%q,[phys%neq*Ndim,SIZE(sol%q)/phys%neq/Ndim]))
-       qaux(:,1) = qaux(:,1)/uaux(:,1)
-       qaux(:,2) = qaux(:,2)/uaux(:,1)
+       qaux(:,1:Ndim) = qaux(:,1:Ndim)/SPREAD(uaux(:,1),2,Ndim)
        uaux(:,1) = LOG(uaux(:,1))
        utaux(:,1) = LOG(utaux(:,1))
        sol%u = col(TRANSPOSE(uaux))
@@ -2161,8 +2135,7 @@ CONTAINS
        qaux = TRANSPOSE(RESHAPE(sol%q,[phys%neq*Ndim,SIZE(sol%q)/phys%neq/Ndim]))
        uaux(:,1) = EXP(uaux(:,1))
        utaux(:,1) = EXP(utaux(:,1))
-       qaux(:,1) = qaux(:,1)*uaux(:,1)
-       qaux(:,2) = qaux(:,2)*uaux(:,1)
+       qaux(:,1:Ndim) = qaux(:,1:Ndim)*SPREAD(uaux(:,1),2,Ndim)
        sol%u = col(TRANSPOSE(uaux))
        sol%u_tilde = col(TRANSPOSE(utaux))
        sol%q = col(TRANSPOSE(qaux))
@@ -2178,6 +2151,65 @@ CONTAINS
 
 #ifdef TOR3D
   CONTAINS
+
+    SUBROUTINE check_restart_mesh(extruded)
+      LOGICAL, INTENT(IN) :: extruded
+      LOGICAL :: has_mesh
+      INTEGER :: status, saved_ndir
+      INTEGER, POINTER :: connectivity(:,:)
+      REAL*8, ALLOCATABLE :: coordinates(:,:), angles(:)
+      REAL*8, PARAMETER :: tolerance = 1.d-12
+
+      ! Older root-only files have no mesh metadata to compare.
+      CALL H5Lexists_f(file_id, 'mesh', has_mesh, status)
+      IF (status /= 0) ERROR STOP 'Cannot inspect restart mesh'
+      IF (.NOT. has_mesh) THEN
+         IF (MPIvar%glob_id == 0) PRINT *, 'Restart has no mesh metadata. Mesh compatibility is unchecked.'
+         RETURN
+      ENDIF
+      IF (extruded) THEN
+         ALLOCATE(angles(SIZE(Mesh%toroidal)))
+         CALL HDF5_array1D_reading(file_id, angles, 'mesh/toroidal', status, check_shape=.TRUE.)
+         IF (status /= 0) ERROR STOP 'Cannot read matching toroidal restart grid'
+         IF (.NOT. ALL(ABS(angles-Mesh%toroidal) <= tolerance)) ERROR STOP 'Toroidal restart angles do not match'
+      ENDIF
+      CALL check_mesh_shape('mesh/X', SHAPE(Mesh%X))
+      ALLOCATE(coordinates(SIZE(Mesh%X,1), SIZE(Mesh%X,2)))
+      CALL HDF5_array2D_reading(file_id, coordinates, 'mesh/X', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart coordinates'
+      IF (.NOT. ALL(ABS(coordinates-Mesh%X*phys%lscale) <= tolerance)) ERROR STOP 'Restart coordinates do not match'
+      CALL check_mesh_shape('mesh/T', SHAPE(Mesh%T))
+      ALLOCATE(connectivity(SIZE(Mesh%T,1), SIZE(Mesh%T,2)))
+      CALL HDF5_array2D_reading_int(file_id, connectivity, 'mesh/T', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart connectivity'
+      IF (ANY(connectivity /= Mesh%T)) ERROR STOP 'Restart connectivity does not match'
+      DEALLOCATE(connectivity)
+
+      ! The trace uses face IDs and excludes Dirichlet faces. Reordering
+      ! boundary records can change those IDs without changing X or T.
+      CALL check_mesh_shape('mesh/F', SHAPE(Mesh%F))
+      ALLOCATE(connectivity(SIZE(Mesh%F,1), SIZE(Mesh%F,2)))
+      CALL HDF5_array2D_reading_int(file_id, connectivity, 'mesh/F', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart face numbering'
+      IF (ANY(connectivity /= Mesh%F)) ERROR STOP 'Restart face numbering does not match'
+      DEALLOCATE(connectivity)
+      CALL check_mesh_shape('mesh/Ndir', [1])
+      CALL HDF5_integer_reading(file_id, saved_ndir, 'mesh/Ndir', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart Dirichlet face count'
+      IF (saved_ndir /= Mesh%Ndir) ERROR STOP 'Restart Dirichlet face count does not match'
+    END SUBROUTINE check_restart_mesh
+
+    SUBROUTINE check_mesh_shape(dataset, expected)
+      CHARACTER(*), INTENT(IN) :: dataset
+      INTEGER, INTENT(IN) :: expected(:)
+      INTEGER(HSIZE_T), ALLOCATABLE :: dimensions(:)
+      INTEGER :: status
+
+      CALL HDF5_dataset_shape(file_id, dataset, dimensions, status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart mesh dimensions'
+      IF (SIZE(dimensions) /= SIZE(expected)) ERROR STOP 'Invalid rank for restart mesh data'
+      IF (ANY(dimensions /= expected)) ERROR STOP 'Restart mesh dimensions do not match'
+    END SUBROUTINE check_mesh_shape
 
     SUBROUTINE load_restart_arrays(u, q, u_tilde)
       REAL*8, INTENT(OUT) :: u(:), q(:), u_tilde(:)
@@ -2212,6 +2244,41 @@ CONTAINS
 
 #endif
   ENDSUBROUTINE HDF5_load_solution
+
+  SUBROUTINE restore_restart_time(group_id)
+    INTEGER(HID_T), INTENT(IN) :: group_id
+    INTEGER(HID_T) :: group_id2
+    INTEGER :: ierr, it, saved_ME
+    REAL*8 :: t
+
+    IF (.NOT. time%legacy_input) THEN
+       CALL load_physical_checkpoint(group_id)
+    ELSEIF (switch%ME) THEN
+       CALL HDF5_group_open(group_id, 'switches', group_id2, ierr)
+       CALL HDF5_integer_reading(group_id2, saved_ME, 'ME')
+       CALL HDF5_group_close(group_id2, ierr)
+       CALL HDF5_group_open(group_id, 'time', group_id2, ierr)
+       CALL HDF5_integer_reading(group_id2, it, 'Current_time_step_number')
+       CALL HDF5_real_reading(group_id2, t, 'Current_time')
+       ! Preserve static step-1 bootstrap initialization, but restore a real
+       ! ME checkpoint at step 1 just as any later ME checkpoint.
+       IF (saved_ME .NE. 0 .OR. it .GT. 1) THEN
+          IF (it .LT. 0 .OR. it .GT. SIZE(sol%time)) THEN
+             IF (MPIvar%glob_id .EQ. 0) THEN
+                WRITE (6, *) 'ME restart step ', it, ' is outside [0, nts = ', SIZE(sol%time), ']'
+             ENDIF
+             STOP 1
+          ENDIF
+          time%it = it
+          time%ik = it
+          time%t = t
+          sol%Nt = it
+          IF (it .GT. 0) sol%time(it) = t
+       END IF
+       CALL HDF5_group_close(group_id2, ierr)
+       CALL load_feedback_state(group_id)
+    END IF
+  END SUBROUTINE restore_restart_time
 
   SUBROUTINE save_equilibrium_position(time_group)
     INTEGER(HID_T), INTENT(IN) :: time_group
@@ -2324,6 +2391,7 @@ CONTAINS
     INTEGER(HID_T), INTENT(IN) :: physics_group
 
     IF (switch%target_variable /= 0) THEN
+       CALL save_feedback_chords(physics_group)
        CALL HDF5_real_saving(physics_group, phys%feedback_propotional_gain,'feedback_propotional_gain')
        CALL HDF5_real_saving(physics_group, phys%feedback_integral_gain,'feedback_integral_gain')
        CALL HDF5_real_saving(physics_group, phys%feedback_derivative_gain,'feedback_derivative_gain')

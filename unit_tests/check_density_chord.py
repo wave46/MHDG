@@ -48,6 +48,13 @@ with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
             if mode == "different":
                 assert "; each uses its own chord" in output, output
             with h5py.File(root / "density.h5") as stream:
+                if mode in ("different", "same", "reversed"):
+                    feedback = stream["feedback_chord"]
+                    assert set(feedback) == {"endpoints_m"}
+                    z = {"different": .125, "same": .25, "reversed": -.25}[mode]
+                    np.testing.assert_array_equal(feedback["endpoints_m"][:], [.5, -z, .5, z])
+                else:
+                    assert "feedback_chord" not in stream
                 d = stream["density_chord"]
                 expected_values = {"measurement_time_seconds": .25,
                                    "full_integral_m-2": 2.997, "mesh_length_m": .5, "lcfs_length_m": .25}

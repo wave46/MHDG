@@ -1052,6 +1052,8 @@ CONTAINS
   SUBROUTINE check_timestep_growth()
     LOGICAL :: grew
 
+    ! The preceding subdivision test leaves a clock too large to resolve unit steps.
+    time%t = 0.d0
     time%legacy_input = .FALSE.
     time%mode = 'adaptive'
     time%dt_grow_on_easy = .TRUE.

@@ -19,6 +19,16 @@ To use the mesh stored in the solution, set `readMeshFromSol = .true.` in
 supply the matching mesh. Projection onto a different mesh through an
 additional command-line argument is unsupported.
 
+For a 3D run, retain the `Sol3D` filename prefix for a restart or `Sol2D`
+for a poloidal seed. When mesh metadata is present, the solver checks the
+poloidal coordinates in metres, ordered element connectivity, face numbering
+and Dirichlet face count. Preserve the order of boundary records in the mesh.
+Reordering them can assign the saved trace to different physical faces.
+A 3D checkpoint must also have the same toroidal angles. Older files without
+mesh metadata require manual verification. A legacy moving-equilibrium
+restart continues from the saved clock and feedback history. Set `nts` to
+the final global step, including steps already completed.
+
 | Saved solution | Action with an explicit physical `time_mode` |
 | --- | --- |
 | Steady or pseudo-time solution | Initialize at configured `t_start`, with numerical index zero and fresh feedback history |

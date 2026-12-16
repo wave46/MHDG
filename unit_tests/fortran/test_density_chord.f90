@@ -3,7 +3,7 @@ PROGRAM test_density_chord
   USE MPI_OMP
   USE density_diagnostics_module
   USE magnetic_geometry_state, ONLY: magnetic_equilibrium
-  USE magnetic_field, ONLY: adjust_puff_to_target_density
+  USE magnetic_field, ONLY: adjust_puff_to_target_density, save_feedback_chords
   USE input_reader, ONLY: read_input
   USE HDF5_io_module
   IMPLICIT NONE
@@ -158,6 +158,7 @@ PROGRAM test_density_chord
   input%density_chord = [.1d0,-.25d0,.1d0,.25d0] ! Saving must retain the measured chord too.
   IF (MPIvar%glob_id == 0) THEN
      CALL HDF5_create('density.h5',file_id)
+     CALL save_feedback_chords(file_id)
      CALL save_density_diagnostics(file_id)
      CALL HDF5_close(file_id)
   ENDIF

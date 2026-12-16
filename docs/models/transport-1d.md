@@ -7,7 +7,7 @@ onto a flux-surface grid, evaluates transport there, and interpolates the
 coefficients back into the solver equations.
 
 In 3D, the model requires an unperturbed axisymmetric equilibrium with
-normalized poloidal flux and `npartor = 1`. The reduction averages the
+normalized poloidal flux. The reduction averages the
 conservative state and its poloidal gradients over the modeled toroidal
 span before integrating each radial shell. The resulting transport
 profiles are shared by all toroidal planes. The saved shell volumes

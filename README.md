@@ -18,8 +18,13 @@ sudo apt-get install make pkg-config gfortran openmpi-bin libopenmpi-dev \
 Install [SCOTCH](https://gitlab.inria.fr/scotch/scotch) and
 [PaStiX](https://solverstack.gitlabpages.inria.fr/pastix/), or provide PETSc.
 Use LP64 BLAS/LAPACK and 32-bit indices for SCOTCH/PaStiX. PETSc must use
-real double precision, 32-bit indices and Fortran bindings. Install a
-[Gmsh SDK](https://gmsh.info/bin/Linux/) and set `MHDG_GMSH_DIR` to its root.
+real double precision, 32-bit indices and Fortran bindings. PETSc 3.26.0
+with MUMPS has been tested. Check older builds for the Fortran binding of
+`MatGetFactorAvailable`. The 3.18.1 build tested here lacked it and failed
+to link.
+
+Install a [Gmsh SDK](https://gmsh.info/bin/Linux/) and set `MHDG_GMSH_DIR`
+to its root.
 
 ## Building
 

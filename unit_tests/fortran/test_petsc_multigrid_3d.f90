@@ -1,7 +1,7 @@
 PROGRAM test_petsc_multigrid_3d
 #include "petsc/finclude/petsc.h"
   USE petsc
-  USE globals, ONLY: Mesh, phys, switch, numer, refElPol, refElTor
+  USE globals, ONLY: Mesh, phys, switch, numer, refElPol, refElTor, free_reference_element_pol
   USE MPI_OMP, ONLY: MPIvar
   USE reference_element, ONLY: create_reference_element
   USE solve_petsc, ONLY: PETSC_STRUC, create_trace_transfers_3d
@@ -80,7 +80,7 @@ PROGRAM test_petsc_multigrid_3d
   END DO
   CALL MatCreateAIJ(PETSC_COMM_WORLD, system%n, system%n, determine, determine, zero, &
        PETSC_NULL_INTEGER_ARRAY, zero, PETSC_NULL_INTEGER_ARRAY, system%matK, ierr); CHKERRA(ierr)
-  CALL create_trace_transfers_3d(system, prolongation, restriction)
+  CALL create_trace_transfers_3d(system, prolongation, restriction, 0)
   CALL MatCreateVecs(prolongation, coarse, fine, ierr); CHKERRA(ierr)
   CALL VecDuplicate(fine, expected_fine, ierr); CHKERRA(ierr)
   CALL VecDuplicate(coarse, round_trip, ierr); CHKERRA(ierr)
@@ -99,6 +99,33 @@ PROGRAM test_petsc_multigrid_3d
   CALL VecDestroy(coarse, ierr); CHKERRA(ierr)
   CALL VecDestroy(fine, ierr); CHKERRA(ierr)
   CALL VecDestroy(expected_fine, ierr); CHKERRA(ierr)
+  CALL VecDestroy(round_trip, ierr); CHKERRA(ierr)
+  CALL MatDestroy(prolongation, ierr); CHKERRA(ierr)
+  CALL MatDestroy(restriction, ierr); CHKERRA(ierr)
+  ! Repeat the 1 -> 2 transfer as the inner pair of a P4 hierarchy. The
+  ! geometry still uses its P4 nodes and the original quadrature.
+  CALL free_reference_element_pol(refElPol)
+  CALL free_reference_element_pol(refElTor)
+  CALL create_reference_element(refElPol, 2, 4, verbose=0)
+  CALL create_reference_element(refElTor, 1, 4, verbose=0)
+  DEALLOCATE(Mesh%T, Mesh%X)
+  ALLOCATE(Mesh%T(Mesh%Nelems,15), SOURCE=0)
+  ALLOCATE(Mesh%X(15,2))
+  Mesh%T(Mesh%Nelems,:) = [(row,row=1,15)]
+  Mesh%X(:,1) = 1.5d0 + 0.25d0*refElPol%coord2d(:,1)
+  Mesh%X(:,2) = 0.3d0*refElPol%coord2d(:,2)
+  Mesh%X(4,2) = Mesh%X(4,2) + 0.002d0
+  CALL create_trace_transfers_3d(system, prolongation, restriction, 1)
+  CALL MatCreateVecs(prolongation, coarse, fine, ierr); CHKERRA(ierr)
+  CALL VecDuplicate(coarse, round_trip, ierr); CHKERRA(ierr)
+  CALL fill_trace(coarse, coarse_end, coarse_lateral, coarse_triangle, endpoints, endpoints)
+  CALL MatMult(prolongation, coarse, fine, ierr); CHKERRA(ierr)
+  CALL MatMult(restriction, fine, round_trip, ierr); CHKERRA(ierr)
+  CALL VecAXPY(round_trip, -1.d0, coarse, ierr); CHKERRA(ierr)
+  CALL VecNorm(round_trip, NORM_INFINITY, error, ierr); CHKERRA(ierr)
+  IF (error > 1.d-12) ERROR STOP 'Inner 3D transfer changed a coarse trace'
+  CALL VecDestroy(coarse, ierr); CHKERRA(ierr)
+  CALL VecDestroy(fine, ierr); CHKERRA(ierr)
   CALL VecDestroy(round_trip, ierr); CHKERRA(ierr)
   CALL MatDestroy(prolongation, ierr); CHKERRA(ierr)
   CALL MatDestroy(restriction, ierr); CHKERRA(ierr)

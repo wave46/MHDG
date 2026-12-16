@@ -704,6 +704,7 @@ MODULE types
      CHARACTER(len=80) :: petsc_factor_solver ! Empty: PETSc default; e.g. 'mumps' for PCLU
      INTEGER           :: gmresres   ! Restart value for GMRES
      INTEGER           :: mglevels   ! Number of levels for the MultiGrid preconditioner
+     INTEGER           :: mgcycletype = 1 ! V or W cycle
      INTEGER           :: mgtypeform   ! Form type of the MultiGrid preconditioner
 
      ! Parameters relative to the library PSBLAS

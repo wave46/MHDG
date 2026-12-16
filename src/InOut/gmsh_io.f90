@@ -2,7 +2,7 @@ MODULE GMSH_io_module
 
   USE MPI_OMP, only: MPIvar
   USE globals
-  USE input_files, ONLY: resolve_input_filename
+  USE input_files, ONLY: resolve_input_filename, set_mesh_order_suffix
   IMPLICIT NONE
 
 
@@ -805,16 +805,10 @@ CONTAINS
     INTEGER, INTENT(IN)          :: Ndim, Nelems, Nextfaces, Nnodes, Nnodesperelem, Nnodesperface, elemType
     INTEGER, INTENT(IN)          :: T(:,:), Tb(:,:), boundaryFlag(:)
     REAL*8, INTENT(IN)           :: X(:,:)
-    CHARACTER(LEN=500)           :: fname_mod, Num
-    INTEGER                      :: i
+    CHARACTER(LEN=500)           :: fname_mod
 
     fname_mod = trim(adjustl(fname))
-
-    i = INDEX(fname_mod, 'P', .TRUE.)
-    IF(i .ne. 0) THEN
-      WRITE (Num, "(i10)") SIZE(TB,2) - 1
-      fname_mod(i+1:i+1) = TRIM(ADJUSTL(Num))
-    ENDIF
+    CALL set_mesh_order_suffix(fname_mod, SIZE(Tb,2)-1)
 
     call HDF5_create(fname_mod, file_id, ierr)
     call HDF5_integer_saving(file_id,Ndim,'Ndim')
@@ -847,7 +841,7 @@ CONTAINS
     INTEGER                      :: ierr
     INTEGER(HID_T)               :: file_id
 
-    CHARACTER(LEN=500)           :: fname_mod, Num
+    CHARACTER(LEN=500)           :: fname_mod
     INTEGER                      :: i, j
     INTEGER                      :: flipFace_int(SIZE(Mesh_in%flipFace,1),SIZE(Mesh_in%flipFace,2))
 
@@ -863,13 +857,6 @@ CONTAINS
     ENDDO
 
     fname_mod = trim(adjustl(fname))
-
-    i = INDEX(fname_mod, 'P', .TRUE.)
-    IF(i .ne. 0) THEN
-      WRITE (Num, "(i10)") Mesh_in%Nnodesperface - 1
-      fname_mod(i+1:i+1) = TRIM(ADJUSTL(Num))
-    ENDIF
-
     call HDF5_create(fname_mod, file_id, ierr)
     call HDF5_integer_saving(file_id,Mesh_in%Ndim,'Ndim')
     call HDF5_integer_saving(file_id,Mesh_in%Nnodes,'Nnodes')

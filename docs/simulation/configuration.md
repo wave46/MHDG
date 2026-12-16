@@ -344,6 +344,11 @@ checkpoints and their logs and namelists, and `scan.json` are kept.
 
 ## MPI mesh partitioning
 
+For toroidal 3D runs, set `npartor = 1` in `NUMER_LST`. MPI divides the
+poloidal mesh, and each rank holds every toroidal sector for its part of
+that mesh. Independent toroidal partitioning is unsupported. Increase
+`ntor` to refine the toroidal grid without changing the MPI layout.
+
 `dd_metis` in `SWITCH_LST` defaults to `.true.` for initial mesh partitioning
 and repartitioning after remeshing. MPI builds with METIS use it for 2D
 meshes and the poloidal mesh of a toroidally extruded 3D case. Set `dd_metis`
@@ -391,17 +396,61 @@ subsequent Newton iterations. The solver rebuilds the coordinate pattern when
 it recreates the matrix after a mesh change. Set `coo_assembly = .false.` to
 use row-wise insertion. Other solver libraries ignore this setting.
 
-For a two-level polynomial multigrid solve, use
-`pctype = 'PCMG'`, `kspmethd = 'KSPFGMRES'`, `kspnorm = 2`,
-`mglevels = 2` and `mgtypeform = 1` with `sollib = 3`. Leave
-`petsc_factor_solver` empty. The coarse level uses half the fine trace
-polynomial degree rounded down. The fine degree must be at least two.
-Both levels use the same mesh geometry. The fine-level Schwarz smoother
-uses direct LU on each subdomain. For a multirank run, PETSc also needs a
-distributed LU backend such as MUMPS for the coarse solve. In 3D, the
-poloidal mesh must be triangular and `npartor = 1` places all toroidal
-sectors on each poloidal MPI partition. The toroidal degree is also halved,
-with a minimum coarse degree of one.
+The PETSc interface does not expose optional trace-matrix permutation or
+scaling of the multigrid matrices. A factorization package can still apply
+its own ordering during LU factorization.
+
+For iterative PETSc solves, `igz = .true.` (default) starts from zero.
+With `igz = .false.`, absolute Newton uses the current trace on owned
+unknown faces, including after a restart. PETSc must then take at least
+one Krylov iteration before accepting convergence. This prevents an
+unchanged trace from passing the Newton update test. The requested
+`rtol` and `atol` keep their usual PETSc meaning. Incremental Newton starts
+from zero and `KSPPREONLY` ignores the initial guess.
+
+If FGMRES reports a nonfinite residual with an exactly satisfied initial
+guess, retry with `igz = .true.`. Forcing a first iteration can make
+PETSc 3.26 normalize a zero residual.
+
+For polynomial multigrid, a three-level example for degree four is
+
+```fortran
+  sollib = 3
+  pctype = 'PCMG'
+  kspmethd = 'KSPFGMRES'
+  kspnorm = 2
+  mglevels = 3
+  mgtypeform = 1
+  mgcycletype = 1
+  rprecond = 1
+```
+
+Leave `petsc_factor_solver` empty. Set `mglevels = 2` for one coarsening
+step. At step $i$ starting at one, each degree $p$ becomes
+$\max(1,\lfloor p/(2i)\rfloor)$, using the original fine degree.
+For example, degree four gives 4 → 2 → 1. In 3D the toroidal degree follows
+the same rule independently. Each step must reduce at least one degree.
+The mesh geometry and integration points stay fixed across levels.
+
+Choose `mgtypeform` 1 for multiplicative, 2 for additive, 3 for full
+multigrid or 4 for Kaskade. For multiplicative cycles, `mgcycletype` 1
+selects a V-cycle and 2 a W-cycle. GMRES smoothers use restricted additive
+Schwarz with one subdomain per rank and an overlap of three. Local solves
+use LU on the finest level and ILU(1) on intermediate levels. The coarsest
+level uses direct LU. Multiple MPI ranks require a distributed LU backend
+such as MUMPS for this solve. In 3D use triangular poloidal elements and
+the [poloidal MPI layout](#mpi-mesh-partitioning).
+
+The outer solver uses flexible GMRES because the Krylov smoothers can
+change the effect of a cycle from one iteration to the next. With multiple
+levels, the legacy setting `kspmethd = 'KSPGMRES'` also selects flexible
+GMRES and applies `gmresres` as its restart length (default 30).
+
+Use `rprecond = 1` to rebuild the preconditioner at every Newton update.
+With multilevel `PCMG`, `rprecond = 4` rebuilds on the first update and
+again when the previous outer iteration count reaches `kspitmax` or
+rises by at least 25% over the count at the last rebuild. All levels
+follow the same reuse decision.
 
 ## Bohm wall recycling
 
@@ -442,7 +491,7 @@ keys are present, either true value enables the output.
 | `'detailed'` | Physical, discrete and boundary-condition components |
 
 Balance diagnostics cover `NGamma`, `NGammaTiTe`, `NGammaTiTeNeutral`, and
-`NGammaTiTeNeutralGamma` in 3D with `npartor = 1`.
+`NGammaTiTeNeutralGamma` in 3D.
 For `NGamma` the density variable must be conservative (`logrho = .false.`).
 The 3D totals refer to the modeled toroidal span. The 2D thermal plasma and
 temperature-neutral diagnostics use the full torus for axisymmetric cases.
