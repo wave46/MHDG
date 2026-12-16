@@ -225,6 +225,12 @@ SUBROUTINE READ_input()
   target_density_xpr_path = ''
   zeff_path = ''
   target_variable = 0
+  feedback_propotional_gain = 0.d0
+  feedback_integral_gain = 0.d0
+  feedback_derivative_gain = 0.d0
+  feedback_propotional_gain_xpr = 0.d0
+  feedback_integral_gain_xpr = 0.d0
+  feedback_derivative_gain_xpr = 0.d0
   density_chord = density_chord_unset
   line_integrated_density_diagnostics = .FALSE.
   CALL reset_density_diagnostics()
@@ -400,6 +406,14 @@ SUBROUTINE READ_input()
      IF (MPIvar%glob_id == 0) WRITE(6,*) 'Physical-time target_variable must be 0, 1, 2 or 3'
      STOP 1
   ENDIF
+
+#ifdef TOR3D
+  IF (target_variable /= 0) THEN
+     IF (npartor /= 1) ERROR STOP '3D density feedback requires npartor=1'
+     IF (.NOT. ieee_is_finite(tmax) .OR. tmax <= 0.d0 .OR. ntor < 1) &
+          ERROR STOP '3D density feedback requires a positive toroidal span and sector count'
+  ENDIF
+#endif
 
   IF (sollib == 3 .AND. LEN_TRIM(petsc_factor_solver) > 0) THEN
      IF (pctype /= 'PCLU') THEN

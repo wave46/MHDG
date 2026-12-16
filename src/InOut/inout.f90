@@ -16,7 +16,8 @@ MODULE in_out
   USE balance_diagnostics, ONLY: balance_diag, balance_diagnostics_mode_name
   USE GLOBALS
   USE density_diagnostics_module, ONLY: density_diagnostics_available, save_density_diagnostics
-  USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position, uses_3d_field_grid
+  USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position, uses_3d_field_grid, &
+       save_feedback_chords
   USE MPI_OMP
   USE printutils
   USE magnetic_geometry_state, ONLY: magnetic_equilibrium, &
@@ -2377,6 +2378,7 @@ CONTAINS
     INTEGER(HID_T), INTENT(IN) :: physics_group
 
     IF (switch%target_variable /= 0) THEN
+       CALL save_feedback_chords(physics_group)
        CALL HDF5_real_saving(physics_group, phys%feedback_propotional_gain,'feedback_propotional_gain')
        CALL HDF5_real_saving(physics_group, phys%feedback_integral_gain,'feedback_integral_gain')
        CALL HDF5_real_saving(physics_group, phys%feedback_derivative_gain,'feedback_derivative_gain')

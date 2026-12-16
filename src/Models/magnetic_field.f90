@@ -61,7 +61,7 @@ MODULE magnetic_field
   TYPE, PRIVATE :: control_curve_t
      CHARACTER(LEN=1000) :: path = ''
      REAL(float), ALLOCATABLE :: times(:), values(:)
-     REAL(float) :: chord(4) = 0
+     REAL(float) :: chord(4) = 0, phi = 0
   END TYPE control_curve_t
   TYPE(control_curve_t), SAVE, PRIVATE :: puff_curve, density_curve, xpr_curve, impurity_curve, zeff_curve
 CONTAINS
@@ -2255,6 +2255,14 @@ CONTAINS
        ENDIF
     END IF
 #endif
+    ! Cache the configured chords for the initial solution file without
+    ! sampling the controller or changing its restored history.
+    IF (.NOT. time%legacy_input .OR. (switch%ME .AND. switch%testcase >= 50 .AND. switch%testcase <= 59)) THEN
+       IF (switch%target_variable >= 1 .AND. switch%target_variable <= 3) &
+            CALL read_control_curve(density_curve, input%target_density_path, 'target_density')
+       IF (switch%target_variable == 3 .AND. switch%impurity_radiation) &
+            CALL read_control_curve(xpr_curve, input%target_density_xpr_path, 'target_density')
+    ENDIF
     IF (.NOT. time%legacy_input) CALL SetParticleSource(update_feedback=.FALSE.)
   ENDSUBROUTINE initialize_puff
 
@@ -2345,6 +2353,9 @@ SUBROUTINE read_control_curve(curve, path, dataset)
    CHARACTER(LEN=*), INTENT(IN) :: path, dataset
    INTEGER(HID_T) :: file_id
    INTEGER :: n, ierr, coordinate
+#ifdef TOR3D
+   LOGICAL :: has_phi
+#endif
    REAL*8 :: feedback_chord(4)
    CHARACTER(LEN=7), PARAMETER :: chord_names(4) = &
         [CHARACTER(LEN=7) :: 'x_lower', 'x_upper', 'y_lower', 'y_upper']
@@ -2362,6 +2373,20 @@ SUBROUTINE read_control_curve(curve, path, dataset)
          CALL HDF5_real_reading(file_id, curve%chord(coordinate), TRIM(chord_names(coordinate)), ierr)
          CALL check_control_read(file_id, path, TRIM(chord_names(coordinate)), ierr)
       ENDDO
+#ifdef TOR3D
+      CALL H5Lexists_f(file_id, 'phi', has_phi, ierr)
+      CALL check_control_read(file_id, path, 'phi', ierr)
+      IF (has_phi) THEN
+         CALL HDF5_real_reading(file_id, curve%phi, 'phi', ierr)
+         CALL check_control_read(file_id, path, 'phi', ierr)
+         IF (.NOT. ieee_is_finite(curve%phi)) ERROR STOP 'Density feedback requires a finite phi in radians'
+      ELSE
+         curve%phi = 0.d0
+         IF (MPIvar%glob_id == 0) WRITE(6,'(3A)') &
+              'Warning: missing /phi in ', TRIM(path), '. Using phi = 0 rad for 3D density feedback.'
+      ENDIF
+      IF (ALL(curve%chord([1,3]) == curve%chord([2,4]))) ERROR STOP 'Density feedback requires distinct endpoints'
+#endif
    ENDIF
    CALL HDF5_close(file_id)
    IF (ANY(.NOT. ieee_is_finite(curve%times)) .OR. ANY(.NOT. ieee_is_finite(curve%values)) .OR. &
@@ -2425,6 +2450,29 @@ SUBROUTINE sample_control_curve(curve, path, dataset, value, n, physical_time)
    ENDIF
 END SUBROUTINE sample_control_curve
 
+SUBROUTINE save_feedback_chords(physics_group)
+   INTEGER(HID_T), INTENT(IN) :: physics_group
+
+   CALL write_chord('feedback_chord', density_curve)
+   IF (switch%target_variable == 3 .AND. switch%impurity_radiation) &
+        CALL write_chord('feedback_chord_xpr', xpr_curve)
+CONTAINS
+   SUBROUTINE write_chord(name, curve)
+      CHARACTER(LEN=*), INTENT(IN) :: name
+      TYPE(control_curve_t), INTENT(IN) :: curve
+      INTEGER(HID_T) :: group_id
+
+      IF (.NOT. ALLOCATED(curve%times)) RETURN
+      CALL HDF5_group_create(name, physics_group, group_id)
+      ! Match diagnostics/density_chord endpoint order: R1, Z1, R2, Z2.
+      CALL HDF5_array1D_saving(group_id, curve%chord([1,3,2,4]), 4, 'endpoints_m')
+#ifdef TOR3D
+      CALL HDF5_real_saving(group_id, curve%phi, 'phi_rad')
+#endif
+      CALL HDF5_group_close(group_id)
+   END SUBROUTINE write_chord
+END SUBROUTINE save_feedback_chords
+
 SUBROUTINE clear_control_curves()
    puff_curve = control_curve_t()
    density_curve = control_curve_t()
@@ -2478,6 +2526,9 @@ SUBROUTINE load_puff_from_file(fname, puff_len)
 END SUBROUTINE load_puff_from_file
 
 SUBROUTINE sample_target_density(curve, path, n, target, measured)
+#ifdef TOR3D
+   USE density_diagnostics_module, ONLY: measure_feedback_chord_3d
+#endif
    TYPE(control_curve_t), INTENT(INOUT) :: curve
    CHARACTER(LEN=*), INTENT(IN) :: path
    INTEGER, INTENT(OUT) :: n
@@ -2485,7 +2536,12 @@ SUBROUTINE sample_target_density(curve, path, n, target, measured)
 
    CALL sample_control_curve(curve, path, 'target_density', target, n)
    target = target/2.d0
+#ifdef TOR3D
+   CALL measure_feedback_chord_3d(curve%chord([1,3,2,4]), curve%phi, measured)
+#else
    CALL compute_line_integrated_density(curve%chord(1), curve%chord(2), curve%chord(3), curve%chord(4), measured)
+#endif
+   phys%n_li = measured
 END SUBROUTINE sample_target_density
 
 SUBROUTINE adjust_puff_to_target_density(fname_density, density_len)
@@ -2577,6 +2633,7 @@ SUBROUTINE reconstruct_feedback_derivative_history(history, previous_error, prev
    history = Feedback_derivative_history_type(target, target-previous_error, seconds-previous_dt, .TRUE.)
 END SUBROUTINE reconstruct_feedback_derivative_history
 
+#ifndef TOR3D
 SUBROUTINE compute_line_integrated_density(x_lower, x_upper, y_lower, y_upper, nli)
    REAL*8, INTENT(IN) :: x_lower, x_upper, y_lower, y_upper
    REAL*8, INTENT(OUT) :: nli
@@ -2606,8 +2663,8 @@ SUBROUTINE compute_line_integrated_density(x_lower, x_upper, y_lower, y_upper, n
    CALL MPI_ALLREDUCE(MPI_IN_PLACE, nli, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
 #endif
    nli = nli*simpar%refval_density
-   phys%n_li = nli
 END SUBROUTINE compute_line_integrated_density
+#endif
 
 SUBROUTINE adjust_puff_feedback(target_density, nli)
    REAL*8, INTENT(IN) :: target_density, nli

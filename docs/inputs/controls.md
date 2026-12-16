@@ -61,11 +61,13 @@ derivative contributions to the current actuator value. Set its gains in
 
 The spelling `propotional` is part of the input format. Gains use dimensional
 density errors and seconds; choose their values for the actuator's units and
-scale.
+scale. Omitted gains default to zero.
 
 ### Optional chord-density reporting
 
-Reporting defaults off. Add to existing namelist blocks:
+This optional LCFS report is available in 2D and defaults off. For 3D
+feedback, define the chord in the [target file](#density-target-convention).
+To enable the 2D report, add these settings to the existing blocks.
 
 ```fortran
 &INPUT_LST
@@ -121,6 +123,7 @@ Density-target files additionally require the measurement chord:
 | `/x_upper` | Scalar | Second endpoint's radial coordinate in metres |
 | `/y_lower` | Scalar | First endpoint's vertical coordinate in metres |
 | `/y_upper` | Scalar | Second endpoint's vertical coordinate in metres |
+| `/phi` | Scalar | Optional in 3D. Fixed toroidal angle in radians, default 0 |
 
 All values and chord coordinates must be finite; timestamps must be finite
 and strictly increasing. Lengths are inferred; legacy `*_dimension` inputs
@@ -135,6 +138,15 @@ continuation and subsequent requested times; there is
 [no extrapolation beyond endpoint tolerance](equilibrium.md#time-sampling).
 
 ## Density-target convention
+
+In 3D, set `/phi` separately in each target file to place the main and XPR
+chords in the desired poloidal planes. If a file omits `/phi`, the solver
+warns once when loading the curve and uses zero radians for that chord.
+An unreadable or nonfinite angle stops the run. Angles wrap over the modeled
+span `tmax`, so `phi = tmax` selects the plane at zero. At an interface the
+solver uses the sector starting at that angle. Within a sector it evaluates
+the toroidal density polynomial at the requested angle. The 2D file format
+is unchanged.
 
 Supply a **two-way chord-integrated density signal**, as in a double-pass
 experimental measurement. The controller divides this supplied signal by two
@@ -210,6 +222,20 @@ Checkpoints preserve the actuator values controlled by feedback and each
 channel's integral, previous error and derivative history. General
 continuation rules are in the [restart guide](../simulation/restart-and-output.md).
 
+Each solution file, including the initial state, records the configured
+chord for each active feedback channel under `/simulation_parameters/physics`.
+The main channel uses `feedback_chord` and the XPR channel uses
+`feedback_chord_xpr`. Each group contains the following geometry.
+
+| Dataset | Meaning |
+| --- | --- |
+| `endpoints_m` | Four coordinates in metres, ordered $R_1,Z_1,R_2,Z_2$ |
+| `phi_rad` | 3D only. Input angle in radians before periodic wrapping, or zero when omitted |
+
+On restart the target files define the chords. Older solutions without
+these groups remain usable. Keep the geometry unchanged across a continuation
+to avoid a spurious derivative when the measurement location changes.
+
 Derivative records are stored under
 `/simulation_parameters/physics/feedback_derivative` and, for the XPR channel,
 `/simulation_parameters/physics/feedback_derivative_xpr`:
@@ -235,10 +261,11 @@ unchanged during a run: only a changed path reloads a curve. Mesh adaptation
 retains curves and evaluates density on the current mesh.
 
 The chord measurement currently samples 1000 points using the nearest node
-in the containing element and a trapezoidal sum. Outside-mesh points do not
-contribute, and MPI sums omit ghost elements. Its length conversion uses the
-fixed 1.901 × 10⁻³ m reference, matching the current physical normalization;
-this is an implementation constraint if the normalization is changed.
+in the containing poloidal triangle and a trapezoidal sum. Outside-mesh
+points do not contribute, and MPI sums omit ghost elements. In 3D one rank
+supplies each sample before the trapezoidal sum across the chord. The
+length conversion uses a fixed reference of 1.901 × 10⁻³ m. Revisit this
+factor if the physical normalization changes.
 
 The stored integral receives a back-calculation increment
 $\gamma(a_{\mathrm{new}}-a_{\mathrm{trial}})$, with $\gamma=0.01$ for puff and
@@ -246,6 +273,7 @@ $\gamma=0.1$ for recycling and impurity concentration, before the conditional
 $e h$ increment above.
 
 Without `time_mode`, source updates and the controller clock remain tied to
-moving magnetic frames. Empty schedule paths do not provide the constant
-fallback above. File reading and interpolation use the same cached curves
-and endpoint-safe sampling.
+moving magnetic frames. For stored 3D field grids, empty schedule paths
+retain the configured constants. Other legacy runs require files for
+active schedules. Both paths require a target file for each active
+feedback channel.
