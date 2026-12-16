@@ -1703,7 +1703,7 @@ CONTAINS
     N2d = SIZE(x,1)
     N1d = SIZE(t,1)
     csteR = 1.4
-    minRadius = (Mesh%xmax - Mesh%xmin)/2.0
+    minRadius = MAX(Mesh%xmax - Mesh%xmin, Mesh%ymax - Mesh%ymin)/2.0
 
     ALLOCATE(xx(magn%nbCoils_ripple, elDiscr))
     ALLOCATE(yy(magn%nbCoils_ripple, elDiscr))
@@ -1714,7 +1714,7 @@ CONTAINS
     DO i=1,magn%nbCoils_ripple
        ! Shift from 0 for first phi to avoid non-axisymmetry
        phiCoil = tmax*(i-1)/magn%nbCoils_ripple + tmax/(2*magn%nbCoils_ripple)
-       ! Theta discretization on Ndiscr points and minor radius of 2*a for toroidal coils
+       ! The coil is centered at (R0, 0) in each poloidal plane.
        DO j = 1,elDiscr
           thetaCoil = 2*PI*j/elDiscr
           xx(i, j) = (geom%R0/phys%lscale + csteR*minRadius*COS(thetaCoil + magn%triang*SIN(thetaCoil)))*COS(phiCoil)
