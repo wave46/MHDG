@@ -2155,7 +2155,7 @@ CONTAINS
     SUBROUTINE check_restart_mesh(extruded)
       LOGICAL, INTENT(IN) :: extruded
       LOGICAL :: has_mesh
-      INTEGER :: status
+      INTEGER :: status, saved_ndir
       INTEGER, POINTER :: connectivity(:,:)
       REAL*8, ALLOCATABLE :: coordinates(:,:), angles(:)
       REAL*8, PARAMETER :: tolerance = 1.d-12
@@ -2184,17 +2184,30 @@ CONTAINS
       IF (status /= 0) ERROR STOP 'Cannot read restart connectivity'
       IF (ANY(connectivity /= Mesh%T)) ERROR STOP 'Restart connectivity does not match'
       DEALLOCATE(connectivity)
+
+      ! The trace uses face IDs and excludes Dirichlet faces. Reordering
+      ! boundary records can change those IDs without changing X or T.
+      CALL check_mesh_shape('mesh/F', SHAPE(Mesh%F))
+      ALLOCATE(connectivity(SIZE(Mesh%F,1), SIZE(Mesh%F,2)))
+      CALL HDF5_array2D_reading_int(file_id, connectivity, 'mesh/F', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart face numbering'
+      IF (ANY(connectivity /= Mesh%F)) ERROR STOP 'Restart face numbering does not match'
+      DEALLOCATE(connectivity)
+      CALL check_mesh_shape('mesh/Ndir', [1])
+      CALL HDF5_integer_reading(file_id, saved_ndir, 'mesh/Ndir', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart Dirichlet face count'
+      IF (saved_ndir /= Mesh%Ndir) ERROR STOP 'Restart Dirichlet face count does not match'
     END SUBROUTINE check_restart_mesh
 
     SUBROUTINE check_mesh_shape(dataset, expected)
       CHARACTER(*), INTENT(IN) :: dataset
-      INTEGER, INTENT(IN) :: expected(2)
+      INTEGER, INTENT(IN) :: expected(:)
       INTEGER(HSIZE_T), ALLOCATABLE :: dimensions(:)
       INTEGER :: status
 
       CALL HDF5_dataset_shape(file_id, dataset, dimensions, status)
       IF (status /= 0) ERROR STOP 'Cannot read restart mesh dimensions'
-      IF (SIZE(dimensions) /= 2) ERROR STOP 'Invalid rank for restart mesh data'
+      IF (SIZE(dimensions) /= SIZE(expected)) ERROR STOP 'Invalid rank for restart mesh data'
       IF (ANY(dimensions /= expected)) ERROR STOP 'Restart mesh dimensions do not match'
     END SUBROUTINE check_mesh_shape
 

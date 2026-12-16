@@ -234,7 +234,8 @@ def check_legacy_restart(directory, command, env):
             np.testing.assert_allclose(physics["n_li"][:], uniform*(1. + 1.e-5*factor), rtol=1.e-12)
 
     for name, message in (("toroidal", "Toroidal restart angles"), ("X", "Restart coordinates"),
-                          ("T", "Restart connectivity")):
+                          ("T", "Restart connectivity"), ("F", "Restart face numbering"),
+                          ("Ndir", "Restart Dirichlet face count")):
         bad = directory / "Sol3D_bad.h5"
         shutil.copyfile(seed, bad)
         with h5py.File(bad, "r+") as checkpoint:
