@@ -1411,11 +1411,18 @@ CONTAINS
                               ENDIF
 
 
-                              Mesh%ghostflp = M(MPIvar%glob_id+1)%ghostflp
+                              ! Empty partitions keep a one-entry sentinel for communication.
+                              Mesh%ghostflp = 0
+                              IF (Mesh%nghostfaces > 0) Mesh%ghostflp = M(MPIvar%glob_id+1)%ghostflp
                               Mesh%ghostpro = -1
                               Mesh%ghostloc = -1
-                              Mesh%ghelspro = M(MPIvar%glob_id+1)%ghelspro
-                              Mesh%ghelsloc = M(MPIvar%glob_id+1)%ghelsloc
+                              IF (Mesh%nghostElems > 0) THEN
+                                 Mesh%ghelspro = M(MPIvar%glob_id+1)%ghelspro
+                                 Mesh%ghelsloc = M(MPIvar%glob_id+1)%ghelsloc
+                              ELSE
+                                 Mesh%ghelspro = -1
+                                 Mesh%ghelsloc = -1
+                              ENDIF
 
 #ifdef TOR3D
                               IF (MPIvar%ntor .GT. 1) THEN
