@@ -13,9 +13,9 @@ undamped volume update to satisfy `tNR`, with at least one update on this mesh.
 State admissibility and continuation rules are described in the
 [solver flow](../simulation/solver-flow.md#assembly-solve-and-acceptance).
 
-MHDG supports these stopping and reporting modes in toroidal 3D with the
-absolute Newton formulation and `npartor = 1`. MPI can partition the
-poloidal mesh.
+MHDG supports these stopping and reporting modes in toroidal 3D with either
+the absolute or incremental Newton formulation and `npartor = 1`. MPI can
+partition the poloidal mesh.
 
 ## Evaluation and output
 

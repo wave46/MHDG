@@ -11,11 +11,14 @@ energy to the corresponding equation.
 
 In 2D and toroidal 3D NGammaTiTe models, imported heating adds to the
 testcase-specific sources in testcases 50–69. The analytical Gaussian
-heating option applies to testcases 50–59. In 3D, the same poloidal heating
-profile is evaluated on every toroidal quadrature plane. Use the same
-Gaussian input power as in 2D. In an axisymmetric extrusion, a sector of
-width `tmax` receives `tmax/(2*pi)` of the power deposited on the
-corresponding 2D full-torus mesh.
+heating option applies to testcases 50–59 and requires equilibrium surface
+data, including the magnetic axis used to position the source. Use imported
+heating with standalone stored 3D field grids.
+
+In 3D, the same poloidal heating profile is evaluated on every toroidal
+quadrature plane. Use the same Gaussian input power as in 2D. In an
+axisymmetric extrusion, a sector of width `tmax` receives `tmax/(2*pi)`
+of the power deposited on the corresponding 2D full-torus mesh.
 
 ## Configuration
 
