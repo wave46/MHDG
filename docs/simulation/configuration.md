@@ -391,6 +391,18 @@ subsequent Newton iterations. The solver rebuilds the coordinate pattern when
 it recreates the matrix after a mesh change. Set `coo_assembly = .false.` to
 use row-wise insertion. Other solver libraries ignore this setting.
 
+For iterative PETSc solves, `igz = .true.` (default) starts from zero.
+With `igz = .false.`, absolute Newton uses the current trace on owned
+unknown faces, including after a restart. PETSc must then take at least
+one Krylov iteration before accepting convergence. This prevents an
+unchanged trace from passing the Newton update test. The requested
+`rtol` and `atol` keep their usual PETSc meaning. Incremental Newton starts
+from zero and `KSPPREONLY` ignores the initial guess.
+
+If FGMRES reports a nonfinite residual with an exactly satisfied initial
+guess, retry with `igz = .true.`. Forcing a first iteration can make
+PETSc 3.26 normalize a zero residual.
+
 For a two-level polynomial multigrid solve, use
 `pctype = 'PCMG'`, `kspmethd = 'KSPFGMRES'`, `kspnorm = 2`,
 `mglevels = 2` and `mgtypeform = 1` with `sollib = 3`. Leave

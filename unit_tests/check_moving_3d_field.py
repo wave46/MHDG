@@ -108,6 +108,32 @@ def check_checkpoint(directory, phi):
             assert np.all(np.isfinite(h[f"solution/{field}"][:])), field
 
 
+def check_trace_guess(directory, command, env):
+    # The current trace already satisfies rtol relative to the large absolute RHS.
+    # KSP must still resolve the correction, or Newton sees an almost zero update.
+    param = directory / "param.txt"
+    original = param.read_text()
+    iterative = original.replace("KSPPREONLY", "KSPFGMRES").replace("rtol = 1e-8", "rtol = 1e-5")
+    assert "KSPFGMRES" in iterative and "rtol = 1e-5" in iterative and "igz = .false." in iterative
+    param.write_text(iterative)
+    checkpoint, = directory.glob("Sol3D_mesh_*_0001.h5")
+    direct = directory / "direct.h5"
+    checkpoint.rename(direct)
+    result = subprocess.run(command, cwd=directory, env=env, text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    with h5py.File(direct) as expected, h5py.File(checkpoint) as actual:
+        for key in ("solution/u", "solution/q", "solution/u_tilde"):
+            np.testing.assert_allclose(actual[key][:], expected[key][:], rtol=1.e-10, atol=1.e-12)
+    # With Jacobi, the first correction meets the RHS-relative tolerance.
+    # Requiring the same reduction relative to the initial residual takes extra iterations.
+    jacobi = iterative.replace("PCLU", "PCJACOBI").replace("petsc_factor_solver = 'mumps'", "petsc_factor_solver = ''")
+    param.write_text(jacobi)
+    result = subprocess.run(command, cwd=directory, env=env, text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.findall(r"Number of Iterations:\s+(\d+)", result.stdout) == ["1"], result.stdout
+    param.write_text(original)
+
+
 def check_legacy_restart(directory, command, env):
     # Numbered legacy frames use the previous accepted clock to validate dt.
     param = directory / "param.txt"
@@ -169,6 +195,7 @@ def main(executable, mode):
             raise SystemExit(run.stdout + run.stderr)
         assert "Balance diagnostics (" not in run.stdout
         check_checkpoint(directory, phi)
+        check_trace_guess(directory, [*launcher, executable, "mesh.msh"], env)
         check_legacy_restart(directory, [*launcher, executable, "mesh.msh"], env)
     print("Moving 3D field cold and restart checks passed")
 

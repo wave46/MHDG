@@ -162,16 +162,13 @@ CONTAINS
         CALL preallocate_matrix_PETSC(matPETSC)
         CALL fill_vec_PETSC(matPETSC)
         CALL build_mat_PETSC(matPETSC)
-        IF((iargc() .EQ. 2) .AND. (ir .EQ. 1)) THEN
-           CALL extractInitialGuess_PETSC()
-        ENDIF
         matK%start = .FALSE.
      ELSE
         CALL init_mat_PETSC(matPETSC)
         CALL fill_vec_PETSC(matPETSC)
         CALL build_mat_PETSC(matPETSC)
-        CALL extractInitialGuess_PETSC()
      ENDIF
+     IF (use_trace_guess()) CALL extractInitialGuess_PETSC()
      CALL solve_mat_PETSC(matPETSC, ir, backend_error)
      IF (backend_failed(backend_error, 'PETSc solve API')) RETURN
      status = petsc_linear_status(last_successful_backend == lssolver%sollib)
@@ -276,7 +273,7 @@ CONTAINS
      dd = dd + (N2D*Np2D)*Neq
      ddl = ddl + ((N2D-Nghoste)*Np2D)*Neq
 
-     DO i = 1, Mesh%Nfaces
+     DO i = 1, Mesh%ukf
         IF (Mesh%ghostfaces(i) .EQ. 1) CYCLE
         ct = ct + 1
         indgt = dd + (i - 1)*Nfl*Neq + (/(j, j=0, Neq*Nfl - 1)/)
@@ -639,7 +636,7 @@ CONTAINS
        dd = dd + (N2D*Np2D)*Neq
        ddl = ddl + ((N2D-Nghoste)*Np2D)*Neq
 
-       DO i = 1, Mesh%Nfaces
+       DO i = 1, Mesh%ukf
           IF (Mesh%ghostfaces(i) .EQ. 1) CYCLE
           ct = ct + 1
           indgt = dd + (i - 1)*Nfl*Neq + (/(j, j=0, Neq*Nfl - 1)/)
@@ -709,11 +706,8 @@ CONTAINS
 #ifdef WITH_PETSC
   SUBROUTINE extractInitialGuess_PETSC()
 #ifdef PARALL
-    INTEGER               :: total_n = 0, counts_recv(MPIvar%glob_size), displs(MPIvar%glob_size)
-    REAL*8, ALLOCATABLE   :: aux_sol_glob_petsc(:)
-
-    IF(matK%start) THEN
-
+    ! Pack the current Newton trace in the same owned order as the CSR rows.
+    ASSOCIATE (guess => sol%u_tilde0(1:matK%n))
 #ifdef TOR3D
        ! ********* Parallel 3D ***********
        IF (MPIvar%ntor .GT. 1) THEN
@@ -740,7 +734,7 @@ CONTAINS
              ct = ct + 1
              indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
              indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-             sol%u_tilde0(indlp) = sol%u_tilde(indgp)
+             guess(indlp) = sol%u_tilde(indgp)
           END DO
        END IF
 
@@ -759,18 +753,18 @@ CONTAINS
              ct = ct + 1
              indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
              indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-             sol%u_tilde0(indlp) = sol%u_tilde(indgp)
+             guess(indlp) = sol%u_tilde(indgp)
           END DO
           ct = 0
           dd = dd + (N2D*Np2D)*Neq
           ddl = ddl + ((N2D-Nghoste)*Np2D)*Neq
 
-          DO i = 1, Mesh%Nfaces
+          DO i = 1, Mesh%ukf
              IF (Mesh%ghostfaces(i) .EQ. 1) CYCLE
              ct = ct + 1
              indgt = dd + (i - 1)*Nfl*Neq + (/(j, j=0, Neq*Nfl - 1)/)
              indlt = ddl + (ct - 1)*Nfl*Neq + (/(j, j=0, Neq*Nfl - 1)/)
-             sol%u_tilde0(indlt) = sol%u_tilde(indgt)
+             guess(indlt) = sol%u_tilde(indgt)
           END DO
        END DO
        IF (MPIvar%ntor .GT. 1 .AND. MPIvar%itor .NE. MPIvar%ntor) THEN
@@ -783,7 +777,7 @@ CONTAINS
              ct = ct + 1
              indgp = dd + (i - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
              indlp = ddl + (ct - 1)*Np2D*Neq + (/(j, j=0, Np2D*Neq - 1)/)
-             sol%u_tilde0(indlp) = sol%u_tilde(indgp)
+             guess(indlp) = sol%u_tilde(indgp)
           END DO
        END IF
 
@@ -797,53 +791,14 @@ CONTAINS
           ct = ct + 1
           indg = (i - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
           indl = (ct - 1)*Neq*Nfp + (/(j, j=1, Neq*Nfp)/)
-          sol%u_tilde0(indl) = sol%u_tilde(indg)
+          guess(indl) = sol%u_tilde(indg)
        END DO
 #endif
-    ENDIF
-
-    IF (lssolver%sollib .EQ. 3) THEN
-#ifdef WITH_PETSC
-       CALL MPI_ALLREDUCE(matK%n,total_n, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD, ierr)
-       ALLOCATE(aux_sol_glob_petsc(total_n))
-       aux_sol_glob_petsc = 0
-       counts_recv = 0
-       displs = 0
-
-       aux_sol_glob_petsc(matPETSC%loc2glob) = sol%u_tilde0
-       counts_recv(MPIvar%glob_id+1) = matK%n
-
-       CALL MPI_ALLREDUCE(MPI_IN_PLACE,counts_recv,MPIvar%glob_size, MPI_INT, MPI_SUM, MPI_COMM_WORLD, ierr)
-       displs(2:MPIvar%glob_size) = counts_recv(1:MPIvar%glob_size-1)
-
-       DO i = 2,MPIvar%glob_size
-          displs(i) = displs(i-1) + displs(i)
-       ENDDO
-
-       CALL MPI_ALLREDUCE(MPI_IN_PLACE,aux_sol_glob_petsc,total_n, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
-
-       CALL PETSC_set_array(matPETSC%solPETSC_vec,aux_sol_glob_petsc(displs(MPIvar%glob_id+1)+1:displs(MPIvar%glob_id+1)+matK%n),matK%n)
-
-       DEALLOCATE(aux_sol_glob_petsc)
-
+       CALL set_trace_guess(matPETSC, guess)
+    END ASSOCIATE
 #else
-       WRITE (6, *) "Trying to use PETSC but compiled without option -DWITH_PETSC"
-       STOP
+    CALL set_trace_guess(matPETSC, sol%u_tilde(1:matK%n))
 #endif
-    ENDIF
-#else
-    ! ********* Sequential 2D and 3D ***********
-    IF (lssolver%sollib .EQ. 3) THEN
-#ifdef WITH_PETSC
-       sol%u_tilde0 = sol%u_tilde(1:matK%n)
-       CALL PETSC_set_array(matPETSC%solPETSC_vec,sol%u_tilde0,matK%n)
-#else
-       WRITE (6, *) "Trying to use PETSC but compiled without option -DWITH_PETSC"
-       STOP
-#endif
-    ENDIF
-#endif
-
   ENDSUBROUTINE extractInitialGuess_PETSC
 #endif
 

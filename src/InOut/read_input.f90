@@ -295,6 +295,7 @@ SUBROUTINE READ_input()
   petsc_factor_solver = ''
   coo_assembly = .TRUE.
   dd_metis = .TRUE.
+  igz = .TRUE.
   mglevels = 1
   mgtypeform = 1
   ME = .FALSE.

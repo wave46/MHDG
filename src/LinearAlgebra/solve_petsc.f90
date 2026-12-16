@@ -300,6 +300,22 @@ CONTAINS
   END SUBROUTINE build_mat_PETSC
 
 
+  LOGICAL FUNCTION use_trace_guess()
+    use_trace_guess = .NOT. lssolver%igz .AND. lssolver%kspmethd /= 'KSPPREONLY' .AND. &
+         numer%newton_formulation == 'absolute'
+  END FUNCTION use_trace_guess
+
+  SUBROUTINE set_trace_guess(system, guess)
+    TYPE(PETSC_STRUC), INTENT(INOUT) :: system
+    REAL*8, INTENT(IN) :: guess(:)
+    PetscErrorCode :: ierr
+
+    ! PETSc vector ownership can differ from mesh ownership, as for the RHS.
+    CALL VecSetValues(system%solPETSC_vec, system%n, system%loc2glob-1, guess, INSERT_VALUES, ierr); CHKERRA(ierr)
+    CALL VecAssemblyBegin(system%solPETSC_vec, ierr); CHKERRA(ierr)
+    CALL VecAssemblyEnd(system%solPETSC_vec, ierr); CHKERRA(ierr)
+  END SUBROUTINE set_trace_guess
+
   SUBROUTINE fill_vec_PETSC(matPETSC)
     TYPE(PETSC_STRUC)     :: matPETSC
     PetscErrorCode        :: ierr
@@ -362,13 +378,20 @@ CONTAINS
     CALL KSPSetOperators(matPETSC%ksp, matPETSC%matK, matPETSC%matK, ierr);
 
     ! set or not the initial guess to zero
-    IF((.NOT. lssolver%igz) .AND. (lssolver%kspmethd .NE. 'KSPPREONLY')) THEN
-       CALL KSPSetInitialGuessNonzero(matPETSC%ksp, PETSC_TRUE, ierr)
-    ENDIF
+    CALL KSPSetInitialGuessNonzero(matPETSC%ksp, MERGE(PETSC_TRUE,PETSC_FALSE,use_trace_guess()), ierr); CHKERRA(ierr)
 
     ! set solver and preconditione type from param.txt
     CALL set_ksp_pc_type(ksp_type,pc_type)
     CALL KSPSetType(matPETSC%ksp,ksp_type, ierr);
+    IF (use_trace_guess()) THEN
+       ! An unchanged trace can pass Newton's update test. Keep the requested KSP tolerances.
+#if PETSC_VERSION_GE(3,20,0)
+       CALL KSPSetMinimumIterations(matPETSC%ksp, INT(1,KIND=KIND(matPETSC%n)), ierr); CHKERRA(ierr)
+#else
+       ! Older PETSc skips convergence checks through the specified iteration.
+       CALL KSPSetCheckNormIteration(matPETSC%ksp, INT(0,KIND=KIND(matPETSC%n)), ierr); CHKERRA(ierr)
+#endif
+    ENDIF
 
     ! set the norm type
     IF(lssolver%kspnorm .EQ. 1) THEN
