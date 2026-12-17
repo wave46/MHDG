@@ -16,9 +16,12 @@ MODULE transport_models_1d
   PRIVATE
   PUBLIC :: transport_model_1d_t, transport_model_1d
 
+  PUBLIC :: legacy_diffusion, apply_transport_diffusion
+
   REAL*8, PARAMETER :: model_tol = 1.d-12
 
   TYPE :: transport_model_1d_t
+     CHARACTER(LEN=8) :: profile_operation = '' ! Empty for calculated profiles
      LOGICAL :: is_initialized = .FALSE.
      LOGICAL :: profile_history_ready = .FALSE.
      INTEGER :: profile_geometry_generation = -1
@@ -37,6 +40,7 @@ MODULE transport_models_1d
      REAL*8, ALLOCATABLE :: nu_mom_fs(:)
      REAL*8, ALLOCATABLE :: vpinch_fs(:)
    CONTAINS
+     PROCEDURE :: load_prescribed => tm1d_load_prescribed
      PROCEDURE :: init => tm1d_init
      PROCEDURE :: destroy => tm1d_destroy
      PROCEDURE :: reset_profile_history => tm1d_reset_profile_history
@@ -53,9 +57,13 @@ MODULE transport_models_1d
      FINAL :: tm1d_finalize
   END TYPE transport_model_1d_t
 
-  TYPE(transport_model_1d_t), SAVE :: transport_model_1d
+  TYPE(transport_model_1d_t), SAVE :: transport_model_1d, legacy_diffusion
 
   INTERFACE
+     MODULE SUBROUTINE tm1d_load_prescribed(this, path, operation)
+       CLASS(transport_model_1d_t), INTENT(INOUT) :: this
+       CHARACTER(LEN=*), INTENT(IN) :: path, operation
+     END SUBROUTINE tm1d_load_prescribed
      MODULE SUBROUTINE tm1d_prepare_diffusion_shapes(this)
        CLASS(transport_model_1d_t), INTENT(INOUT) :: this
      END SUBROUTINE tm1d_prepare_diffusion_shapes
@@ -155,6 +163,16 @@ MODULE transport_models_1d
 
 CONTAINS
 
+  SUBROUTINE apply_transport_diffusion(rho, diff_iso, diff_ani, region)
+    REAL*8, INTENT(IN) :: rho(:)
+    REAL*8, INTENT(INOUT) :: diff_iso(:,:,:), diff_ani(:,:,:)
+    INTEGER, INTENT(IN) :: region(:)
+
+    ! Legacy decks may add a profile before applying the reduced model.
+    IF (switch%import_diffusion_1D) CALL legacy_diffusion%apply_1D_diffusion(rho, diff_iso, diff_ani, region)
+    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho, diff_iso, diff_ani, region)
+  END SUBROUTINE apply_transport_diffusion
+
   SUBROUTINE tm1d_init(this, nrho, rho_edge, rho_core, rho_diffusion_model_max)
     CLASS(transport_model_1d_t), INTENT(INOUT) :: this
     INTEGER, INTENT(IN) :: nrho
@@ -202,6 +220,7 @@ CONTAINS
     IF (ALLOCATED(this%rho_grid)) DEALLOCATE(this%rho_grid)
 
     CALL this%reset_profile_history()
+    this%profile_operation = ''
     this%is_initialized = .FALSE.
     this%nrho = 0
     this%diffusion_geometry_generation = -1

@@ -1,16 +1,16 @@
 # Reduced 1D transport
 
-The reduced transport model supplies particle, parallel-momentum, ion-energy
-and electron-energy diffusion coefficients, with an optional pinch, for the
-NGammaTiTe family of simulations. It reduces the current plasma solution
-onto a flux-surface grid, evaluates transport there, and interpolates the
-coefficients back into the solver equations.
+For the NGammaTiTe family, `transport_1d` supplies perpendicular diffusion
+for particles, parallel momentum, ion energy and electron energy. Choose
+`transport_model = 'bohm_gyrobohm'` (default) to calculate profiles from
+the flux-surface averaged plasma state, with optional pinch. Choose
+`'prescribed'` to supply diffusion profiles from a file.
 
-In 3D, the model requires an unperturbed axisymmetric equilibrium with
-normalized poloidal flux. The reduction averages the
+In 3D both modes require an unperturbed axisymmetric equilibrium with
+normalized poloidal flux and `npartor = 1`. All toroidal planes share
+the same profiles. For calculated transport the solver averages the
 conservative state and its poloidal gradients over the modeled toroidal
-span before integrating each radial shell. The resulting transport
-profiles are shared by all toroidal planes. The saved shell volumes
+span before integrating each radial shell. The saved shell volumes
 correspond to the modeled sector.
 
 ## Configuration
@@ -34,7 +34,42 @@ diffusion, pinch and the regions where they apply, as described below. Set
 resolved from the solver's working directory. The default filename is
 `transport_model.nml`.
 
-### Diffusion
+### Prescribed diffusion
+
+To supply an HDF5 table, use these settings in `transport_model.nml`.
+
+```fortran
+&TRANSPORT_MODEL_1D_LST
+  transport_model = 'prescribed'
+  profile_path = 'transport_profiles.h5'
+  profile_operation = 'replace'  ! or 'add'
+  transport_region_policy = 'core_only'
+/
+```
+
+The solver reads the table at startup, including on restart. Relative paths
+start in the working directory. Supply five finite, nonnegative vectors of
+equal length at the file root. Use at least two strictly increasing
+`rho_pol` samples (dimensionless, with `rho_pol = 1` at the LCFS). Give `d`, `mu`, `chii`
+and `chie` in m²/s for the four equations in the order above. If present,
+the scalar `size` must match the vector length.
+
+Within selected regions, `replace` (default) sets the perpendicular
+coefficients to the table values. `add` adds them to the background.
+Interpolation is linear in `rho_pol` and holds the nearest endpoint
+outside the table. The calculated model's floors, radial cutoff, relaxation
+and pinch are inactive. The optional diffusion band and far-SOL minimum
+still apply afterwards.
+
+To migrate a legacy `import_diffusion_1D` run, enable `transport_1d`,
+move `diffusion_1D_path` to `profile_path`, remove the old switch and use
+`'add'` with `'legacy_all_regions'`. In decks that combine the old switch
+with calculated transport, the solver adds the table before applying the
+calculated model. The old switch cannot be combined with `'prescribed'`.
+Older 3D solvers ignored the legacy import during assembly. It now applies
+in supported 3D runs.
+
+### Calculated diffusion
 
 Ion and electron heat diffusion combine Bohm and gyro-Bohm contributions,
 as described in the [NTCC/JETTO mixed-model reference](https://w3.pppl.gov/ntcc/JETTO/mixed_Bohm_gyro_Bohm/node4.html).
@@ -205,11 +240,12 @@ different, disconnected regions.
 
 | `transport_region_policy` | Included regions |
 | --- | --- |
-| `'legacy_all_regions'` | All regions; compatibility default |
+| `'legacy_all_regions'` | All regions (previous default) |
 | `'core_and_main_sol'` | Axis-connected core and main scrape-off layer (SOL) |
-| `'core_only'` | Axis-connected core |
+| `'core_only'` | Axis-connected core (default) |
 
-Excluded regions retain parameter-file diffusion and receive zero 1D pinch.
+Before the optional diffusion band and far-SOL minimum, excluded regions
+retain their background diffusion and receive zero 1D pinch.
 The two topology-restricted policies require the magnetic geometry cache.
 The main-SOL profile may extend beyond `rho_pol_norm = 1`; it is not clipped
 at the LCFS. To apply modeled transport there, the corresponding radial cutoff
@@ -375,10 +411,14 @@ HDF5 files contain the top-level group `/transport_1d`:
 | `/transport_1d/params` | Model settings, including dimensionless `transport_1d_relaxation`, normalized floors/speed, region policy and equation selection |
 | `/transport_1d/diagnostics` | Relative L2 differences between proposed and used coefficients, ordered by `coefficient_order` |
 
+For `params/transport_model = 'prescribed'`, `params/profile_operation`
+records how the table was applied and `profiles` contains only the supplied
+radial grid. The pinch and relaxation defects are zero.
+
 Plot the coefficients against the saved radial coordinate
 `/transport_1d/profiles/rho_grid`, which can extend beyond the LCFS.
 
-Saved coefficients are the reduced model profiles in solver units. Multiply
+Saved coefficients are in solver units. Multiply
 diffusion coefficients by $L_0^2/t_0$ to obtain m²/s, and `vpinch_fs` by $L_0/t_0$
 to obtain m/s. These profiles precede the local topology masks, diffusion
 floors, radial windows and blending used in assembly; they are not a map of

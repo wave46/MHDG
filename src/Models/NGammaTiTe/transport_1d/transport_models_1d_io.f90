@@ -3,10 +3,66 @@ IMPLICIT NONE
 
 CONTAINS
 
+  MODULE SUBROUTINE tm1d_load_prescribed(this, path, operation)
+    USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
+    USE MPI_OMP, ONLY: MPIvar
+    CLASS(transport_model_1d_t), INTENT(INOUT) :: this
+    CHARACTER(LEN=*), INTENT(IN) :: path, operation
+    INTEGER(HID_T) :: file_id
+    INTEGER :: ierr, n
+    LOGICAL :: has_size
+    REAL*8 :: declared_size
+    REAL*8, ALLOCATABLE :: rho(:)
+
+    IF (operation /= 'replace' .AND. operation /= 'add') ERROR STOP 'Invalid profile_operation'
+    IF (MPIvar%glob_id == 0) WRITE(6,*) 'Prescribed transport (', TRIM(operation), '): ', TRIM(path)
+    CALL HDF5_open(path, file_id, ierr)
+    IF (ierr /= 0) ERROR STOP 'Cannot open prescribed transport profile'
+    CALL HDF5_real_vector_reading(file_id, 'rho_pol', rho, ierr)
+    IF (ierr /= 0) ERROR STOP 'Expected a rho_pol vector'
+    n = SIZE(rho)
+    IF (n < 2 .OR. .NOT. ALL(ieee_is_finite(rho))) ERROR STOP 'rho_pol requires at least two finite points'
+    IF (rho(1) < 0.d0 .OR. ANY(rho(2:) <= rho(:n-1))) ERROR STOP 'rho_pol must be nonnegative and strictly increasing'
+
+    ! Older files also store a scalar count. Allocate using the dataset length.
+    CALL H5Lexists_f(file_id, 'size', has_size, ierr)
+    IF (ierr < 0) ERROR STOP 'Cannot inspect prescribed transport profile'
+    IF (has_size) THEN
+       CALL HDF5_real_reading(file_id, declared_size, 'size', ierr)
+       IF (ierr /= 0) ERROR STOP 'Expected a scalar profile size'
+       IF (declared_size /= n) ERROR STOP 'Profile size disagrees with rho_pol'
+    ENDIF
+
+    CALL this%init(n)
+    this%profile_operation = operation
+    this%rho_grid = rho
+    CALL read_diffusivity('d', this%d_fs)
+    CALL read_diffusivity('mu', this%nu_mom_fs)
+    CALL read_diffusivity('chii', this%chi_i_fs)
+    CALL read_diffusivity('chie', this%chi_e_fs)
+    CALL HDF5_close(file_id)
+  CONTAINS
+    SUBROUTINE read_diffusivity(name, values)
+      CHARACTER(LEN=*), INTENT(IN) :: name
+      REAL*8, INTENT(OUT) :: values(:)
+
+      CALL HDF5_array1D_reading(file_id, values, name, ierr, check_shape=.TRUE.)
+      IF (ierr /= 0) THEN
+         WRITE(6,*) 'Expected ', n, ' values for ', name
+         ERROR STOP 'Invalid prescribed transport dataset'
+      ENDIF
+      IF (.NOT. ALL(ieee_is_finite(values)) .OR. ANY(values < 0.d0)) THEN
+         WRITE(6,*) 'Invalid diffusivity in ', name
+         ERROR STOP 'Prescribed diffusivities must be finite and nonnegative'
+      ENDIF
+      values = values*simpar%refval_time/simpar%refval_length**2
+    END SUBROUTINE read_diffusivity
+  END SUBROUTINE tm1d_load_prescribed
+
   MODULE SUBROUTINE tm1d_write_hdf5(this, parent_group_id)
     CLASS(transport_model_1d_t), INTENT(IN) :: this
     INTEGER(HID_T), INTENT(IN) :: parent_group_id
-    INTEGER(HID_T) :: coeffs_group_id, params_group_id, diagnostics_group_id
+    INTEGER(HID_T) :: profiles_group_id, coeffs_group_id, params_group_id, diagnostics_group_id
     INTEGER :: ierr
     INTEGER :: pinch_equations(4), band_equations(4)
     REAL*8 :: sol_start, sol_end, pfr_start, pfr_end
@@ -16,6 +72,11 @@ CONTAINS
     IF (.NOT. this%is_initialized) RETURN
     IF (this%nrho <= 0) RETURN
 
+    IF (this%profile_operation /= '') THEN
+       CALL HDF5_group_create('profiles', parent_group_id, profiles_group_id, ierr)
+       CALL HDF5_array1D_saving(profiles_group_id, this%rho_grid, this%nrho, 'rho_grid')
+       CALL HDF5_group_close(profiles_group_id, ierr)
+    ENDIF
     CALL HDF5_group_create('coefficients', parent_group_id, coeffs_group_id, ierr)
     CALL HDF5_array1D_saving(coeffs_group_id, this%chi_i_fs, SIZE(this%chi_i_fs), 'chi_i_fs')
     CALL HDF5_array1D_saving(coeffs_group_id, this%chi_e_fs, SIZE(this%chi_e_fs), 'chi_e_fs')
@@ -25,6 +86,12 @@ CONTAINS
     CALL HDF5_group_close(coeffs_group_id, ierr)
 
     CALL HDF5_group_create('params', parent_group_id, params_group_id, ierr)
+    IF (this%profile_operation /= '') THEN
+       CALL HDF5_string_saving(params_group_id, 'prescribed', 'transport_model')
+       CALL HDF5_string_saving(params_group_id, TRIM(this%profile_operation), 'profile_operation')
+    ELSE
+       CALL HDF5_string_saving(params_group_id, 'bohm_gyrobohm', 'transport_model')
+    ENDIF
     CALL HDF5_real_saving(params_group_id, this%config%transport_1d_relaxation, 'transport_1d_relaxation')
     CALL HDF5_real_saving(params_group_id, this%config%rho_core, 'rho_core')
     CALL HDF5_real_saving(params_group_id, this%config%rho_edge, 'rho_edge')

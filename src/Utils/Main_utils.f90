@@ -1419,6 +1419,8 @@ CONTAINS
 #endif
 
   SUBROUTINE update_reduced_transport_profiles()
+    USE magnetic_geometry_state, ONLY: magnetic_geometry_cache
+    USE transport_models_1d_config, ONLY: transport_region_legacy_all_regions
     IF (.NOT. switch%transport_1d) RETURN
 
     CALL transport_model_1d%set_config(rho_edge=transport_model_input%rho_edge, rho_core=transport_model_input%rho_core, &
@@ -1443,6 +1445,12 @@ CONTAINS
          far_sol_min_phys=transport_model_input%far_sol_min_phys, &
          far_sol_start=transport_model_input%far_sol_start, far_sol_width=transport_model_input%far_sol_width, &
          far_sol_pfr_scale=transport_model_input%far_sol_pfr_scale)
+    IF (transport_model_1d%profile_operation /= '') THEN
+       IF (transport_model_1d%config%transport_region_policy /= transport_region_legacy_all_regions .AND. &
+            .NOT. magnetic_geometry_cache%is_initialized) ERROR STOP 'Prescribed transport requires magnetic topology'
+       CALL transport_model_1d%prepare_diffusion_shapes()
+       RETURN
+    ENDIF
     CALL fs_transport%build_profiles(transport_model_1d%config%transport_region_policy)
     CALL transport_model_1d%update_from_flux_surfaces(fs_transport)
     IF (MPIvar%glob_id == 0 .AND. transport_model_1d%config%transport_1d_relaxation < 1.d0) &

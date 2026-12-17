@@ -1351,11 +1351,11 @@ CONTAINS
       CALL HDF5_real_saving(group_id2, phys%T_fluxlim_maxi, 'T_fluxlim_maxi')
       CALL HDF5_real_saving(group_id2, phys%T_fluxlim_maxe, 'T_fluxlim_maxe')
       IF (switch%import_diffusion_1D) THEN 
-         CALL HDF5_array1D_saving(group_id2, phys%rho_1D, SIZE(phys%rho_1D), 'rho_1D')
-         CALL HDF5_array1D_saving(group_id2, phys%diff_n_1D, SIZE(phys%diff_n_1D), 'diff_n_1D')
-         CALL HDF5_array1D_saving(group_id2, phys%diff_u_1D, SIZE(phys%diff_u_1D), 'diff_u_1D')
-         CALL HDF5_array1D_saving(group_id2, phys%diff_e_1D, SIZE(phys%diff_e_1D), 'diff_e_1D')
-         CALL HDF5_array1D_saving(group_id2, phys%diff_ee_1D, SIZE(phys%diff_ee_1D), 'diff_ee_1D')
+         CALL HDF5_array1D_saving(group_id2, legacy_diffusion%rho_grid, legacy_diffusion%nrho, 'rho_1D')
+         CALL HDF5_array1D_saving(group_id2, legacy_diffusion%d_fs, legacy_diffusion%nrho, 'diff_n_1D')
+         CALL HDF5_array1D_saving(group_id2, legacy_diffusion%nu_mom_fs, legacy_diffusion%nrho, 'diff_u_1D')
+         CALL HDF5_array1D_saving(group_id2, legacy_diffusion%chi_i_fs, legacy_diffusion%nrho, 'diff_e_1D')
+         CALL HDF5_array1D_saving(group_id2, legacy_diffusion%chi_e_fs, legacy_diffusion%nrho, 'diff_ee_1D')
       ENDIF
       CALL HDF5_group_close(group_id2, ierr)
          

@@ -9,6 +9,8 @@ CONTAINS
     CLASS(transport_model_1d_t), INTENT(IN) :: this
     REAL*8, INTENT(IN) :: rho
     REAL*8, INTENT(OUT) :: chi_i, chi_e, d, nu_mom, vpinch
+    INTEGER :: i
+    REAL*8 :: a
 
     chi_i = 0.d0
     chi_e = 0.d0
@@ -18,6 +20,15 @@ CONTAINS
 
     IF (.NOT. this%is_initialized) RETURN
     IF (this%nrho <= 0) RETURN
+    IF (this%profile_operation /= '') THEN
+       ! A prescribed table includes the axis and clamps at both endpoints.
+       CALL find_cell_and_local_coordinate(this%nrho, this%rho_grid, rho, i, a)
+       d = (1.d0-a)*this%d_fs(i) + a*this%d_fs(i+1)
+       nu_mom = (1.d0-a)*this%nu_mom_fs(i) + a*this%nu_mom_fs(i+1)
+       chi_i = (1.d0-a)*this%chi_i_fs(i) + a*this%chi_i_fs(i+1)
+       chi_e = (1.d0-a)*this%chi_e_fs(i) + a*this%chi_e_fs(i+1)
+       RETURN
+    ENDIF
     IF (rho <= model_tol) RETURN
 
     CALL tm1d_interp_profile(this, rho, this%chi_i_fs, chi_i)
@@ -51,13 +62,26 @@ CONTAINS
     REAL*8, INTENT(IN) :: rho_pol_norm(:)
     REAL*8, INTENT(INOUT) :: diff_iso(:, :, :), diff_ani(:, :, :)
     INTEGER, INTENT(IN) :: region(:)
-    INTEGER :: g
-    REAL*8 :: rho_g, w, chi_i, chi_e, d, nu_mom, vpinch
+    INTEGER :: g, eq
+    REAL*8 :: rho_g, w, chi_i, chi_e, d, nu_mom, vpinch, coeff(4)
 
     DO g = 1, SIZE(rho_pol_norm)
        IF (.NOT. tm1d_region_is_included(&
             this%config%transport_region_policy, region(g))) CYCLE
        rho_g = MAX(rho_pol_norm(g), 0.d0)
+       IF (this%profile_operation /= '') THEN
+          CALL this%interp_transport(rho_g, coeff(3), coeff(4), coeff(1), coeff(2), vpinch)
+          DO eq = 1, 4
+             IF (this%profile_operation == 'add') THEN
+                diff_iso(eq,eq,g) = diff_iso(eq,eq,g) + coeff(eq)
+                diff_ani(eq,eq,g) = diff_ani(eq,eq,g) + coeff(eq)
+             ELSE
+                diff_iso(eq,eq,g) = coeff(eq)
+                diff_ani(eq,eq,g) = coeff(eq)
+             ENDIF
+          ENDDO
+          CYCLE
+       ENDIF
        w = tm1d_blend_weight(this, rho_g)
        IF (w <= 0.d0) CYCLE
 
@@ -156,6 +180,7 @@ CONTAINS
     INTEGER :: equation
 
     APinch = 0.d0
+    IF (this%profile_operation /= '') RETURN
     IF (.NOT. this%is_initialized) RETURN
     IF (.NOT. tm1d_region_is_included(&
          this%config%transport_region_policy, region)) RETURN

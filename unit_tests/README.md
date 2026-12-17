@@ -141,7 +141,11 @@ make check-transport-region-policy
 make check-transport-taper
 make check-transport-pinch
 make check-transport-band
+make check-transport-prescribed
 ```
+
+The prescribed target checks HDF5 input, normalization, interpolation, region
+selection, replacement, addition and compatibility with legacy imports.
 
 The band target checks physical-input normalization and rejection, central
 plateau and smooth recovery, private-flux application beyond the modeled

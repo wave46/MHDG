@@ -1332,47 +1332,6 @@ CONTAINS
 
   
 
-  SUBROUTINE add_1D_diff(rho,d_iso,d_ani)
-    REAL*8, INTENT(IN)  :: rho(:)
-    REAL*8, INTENT(INOUT) :: d_iso(:, :, :), d_ani(:, :, :)
-    REAL*8              :: diff_1D(size(rho),4)
-
-    CALL interpolate_1D_diff(rho, diff_1D)
-
-    d_iso(1, 1, :) = d_iso(1, 1, :) + diff_1D(:,1)
-    d_iso(2, 2, :) = d_iso(2, 2, :) + diff_1D(:,2)
-    d_iso(3, 3, :) = d_iso(3, 3, :) + diff_1D(:,3)
-    d_iso(4, 4, :) = d_iso(4, 4, :) + diff_1D(:,4)
-
-    d_ani(1, 1, :) = d_ani(1, 1, :) + diff_1D(:,1)
-    d_ani(2, 2, :) = d_ani(2, 2, :) + diff_1D(:,2)
-    d_ani(3, 3, :) = d_ani(3, 3, :) + diff_1D(:,3)
-    d_ani(4, 4, :) = d_ani(4, 4, :) + diff_1D(:,4)
-
-  ENDSUBROUTINE add_1D_diff
-
- SUBROUTINE interpolate_1D_diff(rho,diff_1D)
-   USE interpolation
-   REAL*8, INTENT(IN)  :: rho(:)
-   REAL*8, INTENT(INOUT) :: diff_1D(size(rho),4)
-   REAL*8            :: rho_loc 
-   INTEGER :: i,idx
-   
-   !linear interpolation of the diffusion coefficients
-   DO i=1,size(rho)
-       rho_loc = rho(i)
-       IF (rho_loc .LT. phys%rho_1D_min) rho_loc = phys%rho_1D_min+1e-10
-       IF (rho_loc.GT. phys%rho_1D_max) rho_loc = phys%rho_1D_max-1e-10
-
-       idx = binarySearch(phys%rho_1D_size, phys%rho_1D, rho_loc,1e-12)
-       diff_1D(i,1) = phys%diff_n_1D(idx) + (phys%diff_n_1D(idx+1)-phys%diff_n_1D(idx))*(rho_loc-phys%rho_1D(idx))/(phys%rho_1D(idx+1)-phys%rho_1D(idx))
-       diff_1D(i,2) = phys%diff_u_1D(idx) + (phys%diff_u_1D(idx+1)-phys%diff_u_1D(idx))*(rho_loc-phys%rho_1D(idx))/(phys%rho_1D(idx+1)-phys%rho_1D(idx))
-       diff_1D(i,3) = phys%diff_e_1D(idx) + (phys%diff_e_1D(idx+1)-phys%diff_e_1D(idx))*(rho_loc-phys%rho_1D(idx))/(phys%rho_1D(idx+1)-phys%rho_1D(idx))
-       diff_1D(i,4) = phys%diff_ee_1D(idx) + (phys%diff_ee_1D(idx+1)-phys%diff_ee_1D(idx))*(rho_loc-phys%rho_1D(idx))/(phys%rho_1D(idx+1)-phys%rho_1D(idx))
-
-   END DO
-
-  END SUBROUTINE interpolate_1D_diff
 
   !*****************************************
   ! Set the perpendicular diffusion

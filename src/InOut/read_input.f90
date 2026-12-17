@@ -446,8 +446,9 @@ SUBROUTINE READ_input()
   IF (transport_1d) ERROR STOP 'Reduced 1D transport requires a temperature model'
   IF (import_diffusion_1D) ERROR STOP 'import_diffusion_1D requires a temperature model'
 #endif
+  IF (import_diffusion_1D .AND. LEN_TRIM(diffusion_1D_path) == 0) ERROR STOP 'Missing diffusion_1D_path'
 #ifdef TOR3D
-  IF (transport_1d) THEN
+  IF (transport_1d .OR. import_diffusion_1D) THEN
      IF (.NOT. axisym .OR. Ripple .OR. RMP) &
           ERROR STOP 'Reduced 1D transport in 3D requires an unperturbed axisymmetric equilibrium'
      IF (npartor /= 1) ERROR STOP 'Reduced 1D transport in 3D requires npartor=1'
@@ -1258,6 +1259,7 @@ SUBROUTINE READ_input()
      PRINT *, '                - saveNR_debug:                                       ', saveNR_debug
      PRINT *, '                - transport_1d:                          ', transport_1d
      PRINT *, '                - transport_model_path:                  ', TRIM(ADJUSTL(input%transport_model_path))
+     PRINT *, '                - transport_model:                       ', TRIM(transport_model_input%transport_model)
      PRINT *, '                - rho_core (transport model):            ', transport_model_input%rho_core
      PRINT *, '                - rho_edge (transport model):            ', transport_model_input%rho_edge
      PRINT *, '                - rho_diffusion_model_max (transport model):       ', transport_model_input%rho_diffusion_model_max
@@ -1629,7 +1631,10 @@ SUBROUTINE read_transport_model_input()
   REAL*8 :: far_sol_min_phys(4), far_sol_start, far_sol_width, far_sol_pfr_scale
   TYPE(transport_model_config_t) :: checked_config
   CHARACTER(LEN=32) :: transport_region_policy
-  NAMELIST /TRANSPORT_MODEL_1D_LST/ transport_1d_relaxation, rho_core, rho_edge, rho_diffusion_model_max, &
+  CHARACTER(LEN=32) :: transport_model, profile_operation
+  CHARACTER(LEN=1000) :: profile_path
+  NAMELIST /TRANSPORT_MODEL_1D_LST/ transport_model, profile_path, profile_operation, &
+       transport_1d_relaxation, rho_core, rho_edge, rho_diffusion_model_max, &
        transport_region_policy, c_bohm_i, c_gyrobohm_i, c_bohm_e, c_gyrobohm_e, &
        c_bohm_n, c_bohm_n_rho_slope, prandtl, pinch_model, pinch_equations, c_pinch, nu_th, &
        vpinch_const_phys, &
@@ -1638,6 +1643,10 @@ SUBROUTINE read_transport_model_input()
        diff_ee_min_phys, band_equations, band_diff_phys, band_center, band_width, band_transition_width, &
        diffusion_coordinate, far_sol_min_phys, far_sol_start, far_sol_width, far_sol_pfr_scale
 
+  transport_model_input = Transport_model_input_type()
+  transport_model = transport_model_input%transport_model
+  profile_operation = transport_model_input%profile_operation
+  profile_path = transport_model_input%profile_path
   transport_1d_relaxation = transport_model_input%transport_1d_relaxation
   band_equations = transport_model_input%band_equations
   diffusion_coordinate = transport_model_input%diffusion_coordinate
@@ -1689,6 +1698,23 @@ SUBROUTINE read_transport_model_input()
      IF (MPIvar%glob_id == 0) WRITE(6,*) 'Error: could not read TRANSPORT_MODEL_1D_LST from file: ', TRIM(ADJUSTL(input%transport_model_path))
      ERROR STOP 'Invalid TRANSPORT_MODEL_1D_LST'
   END IF
+
+  SELECT CASE (transport_model)
+  CASE ('bohm_gyrobohm')
+     IF (profile_path /= '' .OR. profile_operation /= 'replace') &
+          ERROR STOP 'Profile settings require transport_model=prescribed'
+  CASE ('prescribed')
+     IF (switch%import_diffusion_1D) ERROR STOP 'Cannot combine prescribed transport and import_diffusion_1D'
+     IF (profile_path == '') ERROR STOP 'Prescribed transport requires profile_path'
+     IF (profile_operation /= 'replace' .AND. profile_operation /= 'add') &
+          ERROR STOP 'profile_operation must be replace or add'
+     pinch_equations = 0
+  CASE DEFAULT
+     ERROR STOP 'transport_model must be bohm_gyrobohm or prescribed'
+  END SELECT
+  transport_model_input%transport_model = transport_model
+  transport_model_input%profile_path = ADJUSTL(profile_path)
+  transport_model_input%profile_operation = profile_operation
 
   IF (ANY(pinch_equations < 0) .OR. ANY(pinch_equations > 4)) &
        ERROR STOP 'pinch_equations entries must be in [0,4] (0 means unused)'

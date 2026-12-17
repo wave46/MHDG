@@ -16,7 +16,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 	balance_diagnostics_reporting.o balance_diagnostics_output.o
 
 .PHONY : MHDG clean check-magnetic-topology check-magnetic-geometry check-transport-region-policy check-transport-taper check-transport-pinch check-transport-relaxation check-neutral-flux-limiter check-neutral-wall-flux check-neutral-wall-input check-neutral-wall-diagnostics check-me-restart
-.PHONY : check-transport-band
+.PHONY : check-transport-band check-transport-prescribed
 .PHONY : check-adaptivity-estimator check-adaptive-transfer-limiter
 .PHONY : check-adaptive-checkpoint
 .PHONY : check-field-repair
@@ -72,7 +72,7 @@ clean:
 	$(RM) MHDG-* Convergence *~
 	$(RM) magnetic_topology_check magnetic_geometry_check density_chord_check
 	$(RM) transport_region_policy_check transport_taper_check transport_pinch_check transport_relaxation_check
-	$(RM) transport_band_check
+	$(RM) transport_band_check transport_prescribed_check
 	$(RM) neutral_flux_limiter_check neutral_wall_flux_check neutral_wall_input_check neutral_wall_diagnostics_check
 	$(RM) me_restart_check
 	$(RM) adaptivity_estimator_check adaptive_transfer_limiter_check
@@ -205,6 +205,10 @@ check-transport-relaxation : MHDG
 check-transport-band : MHDG
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_transport_band.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o transport_band_check $(LIB)
 	python3 ../unit_tests/check_transport_band.py ./transport_band_check
+
+check-transport-prescribed : MHDG
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_transport_prescribed.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o transport_prescribed_check $(LIB)
+	python3 ../unit_tests/check_transport_prescribed.py ./transport_prescribed_check
 
 check-neutral-flux-limiter : neutral_flux_limiter.o
 	$(FC) $(FCFLAGS) $(INC) -I. ../unit_tests/fortran/test_neutral_flux_limiter.f90 neutral_flux_limiter.o -o neutral_flux_limiter_check
@@ -723,7 +727,7 @@ transport_models_1d_io.F : $(TRANSPORT_1D_DIR)/transport_models_1d_io.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_io.o : transport_models_1d_io.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
-	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
+	$(FC) -c $(FCFLAGS) $(INC) -fno-fast-math $< -o $@
 
 transport_models_1d_runtime.F : $(TRANSPORT_1D_DIR)/transport_models_1d_runtime.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@

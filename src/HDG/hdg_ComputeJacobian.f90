@@ -23,7 +23,7 @@ SUBROUTINE HDG_computeJacobian()
   USE analytical, only: body_force, analytical_solution
   USE physics
   USE hdg_stabilization, ONLY: add_tau_derivative
-  USE transport_models_1d, ONLY: transport_model_1d
+  USE transport_models_1d, ONLY: transport_model_1d, apply_transport_diffusion
   USE magnetic_geometry_state, ONLY: magnetic_geometry_cache, &
        toroidal_current_from_flux, poloidal_field_fit, apply_volume_flux_direction, apply_face_flux_direction
   USE magnetic_topology, ONLY: magnetic_region_core
@@ -533,7 +533,8 @@ CONTAINS
 #else
     CALL setLocalDiff(xy_volume,ueg,diff_iso_vol,diff_ani_vol)
 #endif
-    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_vol,diff_ani_vol, &
+    IF (switch%transport_1d .OR. switch%import_diffusion_1D) &
+         CALL apply_transport_diffusion(rho_pol_norm,diff_iso_vol,diff_ani_vol, &
          RESHAPE(SPREAD(topology_region,2,Ng1dtor), [Ngvo]))
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ueg,qeg,b,diff_iso_vol,diff_ani_vol,neutral_limiter_phi)
@@ -808,7 +809,8 @@ CONTAINS
 #else
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
 #endif
-    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
+    IF (switch%transport_1d .OR. switch%import_diffusion_1D) &
+         CALL apply_transport_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 
     ! Loop in 2D Gauss points
@@ -969,7 +971,8 @@ CONTAINS
 #else
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
 #endif
-    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
+    IF (switch%transport_1d .OR. switch%import_diffusion_1D) &
+         CALL apply_transport_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
@@ -1164,7 +1167,8 @@ CONTAINS
 #else
     CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
 #endif
-    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
+    IF (switch%transport_1d .OR. switch%import_diffusion_1D) &
+         CALL apply_transport_diffusion(rho,diff_iso_fac,diff_ani_fac,topology_region)
     diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
     CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
@@ -1576,14 +1580,8 @@ CONTAINS
     CALL setLocalDiff(xy,ueg,diff_iso_vol,diff_ani_vol)
 #endif
 
-#ifdef TEMPERATURE
-    IF (switch%import_diffusion_1D) THEN
-      CALL add_1D_diff(rho_pol_norm,diff_iso_vol,diff_ani_vol)
-    ENDIF
-#endif
-
-    IF (switch%transport_1d) THEN
-      CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_vol,&
+    IF (switch%transport_1d .OR. switch%import_diffusion_1D) THEN
+      CALL apply_transport_diffusion(rho_pol_norm,diff_iso_vol,&
         diff_ani_vol,topology_region)
     ENDIF
 
@@ -1912,14 +1910,8 @@ CONTAINS
     CALL setLocalDiff(xyf,ufg,diff_iso_fac,diff_ani_fac)
 #endif
 
-#ifdef TEMPERATURE
-    IF (switch%import_diffusion_1D) THEN
-      CALL add_1D_diff(rho_pol_norm,diff_iso_fac,diff_ani_fac)
-    ENDIF
-#endif
-
-    IF (switch%transport_1d) THEN
-      CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
+    IF (switch%transport_1d .OR. switch%import_diffusion_1D) THEN
+      CALL apply_transport_diffusion(rho_pol_norm,diff_iso_fac,&
         diff_ani_fac,topology_region)
     ENDIF
 
@@ -2118,14 +2110,8 @@ CONTAINS
 #endif
 
 
-#ifdef TEMPERATURE
-    IF (switch%import_diffusion_1D) THEN
-      CALL add_1D_diff(rho_pol_norm,diff_iso_fac,diff_ani_fac)
-    ENDIF
-#endif
-
-    IF (switch%transport_1d) THEN
-      CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
+    IF (switch%transport_1d .OR. switch%import_diffusion_1D) THEN
+      CALL apply_transport_diffusion(rho_pol_norm,diff_iso_fac,&
         diff_ani_fac,topology_region)
     ENDIF
 

@@ -354,15 +354,6 @@ MODULE types
      REAL*8                    :: T_fluxlim_maxi ! Ion parallel-conductivity temperature ceiling [eV]
      REAL*8                    :: T_fluxlim_maxe ! Electron parallel-conductivity temperature ceiling [eV]
      CHARACTER(LEN=32) :: core_heat_conduction_mode = 'off'
-     ! Diffusion coefficients 1D imported from file
-     REAL*8, POINTER           :: rho_1D(:) => NULL() ! Radial coordinate for 1D diffusion profiles
-     REAL*8, POINTER           :: diff_n_1D(:) => NULL() ! Perpendicular diffusion in the continuity equation
-     REAL*8, POINTER           :: diff_u_1D(:) => NULL() ! Perpendicular diffusion in the momentum equation
-     REAL*8, POINTER           :: diff_e_1D(:) => NULL() ! Perpendicular diffusion in the energy equation
-     REAL*8, POINTER           :: diff_ee_1D(:) => NULL() ! Perpendicular diffusion in the electron energy equation
-     REAL*8                    :: rho_1D_max ! Maximum value of rho for the 1D diffusion profiles
-     REAL*8                    :: rho_1D_min ! Minimum value of rho for the 1D diffusion profiles 
-     INTEGER                   :: rho_1D_size ! Size of the 1D diffusion profiles
      ! For Bohm gyrobohm model
      REAL*8                    :: delta_te  ! (Te(0.8)-Te(1))/Te(1) where Te(1) is the electron temperature at rho poloidal = 1 and Te(0.8) at rho poloidal = 0.8
      REAL*8                    :: c_bohm_i ! multiplier for Bohm diffusion for ions
@@ -511,6 +502,9 @@ MODULE types
   END TYPE Inputs_type
 
   TYPE Transport_model_input_type
+     CHARACTER(LEN=32) :: transport_model = 'bohm_gyrobohm'
+     CHARACTER(LEN=32) :: profile_operation = 'replace'
+     CHARACTER(LEN=1000) :: profile_path = ''
      REAL*8 :: transport_1d_relaxation = 1.d0
      INTEGER :: band_equations(4) = 0
      CHARACTER(LEN=32) :: diffusion_coordinate = 'rho_pol_norm'
@@ -525,7 +519,7 @@ MODULE types
      REAL*8 :: rho_core = 0.8d0
      REAL*8 :: rho_edge = 0.99d0
      REAL*8 :: rho_diffusion_model_max = 1.d0
-     CHARACTER(LEN=32) :: transport_region_policy = 'legacy_all_regions'
+     CHARACTER(LEN=32) :: transport_region_policy = 'core_only'
      REAL*8 :: c_bohm_i = 1.6d-4
      REAL*8 :: c_gyrobohm_i = 1.75d-2
      REAL*8 :: c_bohm_e = 8.d-5

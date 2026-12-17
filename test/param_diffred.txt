@@ -14,8 +14,7 @@
     flux_limiter        = .false. ! Free-streaming heat-flux limiter on open field lines
     external_heating    = .false.       ! True will use external from the file provided in INPUT_LST
     impurity_radiation  = .false.        ! Enable the mixture configured in impurity_model_path
-    import_diffusion_1D = .false.        ! Import or not additional profile of diffuion in 1D as function of rho_pol, supply path to the file
-    transport_1d        = .false.       ! Use the reduced Bohm / gyro-Bohm transport and pinch model
+    transport_1d        = .false.       ! Select calculated or prescribed profiles in transport_model.nml
     neutral_perpendicular_diffusion = .false. ! Use perpendicular instead of isotropic neutral density diffusion
     neutral_wall_sources_in_elements = .false. ! Move neutral puff/pump wall sources into adjacent element volumes
     neutral_flux_limiter_save_diagnostics = .false. ! Save optional HDG nodal neutral limiter diagnostics
@@ -86,7 +85,6 @@
     target_density_path = ''                  ! Required for feedback: target_variable = 1, 2 or 3
     target_density_xpr_path = ''              ! Also required for impurity feedback: target_variable = 3
     density_chord = 0.0, 0.0, 10.0, 0.0       ! Reporting: R1,Z1,R2,Z2 [m]; illustrative midplane chord
-    diffusion_1D_path = 'path/to/diffusion.h5'  ! Used when import_diffusion_1D = .true.
 /
 
 &NUMER_LST
