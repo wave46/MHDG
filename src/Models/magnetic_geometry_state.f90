@@ -6,6 +6,7 @@ MODULE magnetic_geometry_state
 
   PRIVATE
 
+  INTEGER, PARAMETER :: min_fit_samples = 4
   REAL*8, PARAMETER :: near_null_fraction = 1.d-6
   REAL*8, PARAMETER :: restart_comparison_tolerance = 1.d-6
   REAL*8, PARAMETER :: vacuum_permeability = 4.d-7*PI
@@ -18,6 +19,7 @@ MODULE magnetic_geometry_state
   INTEGER, PARAMETER, PUBLIC :: field_alpha_minus_inverse_two_pi = 4
 
   TYPE, PUBLIC :: poloidal_field_fit_t
+     LOGICAL :: full_grid_fallback = .FALSE.
      LOGICAL :: is_valid = .FALSE.
      REAL*8 :: alpha = 0.d0
      REAL*8 :: relative_rms = HUGE(0.d0)
@@ -265,32 +267,53 @@ CONTAINS
     toroidal_current_from_flux = .FALSE.
   END SUBROUTINE reset_magnetic_geometry_state
 
-  SUBROUTINE fit_poloidal_field_scale(geometry, r, z, br, bz, length_scale, fit)
+  SUBROUTINE fit_poloidal_field_scale(geometry, br, bz, length_scale, fit, inside)
     TYPE(equilibrium_geometry_t), INTENT(IN) :: geometry
-    REAL*8, INTENT(IN) :: r(:), z(:)
+    REAL*8, INTENT(IN) :: br(:,:), bz(:,:), length_scale
+    TYPE(poloidal_field_fit_t), INTENT(OUT) :: fit
+    LOGICAL, OPTIONAL, INTENT(IN) :: inside(:,:)
+
+    CALL compute_poloidal_fit(geometry, br, bz, length_scale, fit, inside)
+    IF (PRESENT(inside) .AND. fit%sample_count < min_fit_samples) THEN
+       CALL compute_poloidal_fit(geometry, br, bz, length_scale, fit)
+       fit%full_grid_fallback = .TRUE.
+    ENDIF
+  END SUBROUTINE fit_poloidal_field_scale
+
+  SUBROUTINE compute_poloidal_fit(geometry, br, bz, length_scale, fit, inside)
+    TYPE(equilibrium_geometry_t), INTENT(IN) :: geometry
+    LOGICAL, OPTIONAL, INTENT(IN) :: inside(:,:)
     REAL*8, INTENT(IN) :: br(:, :), bz(:, :)
     REAL*8, INTENT(IN) :: length_scale
     TYPE(poloidal_field_fit_t), INTENT(OUT) :: fit
     INTEGER :: ir, iz, candidate_index
-    REAL*8 :: psi, psi_r, psi_z, gr, gz, gnorm, bnorm
+    REAL*8 :: gr, gz, gnorm, bnorm
     REAL*8 :: max_gnorm, max_bnorm, numerator, denominator
     REAL*8 :: residual, reference_norm, r_safe, length_scale_squared
     REAL*8 :: applied_residual
 
     fit = poloidal_field_fit_t()
     IF (.NOT. geometry%is_initialized) RETURN
-    IF (SIZE(br, 1) /= SIZE(z) .OR. SIZE(br, 2) /= SIZE(r)) RETURN
+    IF (SIZE(br, 1) /= geometry%nz .OR. SIZE(br, 2) /= geometry%nr) RETURN
     IF (ANY(SHAPE(br) /= SHAPE(bz)) .OR. length_scale <= 0.d0) RETURN
 
+    IF (PRESENT(inside)) THEN
+       IF (ANY(SHAPE(inside) /= SHAPE(br))) ERROR STOP 'Invalid field fit mask dimensions'
+    ENDIF
+
+    ! The reference samples are at the knots of the bicubic interpolant.
+    ! Use its stored derivatives for both the mesh and whole-grid fits.
     length_scale_squared = length_scale*length_scale
     max_gnorm = 0.d0
     max_bnorm = 0.d0
-    DO ir = 1, SIZE(r)
-       DO iz = 1, SIZE(z)
-          CALL geometry%evaluate_flux(r(ir), z(iz), psi, psi_r, psi_z)
-          r_safe = MAX(ABS(r(ir)), 1.d-12)
-          gr = -psi_z/(r_safe*length_scale_squared)
-          gz = psi_r/(r_safe*length_scale_squared)
+    DO ir = 1, geometry%nr
+       r_safe = MAX(ABS(geometry%r(ir)), 1.d-12)
+       DO iz = 1, geometry%nz
+          IF (PRESENT(inside)) THEN
+             IF (.NOT. inside(iz,ir)) CYCLE
+          ENDIF
+          gr = -geometry%psi_z(iz,ir)/(r_safe*length_scale_squared)
+          gz = geometry%psi_r(iz,ir)/(r_safe*length_scale_squared)
           gnorm = HYPOT(gr, gz)
           bnorm = HYPOT(br(iz, ir), bz(iz, ir))
           IF (ieee_is_finite(gnorm)) max_gnorm = MAX(max_gnorm, gnorm)
@@ -302,12 +325,14 @@ CONTAINS
     numerator = 0.d0
     denominator = 0.d0
     reference_norm = 0.d0
-    DO ir = 1, SIZE(r)
-       DO iz = 1, SIZE(z)
-          CALL geometry%evaluate_flux(r(ir), z(iz), psi, psi_r, psi_z)
-          r_safe = MAX(ABS(r(ir)), 1.d-12)
-          gr = -psi_z/(r_safe*length_scale_squared)
-          gz = psi_r/(r_safe*length_scale_squared)
+    DO ir = 1, geometry%nr
+       r_safe = MAX(ABS(geometry%r(ir)), 1.d-12)
+       DO iz = 1, geometry%nz
+          IF (PRESENT(inside)) THEN
+             IF (.NOT. inside(iz,ir)) CYCLE
+          ENDIF
+          gr = -geometry%psi_z(iz,ir)/(r_safe*length_scale_squared)
+          gz = geometry%psi_r(iz,ir)/(r_safe*length_scale_squared)
           gnorm = HYPOT(gr, gz)
           bnorm = HYPOT(br(iz, ir), bz(iz, ir))
           IF (.NOT. ieee_is_finite(gnorm) .OR. .NOT. ieee_is_finite(bnorm)) CYCLE
@@ -319,7 +344,7 @@ CONTAINS
           fit%sample_count = fit%sample_count + 1
        ENDDO
     ENDDO
-    IF (fit%sample_count < 4 .OR. denominator <= TINY(1.d0) .OR. &
+    IF (fit%sample_count < min_fit_samples .OR. denominator <= TINY(1.d0) .OR. &
          reference_norm <= TINY(1.d0)) RETURN
 
     fit%alpha = numerator/denominator
@@ -338,7 +363,7 @@ CONTAINS
          ieee_is_finite(fit%relative_rms) .AND. &
          ieee_is_finite(fit%applied_relative_rms) .AND. &
          ieee_is_finite(fit%canonical_relative_difference)
-  END SUBROUTINE fit_poloidal_field_scale
+  END SUBROUTINE compute_poloidal_fit
 
 
   SUBROUTINE fit_toroidal_current_sign(derived_norm_squared, &

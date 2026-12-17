@@ -21,10 +21,10 @@ MODULE magnetic_field
   USE HDF5
   USE interpolation
   USE magnetic_topology, ONLY: topology_limited, topology_lower_single_null, &
-       magnetic_region_core
+       magnetic_region_core, grid_inside_boundary
   USE magnetic_geometry_state, ONLY: magnetic_equilibrium, &
        magnetic_geometry_cache, poloidal_field_fit, &
-       fit_poloidal_field_scale, &
+       fit_poloidal_field_scale, poloidal_field_fit_t, &
        resolve_flux_coefficients, fit_toroidal_current_scale, &
        reset_magnetic_geometry_state, &
        compare_restart_geometry, &
@@ -612,6 +612,7 @@ CONTAINS
     REAL*8, ALLOCATABLE, DIMENSION(:, :) :: Bphi_dx2D, Bphi_dy2D, Bphi_dxy2D
     REAL*8, ALLOCATABLE :: wall_coordinates(:, :)
     INTEGER, ALLOCATABLE :: wall_faces(:, :)
+    LOGICAL, ALLOCATABLE :: fit_mask(:,:)
     REAL*8                            :: x, y
     REAL*8                            :: x_safe, dflux_dx, dflux_dy
     REAL*8                            :: Br, Bz, Bt, flux, psiSep
@@ -648,7 +649,8 @@ CONTAINS
        IF (MPIvar%glob_id == 0) WRITE (6, *) 'Magnetic topology initialization failed: ', TRIM(geometry_message)
        STOP
     ENDIF
-    CALL collect_physical_wall(wall_coordinates, wall_faces)
+    IF (ALLOCATED(Br2D)) ALLOCATE(fit_mask(ip,jp))
+    CALL collect_physical_wall(wall_coordinates, wall_faces, fit_mask)
     CALL magnetic_equilibrium%analyze(psiSep, wall_coordinates, wall_faces, &
          refElPol%coord1d, ierr, geometry_message)
     IF (ierr /= 0) THEN
@@ -684,7 +686,7 @@ CONTAINS
        STOP
     ENDIF
 
-    CALL configure_equilibrium_scales(xvec, yvec, Br2D, Bz2D, sample, frame, alpha)
+    CALL configure_equilibrium_scales(fit_mask, Br2D, Bz2D, sample, frame, alpha)
     CALL report_field_fit(alpha, ALLOCATED(Br2D))
     IF (phys%core_heat_conduction_mode /= 'off') THEN
       IF (input%compute_from_flux) THEN
@@ -1061,8 +1063,8 @@ CONTAINS
   END SUBROUTINE sample_toroidal_plane
 #endif
 
-  SUBROUTINE configure_equilibrium_scales(r, z, br, bz, sample, frame, alpha_b)
-    REAL*8, INTENT(IN) :: r(:), z(:)
+  SUBROUTINE configure_equilibrium_scales(fit_mask, br, bz, sample, frame, alpha_b)
+    LOGICAL, ALLOCATABLE, INTENT(IN) :: fit_mask(:,:)
     REAL*8, ALLOCATABLE, INTENT(IN) :: br(:,:), bz(:,:)
     TYPE(equilibrium_sample_t), INTENT(IN) :: sample
     INTEGER, OPTIONAL, INTENT(IN) :: frame
@@ -1071,10 +1073,20 @@ CONTAINS
     REAL*8 :: stats(4), alpha_j
     INTEGER :: ierr, sample_counts(2)
     LOGICAL :: has_current, metadata_conflict
+    TYPE(poloidal_field_fit_t) :: grid_fit
 
     IF (ALLOCATED(br)) THEN
-       CALL fit_poloidal_field_scale(magnetic_equilibrium, r, z, br, &
-            bz, simpar%refval_length, poloidal_field_fit)
+       CALL fit_poloidal_field_scale(magnetic_equilibrium, br, bz, &
+            simpar%refval_length, poloidal_field_fit, fit_mask)
+       IF (poloidal_field_fit%full_grid_fallback) THEN
+          IF (MPIvar%glob_id == 0) WRITE(6,'(A)') &
+               ' WARNING: fewer than four usable in-mesh field samples. Using the full-grid fit.'
+       ELSEIF (MPIvar%glob_id == 0) THEN
+          CALL fit_poloidal_field_scale(magnetic_equilibrium, br, bz, simpar%refval_length, grid_fit)
+          IF (grid_fit%is_valid) WRITE(6,'(A,ES13.5,A,F8.3,A,I0)') &
+               ' Full-grid diagnostic only, alpha=', grid_fit%applied_alpha, &
+               ', RMS [%]=', 100.d0*grid_fit%applied_relative_rms, ', samples=', grid_fit%sample_count
+       ENDIF
     ELSEIF (.NOT. input%compute_from_flux) THEN
        CALL abort_on_equilibrium_error(-1, 'Stored-field mode requires Br and Bz')
     ENDIF
@@ -1117,7 +1129,8 @@ CONTAINS
   END SUBROUTINE configure_equilibrium_scales
 
 
-   SUBROUTINE collect_physical_wall(wall_coordinates, wall_faces)
+   SUBROUTINE collect_physical_wall(wall_coordinates, wall_faces, fit_mask)
+     LOGICAL, ALLOCATABLE, INTENT(INOUT) :: fit_mask(:,:)
      REAL*8, ALLOCATABLE, INTENT(OUT) :: wall_coordinates(:, :)
      INTEGER, ALLOCATABLE, INTENT(OUT) :: wall_faces(:, :)
      INTEGER :: i, index, nwall
@@ -1148,10 +1161,9 @@ CONTAINS
      ENDDO
      DO i = 1, Mesh%Nextfaces
         IF (Mesh%ghostFaces(Mesh%Nintfaces + i) /= 0) CYCLE
-        IF (.NOT. physical_wall_face(i)) CYCLE
         index = Mesh%loc2glob_fa(Mesh%Nintfaces + i) - Mesh%Nintfaces_glob
         all_faces(index, :) = Mesh%loc2glob_nodes(Mesh%Tb(i, :))
-        keep_face(index) = 1
+        IF (physical_wall_face(i)) keep_face(index) = 1
      ENDDO
      CALL MPI_ALLREDUCE(MPI_IN_PLACE, wall_coordinates, SIZE(wall_coordinates), &
           MPI_REAL8, MPI_MAX, MPI_COMM_WORLD, ierr)
@@ -1167,6 +1179,10 @@ CONTAINS
      all_faces = Mesh%Tb
      keep_face = MERGE(1, 0, physical_wall_face)
 #endif
+     ! All exterior edges close the computational domain, including the
+     ! core cutout. Only the physical wall participates in topology analysis.
+     IF (ALLOCATED(fit_mask)) CALL grid_inside_boundary(magnetic_equilibrium%r, magnetic_equilibrium%z, &
+          wall_coordinates, all_faces, refElPol%coord1d, fit_mask)
      nwall = COUNT(keep_face == 1)
      ALLOCATE(wall_faces(nwall, Mesh%Nnodesperface))
      index = 0

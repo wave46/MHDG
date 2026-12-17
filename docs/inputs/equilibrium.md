@@ -270,6 +270,9 @@ these component formulas.
 
 ### Selecting the reconstruction coefficients
 
+The poloidal fit compares supplied components with flux derivatives at
+equilibrium grid points inside the computational mesh.
+
 Usable reference fields take precedence over the declaration. A paired
 $B_R,B_Z$ reference determines $\alpha_B$; a current reference determines
 $\alpha_J$ when ohmic heating is enabled. With one usable reference and a
@@ -493,6 +496,9 @@ comparison from a coefficient selected using convention information:
 | Dataset | Interpretation |
 | --- | --- |
 | `field_fit_valid`, `jtor_comparison_valid` | Whether a usable reference comparison was available |
+| `field_fit_sample_count` | Number of usable grid points in the poloidal fit |
+| `field_fit_full_grid_fallback` | True when fewer than four usable samples inside the mesh triggered a full-grid fit. |
+| `field_fit_relative_rms`, `field_applied_relative_rms` | Relative RMS at the fitted and selected poloidal coefficients, stored as fractions |
 | `field_fit_alpha`, `jtor_fit_alpha` | Unconstrained reference-fit coefficients |
 | `field_applied_alpha`, `jtor_applied_alpha` | Coefficients actually selected |
 | `field_alpha_convention_id` | Internal identifier of the selected field coefficient |

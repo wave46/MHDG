@@ -5,6 +5,7 @@ PROGRAM test_magnetic_geometry_state
   IMPLICIT NONE
 
   CALL test_canonical_field_fit()
+  CALL test_mesh_field_fit()
   CALL test_flux_derived_toroidal_current()
   CALL test_toroidal_current_sign_fit()
   CALL test_cocos_reconstruction()
@@ -78,7 +79,7 @@ CONTAINS
           CALL assert_close(alpha_j, j_sign(index)*scale, 1.d-14, 'COCOS J coefficient')
           CALL assert_true(h == b_sign(index)*j_sign(index), 'COCOS cylindrical handedness')
           CALL fill_poloidal_field(geometry, r, z, alpha_b, br, bz)
-          CALL fit_poloidal_field_scale(geometry, r, z, br, bz, 1.d0, field_fit)
+          CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, field_fit)
           CALL fit_toroidal_current_scale(4.d0, 4.d0*alpha_j**2, 4.d0*alpha_j, alpha_b, current_fit)
           CALL assert_close(field_fit%applied_alpha, alpha_b, 1.d-14, 'COCOS fitted B coefficient')
           CALL assert_close(current_fit%applied_alpha, alpha_j, 1.d-14, 'COCOS fitted J coefficient')
@@ -89,7 +90,7 @@ CONTAINS
     CALL assert_true(ierr /= 0, 'invalid COCOS accepted')
 
     CALL fill_poloidal_field(geometry, r, z, k, br, bz)
-    CALL fit_poloidal_field_scale(geometry, r, z, br, bz, 1.d0, reference_field)
+    CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, reference_field)
     CALL fit_toroidal_current_scale(4.d0, 4.d0*k*k, -4.d0*k, k, reference_current)
     DO have_b = 0, 1
        DO have_j = 0, 1
@@ -156,7 +157,7 @@ CONTAINS
          -1.d0/(2.d0*ACOS(-1.d0))/)
     DO icandidate = 1, SIZE(canonical_alpha)
        CALL fill_poloidal_field(geometry, r, z, canonical_alpha(icandidate), br, bz)
-       CALL fit_poloidal_field_scale(geometry, r, z, br, bz, 1.d0, fit)
+       CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, fit)
        CALL assert_true(fit%is_valid, 'canonical field fit is invalid')
        CALL assert_close(fit%alpha, canonical_alpha(icandidate), 2.d-13, &
             'unconstrained canonical alpha')
@@ -168,7 +169,7 @@ CONTAINS
     ENDDO
 
     CALL fill_poloidal_field(geometry, r, z, 0.8d0, br, bz)
-    CALL fit_poloidal_field_scale(geometry, r, z, br, bz, 1.d0, fit)
+    CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, fit)
     CALL assert_close(fit%alpha, 0.8d0, 2.d-13, 'noncanonical field fit')
     CALL assert_close(fit%applied_alpha, 1.d0, 2.d-13, &
          'nearest canonical field convention')
@@ -185,7 +186,7 @@ CONTAINS
           bz(iz, ir) = bz(iz, ir)*(1.d0 - perturbation)
        ENDDO
     ENDDO
-    CALL fit_poloidal_field_scale(geometry, r, z, br, bz, 1.d0, fit)
+    CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, fit)
     CALL assert_true(fit%is_valid, 'percent-perturbed field fit is invalid')
     CALL assert_close(fit%alpha, canonical_alpha(4), 2.d-4, &
          'percent-perturbed fit scale')
@@ -195,9 +196,54 @@ CONTAINS
          'percent-perturbed field residual')
     br = 0.d0
     bz = 0.d0
-    CALL fit_poloidal_field_scale(geometry, r, z, br, bz, 1.d0, fit)
+    CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, fit)
     CALL assert_true(.NOT. fit%is_valid, 'zero reference field produced a valid scale fit')
   END SUBROUTINE test_canonical_field_fit
+
+  SUBROUTINE test_mesh_field_fit()
+    TYPE(equilibrium_geometry_t) :: geometry
+    TYPE(poloidal_field_fit_t) :: fit
+    REAL*8 :: r(17), z(17), psi(17,17), br(17,17), bz(17,17)
+    REAL*8 :: xy(8,2)
+    INTEGER :: faces(8,2), ierr
+    CHARACTER(LEN=256) :: message
+    LOGICAL :: inside(17,17)
+
+    CALL fill_circular_flux(2.d0, r, z, psi)
+    CALL geometry%init(r, z, psi, ierr, message)
+    CALL assert_ok(ierr, message)
+    ! Both square loops have the same orientation. The inner one is a hole.
+    xy(:,1) = [1.45d0,2.55d0,2.55d0,1.45d0,1.85d0,2.15d0,2.15d0,1.85d0]
+    xy(:,2) = [-0.55d0,-0.55d0,0.55d0,0.55d0,-0.15d0,-0.15d0,0.15d0,0.15d0]
+    faces(:,1) = [1,2,3,4,5,6,7,8]
+    faces(:,2) = [2,3,4,1,6,7,8,5]
+    CALL grid_inside_boundary(r, z, xy, faces, [-1.d0,1.d0], inside)
+    CALL assert_true(COUNT(inside)==112 .AND. .NOT.ANY(inside(8:10,8:10)), 'mesh cutout')
+
+    CALL fill_poloidal_field(geometry, r, z, 1.d0, br, bz)
+    ! Exterior values would also swamp the near-null threshold if included.
+    WHERE (.NOT. inside)
+       br = -1.d9*br
+       bz = -1.d9*bz
+    END WHERE
+    CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, fit, inside)
+    CALL assert_true(fit%is_valid .AND. fit%sample_count==112, 'in-mesh reference samples')
+    CALL assert_close(fit%applied_alpha, 1.d0, 1.d-13, 'in-mesh convention')
+    CALL assert_close(fit%applied_relative_rms, 0.d0, 1.d-7, 'in-mesh RMS')
+    bz(5:7,:) = -bz(5:7,:)
+    CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, fit, inside)
+    CALL assert_true(fit%is_valid .AND. fit%applied_relative_rms>0.25d0, 'in-mesh mismatch')
+    CALL assert_true(.NOT.fit%full_grid_fallback, 'bad fit must not trigger fallback')
+    CALL fill_poloidal_field(geometry, r, z, -1.d0, br, bz)
+    inside = .FALSE.
+    inside(5,5:8) = .TRUE.
+    CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, fit, inside)
+    CALL assert_true(.NOT.fit%full_grid_fallback .AND. fit%sample_count==4, 'four samples suffice')
+    inside(5,8) = .FALSE.
+    CALL fit_poloidal_field_scale(geometry, br, bz, 1.d0, fit, inside)
+    CALL assert_true(fit%is_valid .AND. fit%full_grid_fallback, 'sparse mesh uses full grid')
+    CALL assert_close(fit%applied_alpha, -1.d0, 1.d-13, 'fallback convention')
+  END SUBROUTINE test_mesh_field_fit
 
   SUBROUTINE test_flux_derived_toroidal_current()
     TYPE(equilibrium_geometry_t) :: geometry
