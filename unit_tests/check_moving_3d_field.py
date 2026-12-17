@@ -56,6 +56,8 @@ def write_parameters(directory):
     text = text.replace(
         "&TIME_LST", f"&TIME_LST\n  time_mode = 'fixed'\n  time_units = 'seconds'\n  t_final = {TIMESTEP:.17g}",
     )
+    # The PETSc trace-guess test compares direct and iterative solves of the absolute system.
+    text = text.replace("&NUMER_LST", "&NUMER_LST\n  newton_formulation = 'absolute'")
     text = text.replace("&UTILS_LST", "&UTILS_LST\n  balance_diagnostics_mode = 'detailed'")
     (directory / "param.txt").write_text(text)
 
