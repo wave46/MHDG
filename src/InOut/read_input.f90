@@ -23,6 +23,7 @@ SUBROUTINE READ_input()
    INTEGER                      :: nts, tsw, freqdisp, freqsave, shockcp, limrho
    INTEGER                         :: shockcp_adapt, evaluator, param_est, difference, freq_t_adapt, freq_NR_adapt, quant_ind, n_quant_ind
    REAL*8                       :: thr_ind, tol_est, osc_tol, osc_check, theta
+   INTEGER                      :: asm_overlap, mg_overlap_fine, mg_overlap_levels
    INTEGER                      :: bcflags(1:10), ntor, ptor, npartor, bohmtypebc
    REAL*8                       :: dt0, R0, diff_n, diff_u, v_p, tau(1:5), tNr, tTM, div, Tbg
    REAL*8                       :: tfi, a, bohmth, bohm_energy_thresh, q, diffred, diffmin
@@ -73,27 +74,14 @@ SUBROUTINE READ_input()
    &bohm_energy_thresh, Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat, diagsource,&
    &init_psi_profile, init_psi_core, init_dpsi_n, init_dpsi_T, init_n_floor, init_E_floor
    NAMELIST /UTILS_LST/ PRINTint, printflux, dotiming, freqdisp, freqsave
-   NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,reorder_matrix, rescale_matrix, rescale_mg_levels, coo_assembly, theta, mglevels, mgorder, mgcycletype, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
+   NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,reorder_matrix, rescale_matrix, rescale_mg_levels, coo_assembly, theta, asm_overlap, mg_overlap_fine, mg_overlap_levels, mglevels, mgorder, mgcycletype, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
    &smther, jsweeps,&
    &novr, restr, prol, solve, fill, thrsol, smther2, jsweeps2, novr2, restr2, prol2, solve2, fill2, thrsol2, mlcycle,&
    &outer_sweeps, maxlevs, csize, aggr_prol, par_aggr_alg, aggr_ord, aggr_filter, mncrratio, athres,&
    &csolve, csbsolve, cmat, cfill, cthres, cjswp
 
-   ! Reading the file
+   ! Reading the file: no defaults, every option must be set in param.txt
    uinput = 100
-   diagsource = 0.
-   dd_metis = .TRUE.
-   rescale_matrix = .FALSE.
-   coo_assembly = .TRUE.
-   rescale_mg_levels = .FALSE.
-   field_dimensions = 0   ! (3) > 0 only for 3D field files (toroidal, R, Z)
-   ! case 85 psi-profile initialisation (off by default: uniform n = 3, E = 18)
-   init_psi_profile = .FALSE.
-   init_psi_core = 0.9
-   init_dpsi_n = 0.3
-   init_dpsi_T = 0.6
-   init_n_floor = 0.1
-   init_E_floor = 2.
    OPEN (uinput, file='param.txt', status='unknown')
    READ (uinput, SWITCH_LST)
    READ (uinput, INPUT_LST)
@@ -283,9 +271,18 @@ SUBROUTINE READ_input()
    lssolver%gmresres = gmresres
    lssolver%reorder_matrix = reorder_matrix
    lssolver%rescale_matrix = rescale_matrix
+   ! direct LU (MKL PARDISO/CPARDISO or MUMPS) does its own scaling and pivoting: the iterative
+   ! scaling only costs time (and an |A|^2 copy of the matrix) and changes nothing but rounding
+   IF (sollib .EQ. 3 .AND. TRIM(pctype) .EQ. 'PCLU' .AND. rescale_matrix) THEN
+      lssolver%rescale_matrix = .FALSE.
+      IF (MPIvar%glob_id .EQ. 0) WRITE (6, *) "pctype = PCLU: matrix scaling (rescale_matrix) switched off"
+   END IF
    lssolver%coo_assembly = coo_assembly
    lssolver%rescale_mg_levels = rescale_mg_levels
    lssolver%theta = theta
+   lssolver%asm_overlap = asm_overlap
+   lssolver%mg_overlap_fine = mg_overlap_fine
+   lssolver%mg_overlap_levels = mg_overlap_levels
    lssolver%mgorder = mgorder
    lssolver%mglevels = mglevels
    lssolver%mgcycletype = mgcycletype

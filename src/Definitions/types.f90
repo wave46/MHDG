@@ -517,6 +517,9 @@ MODULE types
       LOGICAL                   :: coo_assembly = .TRUE. ! PETSc matrices filled in COO format (pattern set once) instead of MatSetValues per row
       LOGICAL                   :: rescale_mg_levels ! Equilibrate PETSc multigrid coarse levels
       REAL*8                    :: theta
+      INTEGER                   :: asm_overlap       ! PETSc PCASM: overlap layers
+      INTEGER                   :: mg_overlap_fine   ! PETSc PCMG: ASM smoother overlap layers on the finest level
+      INTEGER                   :: mg_overlap_levels ! PETSc PCMG: ASM smoother overlap layers on the intermediate levels
       INTEGER                   :: mgorder   ! Polynomial order to use in the MultiGrid preconditioner
       INTEGER                   :: mglevels   ! Number of levels for the MultiGrid preconditioner
       INTEGER                   :: mgcycletype ! cycle type for the MultiGrid preconditioner
