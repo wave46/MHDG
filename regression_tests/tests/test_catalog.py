@@ -37,6 +37,22 @@ def test_production_workflows_inherit_solver_defaults(case_id):
                    for stage in workflow.get("stages", [])), name
 
 
+def test_full_includes_extended_checks_without_overlapping_run_directories():
+    from regression_tests.catalog import load_selection
+
+    def checks(profile):
+        return load_selection(profile, REGRESSION_ROOT / "suites.json",
+                              REGRESSION_ROOT / "layouts.json", REGRESSION_ROOT / "cases")[1]
+
+    extended = checks("routine-extended")
+    full = checks("full")
+    assert full[:len(extended)] == extended
+    # All suites in a profile share a run ID and the same output root.
+    cells = [(check["case_id"], workflow, layout) for check in full
+             for workflow in check["workflow_ids"] for layout in check["layouts"]]
+    assert len(cells) == len(set(cells))
+
+
 def test_3d_checks_extend_both_profiles_without_2d_golden_producers():
     from regression_tests.catalog import load_selection
     from regression_tests.golden import _recipe

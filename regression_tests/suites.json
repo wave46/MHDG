@@ -16,18 +16,18 @@
       ]
     },
     "full": {
-      "description": "Both topologies, full bootstraps, feature convergence and focused parallel checks",
+      "description": "All routine and extended checks, both topologies, full bootstraps and feature convergence",
+      "include": ["routine-extended"],
       "checks": [
         {"suite": "bootstrap"}, {"suite": "bootstrap_limited"},
-        {"suite": "warm"}, {"suite": "warm", "case": "legacy_case"}, {"suite": "newton_formulations"},
+        {"suite": "warm", "case": "legacy_case"}, {"suite": "newton_formulations"},
         {"suite": "transport"}, {"suite": "transport", "case": "legacy_case"},
         {"suite": "transport_hybrid"}, {"suite": "transport_parallel", "case": "legacy_case"},
         {"suite": "adaptive_parallel"}, {"suite": "neutrals"}, {"suite": "neutral_wall"}, {"suite": "neutral_parallel"},
         {"suite": "impurities"}, {"suite": "mixture_parallel"}, {"suite": "stored_field"},
         {"suite": "neutralgamma"}, {"suite": "initialization"},
-        {"suite": "moving_equilibrium"}, {"suite": "moving_equilibrium_short"},
-        {"suite": "moving_equilibrium_parallel"}, {"suite": "moving_equilibrium_restart"},
-        {"suite": "moving_equilibrium_adaptive"}, {"suite": "diffusion_recovery"}, {"suite": "adaptive_aligned"}
+        {"suite": "moving_equilibrium"}, {"suite": "moving_equilibrium_restart"},
+        {"suite": "moving_equilibrium_adaptive"}
       ]
     }
   },

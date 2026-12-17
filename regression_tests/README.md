@@ -50,12 +50,13 @@ reference. For a read-only setup check before launching MHDG, use
 | **Profile** | An ordered selection of suites, possibly spanning cases. |
 | **Bundle** | External input files mapped to case roles, with a manifest and checksums. |
 
-The current catalog covers 2D only. Both real topologies use the five-equation
+Both real topologies use the five-equation
 `NGammaTiTeNeutral` model for their warm, cold and feature checks. The limited
 case also has one focused six-equation `NGammaTiTeNeutralGamma` check: an
 analytical cold step with two Newton iterations, OpenMP agreement and detailed
-diagnostics. That probe has no NeutralGamma golden reference. Other models and
-3D are outside the current harness.
+diagnostics. That probe has no NeutralGamma golden reference. The diverted case also covers
+axisymmetric 3D cold starts with `NGamma` and `NGammaTiTe` and a warm
+`NGammaTiTe` restart. The 3D executables require PETSc with MUMPS.
 
 The baseline uses automatic stabilization (`stab=2`), absolute Newton with
 update-based stopping, and the shared heat closure. Bohm momentum diffusion
@@ -81,9 +82,11 @@ used in the coverage table mean:
 | --- | --- |
 | `routine` | Diverted 2D warm golden, 3D NGammaTiTe warm golden on `mpi4_omp4`, and one short adaptive/source run with detailed balance diagnostics. |
 | `routine-extended` | Routine checks plus 3D cold starts and comparisons, short neutral/impurity and moving-equilibrium checks, diffusion recovery, and a coarse aligned remesh. |
-| `full` | Both topologies, complete cold bootstraps and transport activation, distinct diverted features, diffusion recovery and aligned remeshing, parallel comparisons, and full/short moving equilibrium. |
+| `full` | All `routine-extended` checks, both topologies, complete cold bootstraps and transport activation, distinct diverted features, diffusion recovery and aligned remeshing, parallel comparisons, and full/short moving equilibrium. |
 
-`full` selects its own evidence; it does not run the other profiles first. Its
+`full` starts with the `routine-extended` checks, including `routine`. Each
+suite runs once per case. Use `python -m regression_tests check full --build`
+to build all required variants and run them under one profile. Its 2D
 cold evidence comprises adaptive three-stage bootstraps for limited and diverted
 cases, plus an independent limited fixed-mesh bootstrap on the accepted adaptive
 final mesh. Each bootstrap uses `time_init -> diffred -> steady`; transport is off
