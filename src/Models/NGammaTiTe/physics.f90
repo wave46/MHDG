@@ -2255,7 +2255,9 @@ CONTAINS
          tau_aux(2) = tau_conv + diff_iso(2,2,1)*hinv
          tau_aux(3) = tau_conv + (diff_iso(3,3,1)*(1.-bn2) + bn2*phys%diff_pari*Ti**2.5*bnorm/uc(1))*hinv
          tau_aux(4) = tau_conv + (diff_iso(4,4,1)*(1.-bn2) + bn2*phys%diff_pare*Te**2.5*bnorm/uc(1))*hinv
-
+#ifdef NEUTRAL
+         tau_aux(5) = tau_conv + diff_iso(5,5,1)*hinv
+#endif
 
       ELSEIF (numer%stab == 5) THEN
          tau_aux = MAX(ABS(5./3.*up(2)*bn), ABS(0.3*bn*(3*uc(1) + SQRT(ABS(10*uc(3)*uc(1) + 10*uc(4)*uc(1) - 5*uc(2)**2)))/uc(1)))
