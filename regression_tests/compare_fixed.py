@@ -676,13 +676,16 @@ def check_output_contract(path, directory, model, provenance, overrides):
     from .config import MODELS, solver_dimension
     from .parameters import read_selected_input_values
 
+    mesh_settings = ("align_mesh", "alignment_max_stretch", "gradient_spacing_ratio", "evaluator",
+                     "mesh_size_min", "mesh_size_max", "max_boundary_repairs", "limit_transfer",
+                     "repair_initial_mesh", "projection_recovery_distance_ratio", "check_neutral_positivity")
     names = {"impurity_radiation", "transport_1d", "neutral_wall_sources_in_elements",
              "neutral_perpendicular_diffusion", "neutralp_lambda", "neutral_flux_limiter_mode",
              "neutral_flux_limiter_tn_source", "neutral_flux_limiter_tn_ev", "compute_from_flux",
              "re_n", "re_n_pump", "ohmicsrc", "flux_limiter", "c_fli", "c_fle",
              "t_fluxlim_maxi", "t_fluxlim_maxe", "core_heat_conduction_mode",
              "bohm_momentum_always_include_diffusion", "field_direction_from_element_flux",
-             "align_mesh", "gradient_spacing_ratio", "mesh_size_max", "check_neutral_positivity",
+             *mesh_settings, "gradient_fields",
              "newton_positivity_backtracking", "newton_backtrack_min"}
     overrides = {**read_selected_input_values(directory / "param.txt", names),
                  **{key.lower(): value for key, value in overrides.items()}}
@@ -698,17 +701,19 @@ def check_output_contract(path, directory, model, provenance, overrides):
                  "bohm_momentum_always_include_diffusion"):
         if name in overrides:
             expected[f"simulation_parameters/physics/{name}"] = overrides[name]
-    for name in ("align_mesh", "gradient_spacing_ratio", "mesh_size_max", "check_neutral_positivity"):
+    for name in mesh_settings:
         if name in overrides:
             expected[f"simulation_parameters/adaptivity/{name}"] = overrides[name]
+    if "gradient_fields" in overrides and (overrides.get("align_mesh") or overrides.get("evaluator") in (3, 4)):
+        expected["simulation_parameters/adaptivity/gradient_fields"] = overrides["gradient_fields"]
     if "field_direction_from_element_flux" in overrides:
         expected["magnetic/field_direction_from_element_flux"] = overrides["field_direction_from_element_flux"]
     if "neutralp_lambda" in overrides:
         expected["simulation_parameters/numerics/NeutralP_lambda"] = overrides["neutralp_lambda"]
     if "re_n" in overrides or "re_n_pump" in overrides:
-        recycling = overrides.get("re_n", 1.)
-        expected["simulation_parameters/physics/recycling_neutral"] = recycling
-        expected["simulation_parameters/physics/recycling_neutral_pump"] = overrides.get("re_n_pump", recycling)
+        expected["simulation_parameters/physics/recycling_neutral"] = overrides.get("re_n", 1.)
+        pump_default = 0.95 if "rhon" in equations and "nEi" in equations else 1.
+        expected["simulation_parameters/physics/recycling_neutral_pump"] = overrides.get("re_n_pump", pump_default)
     if "compute_from_flux" in overrides:
         jtor_source = "bicubic_psi" if overrides["compute_from_flux"] else "stored_hdf5"
         expected["magnetic/jtor_source"] = "disabled" if overrides.get("ohmicsrc") is False else jtor_source

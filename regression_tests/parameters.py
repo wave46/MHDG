@@ -9,6 +9,8 @@ from pathlib import Path
 from .support import BundleError
 
 
+ParameterValue = bool | float | int | str | list[int]
+
 ASSIGNMENT_RE = re.compile(
     r"^(?P<prefix>\s*(?P<key>[A-Za-z][A-Za-z0-9_]*)\s*=\s*).*$"
 )
@@ -16,7 +18,7 @@ def render_parameter_file(
     source: Path,
     destination: Path,
     replacements: dict[str, Path | str],
-    parameter_overrides: dict[str, bool | float | int | str] | None = None,
+    parameter_overrides: dict[str, ParameterValue] | None = None,
     parameter_namelists: dict[str, str] | None = None,
     omit_parameters: tuple[str, ...] = (),
 ) -> None:
@@ -38,7 +40,7 @@ def _read_parameter_lines(source: Path) -> list[str]:
 
 def _replacement_values(
     replacements: dict[str, Path | str],
-    parameter_overrides: dict[str, bool | float | int | str] | None,
+    parameter_overrides: dict[str, ParameterValue] | None,
 ) -> dict[str, str]:
     values = {}
     for key, raw_value in replacements.items():
@@ -55,7 +57,11 @@ def _replacement_values(
     return values
 
 
-def _format_parameter_value(key: str, value: bool | float | int | str) -> str:
+def _format_parameter_value(key: str, value: ParameterValue) -> str:
+    if key.lower() == "gradient_fields" and isinstance(value, list):
+        if not value or any(type(i) is not int or i < 1 for i in value) or len(set(value)) != len(value):
+            raise BundleError("gradient_fields requires distinct positive integer field IDs")
+        return ", ".join(map(str, value))
     if isinstance(value, bool):
         return ".true." if value else ".false."
     if isinstance(value, int):
@@ -119,7 +125,7 @@ def _insert_missing_assignments(
     counts: dict[str, int],
     namelists: dict[str, str],
 ) -> list[str]:
-    """Insert absent scalars only into explicitly declared namelists."""
+    """Insert absent assignments only into explicitly declared namelists."""
     rendered = list(lines)
     for spelling, namelist in namelists.items():
         key = spelling.lower()

@@ -342,9 +342,9 @@ python -m regression_tests check full --run-id review-01
 python -m regression_tests check full --run-id review-01 --resume
 ```
 
-The `neutral_wall` suite compares two converged diverted-case results with their
-own references: `Re_n=0.99` with inherited pump-wall recycling, and `Re_n=0.99`
-with `Re_n_pump=0.95`. Both retain fixed-temperature neutral flux limiting and
+The `neutral_wall` suite uses `Re_n=0.99` for both diverted-case runs. It
+explicitly sets `Re_n_pump=0.99` for equal recycling and `Re_n_pump=0.95`
+for independent pump recycling. Both retain fixed-temperature neutral flux limiting and
 relocated puff/pump, and write detailed absorption diagnostics. The suite needs
 an external bundle containing both `reference_neutral_wall_absorption.h5` and
 `reference_neutral_wall_absorption_pump.h5`; use `--allow-candidate` while reviewing

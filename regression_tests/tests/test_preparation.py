@@ -137,6 +137,16 @@ def test_parameter_renderer_uses_declared_namelists_for_new_scalars(tmp_path):
     assert selected == {"new_knob": 0.25, "enabled": True}
 
 
+def test_aligned_gradient_fields_are_rendered_as_integer_ids(tmp_path):
+    source, target = tmp_path / "input.nml", tmp_path / "output.nml"
+    source.write_text("&ADAPT_LST\n/\n")
+    render_parameter_file(source, target, {}, {"gradient_fields": [7, 8, 11]},
+                          {"gradient_fields": "adapt_lst"})
+    assert read_selected_input_values(target, {"gradient_fields"})["gradient_fields"] == [7, 8, 11]
+    with pytest.raises(BundleError, match="gradient_fields"):
+        render_parameter_file(target, source, {}, {"gradient_fields": [7, 7]})
+
+
 @pytest.mark.parametrize("text,namelists", [
     ("&n\n x = 1\n x = 2\n/\n", {}),
     ("&n\n/\n", {}),
