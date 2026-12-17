@@ -2,7 +2,7 @@ MODULE element_mapping_module
   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
   USE globals, ONLY: Reference_element_type
   USE LinearAlgebra, ONLY: invert_matrix
-  USE reference_element, ONLY: compute_shape_functions_at_points, orthopoly2d_deriv, vandermonde_2d
+  USE reference_element, ONLY: compute_shape_functions_at_points, orthopoly2d_deriv, inverse_vandermonde_transpose
 
   IMPLICIT NONE
   PRIVATE
@@ -274,10 +274,9 @@ CONTAINS
   SUBROUTINE prepare_mapping_operator(refEl, inverse_vandermonde)
     TYPE(Reference_element_type), INTENT(IN) :: refEl
     REAL*8, INTENT(OUT)                     :: inverse_vandermonde(:,:)
-    REAL*8                                  :: vandermonde(refEl%Nnodes2D,refEl%Nnodes2D)
 
-    CALL vandermonde_2d(vandermonde, refEl)
-    CALL invert_matrix(TRANSPOSE(vandermonde), inverse_vandermonde)
+    ! depends only on the reference element: cached in reference_element
+    CALL inverse_vandermonde_transpose(refEl, inverse_vandermonde)
   ENDSUBROUTINE prepare_mapping_operator
 
   SUBROUTINE map_physical_to_linear_reference(physical_points, element_coordinates, reference_points, valid)

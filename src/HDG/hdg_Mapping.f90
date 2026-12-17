@@ -99,6 +99,8 @@ SUBROUTINE HDG_mapping()
    ALLOCATE (L0(Neq*Np*Ndim))
    ALLOCATE (UU(Neq*Np, Neq*Nfg))
    ALLOCATE (U0(Neq*Np))
+#ifdef TOR3D
+   ! work arrays of the dense products (2D uses map_element_structured)
    ALLOCATE (Auq_iAqq(Neq*Np, Neq*Ndim*Np))
    ALLOCATE (Ml(Neq*Np, Neq*Nfg))
    ALLOCATE (Mu(Neq*Np, Neq*Np))
@@ -106,6 +108,7 @@ SUBROUTINE HDG_mapping()
    ALLOCATE (aux(Neq*Ndim*Np, Neq*Np))
    ALLOCATE (auxAqq(Neq*Ndim*Np, Neq*Ndim*Np))
    ALLOCATE (auxAquUU(Neq*Ndim*Np, Neq*Nfg))
+#endif
 
    !*****************
    ! Loop in elements
@@ -127,6 +130,10 @@ SUBROUTINE HDG_mapping()
 #else
          iel3 = iel
 #endif
+#ifndef TOR3D
+         ! 2D: products with iAqq, Aqu, Aql done block by block (see map_element_structured)
+         CALL map_element_structured(iel3, LL, UU, L0, U0)
+#else
          iAqq => elmat%iAqq(:, :, iel3)
          Aqu => elmat%Aqu(:, :, iel3)
          Aql => elmat%Aql(:, :, iel3)
@@ -162,6 +169,8 @@ SUBROUTINE HDG_mapping()
          LL = -LL
 
          L0 = -MATMUL(iAqq, Aql_dir + (MATMUL(Aqu, U0)))
+         NULLIFY (iAqq, Aqu, Aql, Auq, Aul, Aql_dir, Aul_dir, f)
+#endif
 
          ! Flip the faces
          DO ifa = 1, refElPol%Nfaces
@@ -176,7 +185,6 @@ SUBROUTINE HDG_mapping()
          elMat%UU(:, :, iel3) = UU
          elMat%L0(:, iel3) = L0
          elMat%U0(:, iel3) = U0
-         NULLIFY (iAqq, Aqu, Aql, Auq, Aul, Aql_dir, Aul_dir, f)
 
       END DO
 #ifdef TOR3D
@@ -184,7 +192,10 @@ SUBROUTINE HDG_mapping()
 #endif
 
    !$OMP END DO
-   DEALLOCATE (LL, UU, L0, U0, Auq_iAqq, Mu, Ml, Md, aux, auxAqq, auxAquUU)
+   DEALLOCATE (LL, UU, L0, U0)
+#ifdef TOR3D
+   DEALLOCATE (Auq_iAqq, Mu, Ml, Md, aux, auxAqq, auxAquUU)
+#endif
    !$OMP END PARALLEL
 
    IF (utils%timing) THEN
@@ -225,6 +236,117 @@ CONTAINS
    !*****************************************
    ! Set permutations for flipping faces
    !****************************************
+   !*****************************************
+   ! Static condensation of one element, using the structure of the precomputed blocks
+   ! (HDG_precalculatedfirstequation):
+   !  - iAqq = inverse mass matrix Minv for each of the nc = Neq*Ndim gradient components
+   !    (q index (a-1)*nc + c, a = node, c = component);
+   !  - Aqu, Aql: gradient component c = k + (j-1)*Ndim couples only to equation j, through the same
+   !    Np x Np block D_k (u index (b-1)*Neq + j) and Np x Nfg block E_k (trace index (g-1)*Neq + j) for all j.
+   ! With H_k = Minv D_k and F_k = Minv E_k:
+   !    Mu = Auu - Auq iAqq Aqu,  Ml = Aul - Auq iAqq Aql,  Md = S - Aul_dir + Auq iAqq Aql_dir
+   !    UU = -Mu^-1 Ml,  U0 = Mu^-1 Md   (one LU factorization for both)
+   !    LL = -iAqq (Aqu UU + Aql),  L0 = -iAqq (Aql_dir + Aqu U0)
+   ! Same result as the dense products, about 5x fewer flops.
+   !*****************************************
+   SUBROUTINE map_element_structured(iel3, LL, UU, L0, U0)
+      INTEGER*4, INTENT(IN)     :: iel3
+      REAL*8, INTENT(OUT)       :: LL(:, :), UU(:, :), L0(:), U0(:)
+      INTEGER                   :: nc, nU, nL, c, j, k, a, b, g, info
+      INTEGER, ALLOCATABLE      :: ipiv(:)
+      REAL*8, ALLOCATABLE       :: Minv(:, :), D(:, :, :), E(:, :, :), Hk(:, :, :), Fk(:, :, :)
+      REAL*8, ALLOCATABLE       :: Mu(:, :), R(:, :), w(:), UUt(:, :), LLt(:, :)
+      REAL*8                    :: s
+      EXTERNAL DGEMM, DGEMV, DGETRF, DGETRS
+
+      nc = Neq*Ndim
+      nU = Neq*Np
+      nL = Neq*Nfg
+      ALLOCATE (Minv(Np, Np), D(Np, Np, Ndim), E(Np, Nfg, Ndim), Hk(Np, Np, Ndim), Fk(Np, Nfg, Ndim))
+      ALLOCATE (Mu(nU, nU), R(nU, nL + 1), ipiv(nU), w(nc*Np), UUt(nL, nU), LLt(nL, nc*Np))
+
+      ! blocks of equation 1 (identical for every equation)
+      DO b = 1, Np
+         DO a = 1, Np
+            Minv(a, b) = elMat%iAqq((a - 1)*nc + 1, (b - 1)*nc + 1, iel3)
+         END DO
+      END DO
+      DO k = 1, Ndim
+         DO b = 1, Np
+            DO a = 1, Np
+               D(a, b, k) = elMat%Aqu((a - 1)*nc + k, (b - 1)*Neq + 1, iel3)
+            END DO
+         END DO
+         DO g = 1, Nfg
+            DO a = 1, Np
+               E(a, g, k) = elMat%Aql((a - 1)*nc + k, (g - 1)*Neq + 1, iel3)
+            END DO
+         END DO
+         CALL DGEMM('N', 'N', Np, Np, Np, 1.d0, Minv, Np, D(1, 1, k), Np, 0.d0, Hk(1, 1, k), Np)
+         CALL DGEMM('N', 'N', Np, Nfg, Np, 1.d0, Minv, Np, E(1, 1, k), Np, 0.d0, Fk(1, 1, k), Np)
+      END DO
+
+      ! Mu = Auu - Auq iAqq Aqu ;  R(:, 1:nL) = -Ml = Auq iAqq Aql - Aul
+      ! (columns of equation j have stride Neq, q columns of component c have stride nc: strided BLAS views)
+      Mu = elMat%Auu(:, :, iel3)
+      R(:, 1:nL) = -elMat%Aul(:, :, iel3)
+      DO j = 1, Neq
+         DO k = 1, Ndim
+            c = k + (j - 1)*Ndim
+            CALL DGEMM('N', 'N', nU, Np, Np, -1.d0, elMat%Auq(1, c, iel3), nc*nU, Hk(1, 1, k), Np, 1.d0, Mu(1, j), Neq*nU)
+            CALL DGEMM('N', 'N', nU, Nfg, Np, 1.d0, elMat%Auq(1, c, iel3), nc*nU, Fk(1, 1, k), Np, 1.d0, R(1, j), Neq*nU)
+         END DO
+      END DO
+
+      ! w = iAqq Aql_dir ;  R(:, nL+1) = Md = S - Aul_dir + Auq w
+      CALL DGEMM('N', 'T', nc, Np, Np, 1.d0, elMat%Aql_dir(1, iel3), nc, Minv, Np, 0.d0, w, nc)
+      R(:, nL + 1) = elMat%S(:, iel3) - elMat%Aul_dir(:, iel3)
+      CALL DGEMV('N', nU, nc*Np, 1.d0, elMat%Auq(1, 1, iel3), nU, w, 1, 1.d0, R(1, nL + 1), 1)
+
+      ! [UU, U0] = Mu^-1 [-Ml, Md]
+      CALL DGETRF(nU, nU, Mu, nU, ipiv, info)
+      IF (info .GT. 0) THEN
+         WRITE (*, *) 'The diagonal element of the triangular factor of A,'
+         WRITE (*, *) 'U(', info, ',', info, ') is zero, so that'
+         WRITE (*, *) 'A is singular; the solution could not be computed.'
+         STOP
+      END IF
+      CALL DGETRS('N', nU, nL + 1, Mu, nU, ipiv, R, nU, info)
+      UU = R(:, 1:nL)
+      U0 = R(:, nL + 1)
+
+      ! LL = -iAqq (Aqu UU + Aql), built transposed: LL^T(:, c::nc) = -UU^T(:, j::Neq) H_k^T - (F_k^T on equation-j rows)
+      UUt = TRANSPOSE(UU)
+      DO j = 1, Neq
+         DO k = 1, Ndim
+            c = k + (j - 1)*Ndim
+            CALL DGEMM('N', 'T', nL, Np, Np, -1.d0, UUt(1, j), Neq*nL, Hk(1, 1, k), Np, 0.d0, LLt(1, c), nc*nL)
+            DO a = 1, Np
+               DO g = 1, Nfg
+                  LLt((g - 1)*Neq + j, (a - 1)*nc + c) = LLt((g - 1)*Neq + j, (a - 1)*nc + c) - Fk(a, g, k)
+               END DO
+            END DO
+         END DO
+      END DO
+      LL = TRANSPOSE(LLt)
+
+      ! L0 = -(w + iAqq Aqu U0)
+      DO j = 1, Neq
+         DO k = 1, Ndim
+            c = k + (j - 1)*Ndim
+            DO a = 1, Np
+               s = 0.d0
+               DO b = 1, Np
+                  s = s + Hk(a, b, k)*U0((b - 1)*Neq + j)
+               END DO
+               L0((a - 1)*nc + c) = -(w((a - 1)*nc + c) + s)
+            END DO
+         END DO
+      END DO
+
+      DEALLOCATE (Minv, D, E, Hk, Fk, Mu, R, ipiv, w, UUt, LLt)
+   END SUBROUTINE map_element_structured
+
    PURE SUBROUTINE set_permutations(n, m, perm)
       INTEGER*4, INTENT(IN)     :: n, m
       INTEGER*4, INTENT(OUT)    :: perm(:)

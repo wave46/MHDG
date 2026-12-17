@@ -13,6 +13,19 @@ MODULE reference_element
 
    IMPLICIT NONE
 
+   ! Reference-element matrices that depend only on the 2D reference nodes, cached so that they are
+   ! rebuilt only when a different reference element (degree or node set) is passed:
+   ! - csf_*: LU factors of the transposed Vandermonde, used by compute_shape_functions_at_points
+   ! - ivt_*: inverse of the transposed Vandermonde, returned by inverse_vandermonde_transpose
+   ! (each thread keeps its own copy)
+   INTEGER, PRIVATE, SAVE                :: csf_nnodes = -1, csf_ndeg = -1
+   REAL*8, ALLOCATABLE, PRIVATE, SAVE    :: csf_coord(:, :), csf_Linv(:, :), csf_Uinv(:, :)
+   INTEGER*4, ALLOCATABLE, PRIVATE, SAVE :: csf_P(:, :)
+   INTEGER, PRIVATE, SAVE                :: ivt_nnodes = -1, ivt_ndeg = -1
+   REAL*8, ALLOCATABLE, PRIVATE, SAVE    :: ivt_coord(:, :), ivt_inv(:, :)
+   !$OMP THREADPRIVATE(csf_nnodes, csf_ndeg, csf_coord, csf_Linv, csf_Uinv, csf_P, ivt_nnodes, ivt_ndeg, ivt_coord, ivt_inv)
+   PRIVATE                               :: same_reference_nodes
+
 CONTAINS
 
    SUBROUTINE create_reference_element(refEl, ndim, degree, verbose, ngauss_1d)
@@ -467,13 +480,25 @@ CONTAINS
    !*********************************
    ! Shape functions 2D at point
    !*********************************
+   ! .TRUE. if refEl has the given number of 2D nodes, degree and node coordinates
+   LOGICAL FUNCTION same_reference_nodes(refEl, nnodes, ndeg, coord)
+      TYPE(Reference_element_type), INTENT(IN) :: refEl
+      INTEGER, INTENT(IN)                      :: nnodes, ndeg
+      REAL*8, ALLOCATABLE, INTENT(IN)          :: coord(:, :)
+
+      same_reference_nodes = .FALSE.
+      IF (nnodes .NE. refEl%Nnodes2D .OR. ndeg .NE. refEl%Ndeg) RETURN
+      IF (.NOT. ALLOCATED(coord)) RETURN
+      IF (ANY(SHAPE(coord) .NE. [refEl%Nnodes2D, 2])) RETURN
+      same_reference_nodes = ALL(coord .EQ. refEl%coord2d(1:refEl%Nnodes2D, 1:2))
+   END FUNCTION same_reference_nodes
+
    SUBROUTINE compute_shape_functions_at_points(refEl, point, shapeFunctions)
       TYPE(Reference_element_type), INTENT(IN) :: refEl
       REAL*8, INTENT(IN)                       :: point(:, :)
       REAL*8, INTENT(OUT)                      :: shapeFunctions(:, :, :)
-      REAL*8, ALLOCATABLE                      :: Vand(:, :), L(:, :), U(:, :), Linv(:, :), Uinv(:, :)
+      REAL*8, ALLOCATABLE                      :: Vand(:, :), L(:, :), U(:, :)
       REAL*8, ALLOCATABLE                      :: p(:), dpxi(:), dpeta(:), A(:, :), temp(:, :)
-      INTEGER*4, ALLOCATABLE                   :: Pmatrix(:, :)
       INTEGER*4                                :: i, nnodes, ndeg, nIP
 
       nnodes = refEl%Nnodes2D
@@ -481,24 +506,36 @@ CONTAINS
       ! number of integration point
       nIP = SIZE(point, 1)
 
-      ALLOCATE (Vand(refEl%Nnodes2D, refEl%Nnodes2D))
-      CALL vandermonde_2d(Vand, refEl)
+      ! LU factors of the transposed Vandermonde: they depend only on the reference element,
+      ! rebuilt only when it changes (the same operations as before, done once)
+      IF (.NOT. same_reference_nodes(refEl, csf_nnodes, csf_ndeg, csf_coord)) THEN
+         IF (ALLOCATED(csf_coord)) DEALLOCATE (csf_coord, csf_Linv, csf_Uinv, csf_P)
+         ALLOCATE (Vand(refEl%Nnodes2D, refEl%Nnodes2D))
+         CALL vandermonde_2d(Vand, refEl)
 
-      ALLOCATE (L(refEl%Nnodes2D, refEl%Nnodes2D))
-      ALLOCATE (U(refEl%Nnodes2D, refEl%Nnodes2D))
-      ALLOCATE (Pmatrix(refEl%Nnodes2D, refEl%Nnodes2D))
+         ALLOCATE (L(refEl%Nnodes2D, refEl%Nnodes2D))
+         ALLOCATE (U(refEl%Nnodes2D, refEl%Nnodes2D))
+         ALLOCATE (csf_P(refEl%Nnodes2D, refEl%Nnodes2D))
 
-      L = 0.d0
-      U = 0.d0
-      Pmatrix = 0
+         L = 0.d0
+         U = 0.d0
+         csf_P = 0
 
-      CALL compute_lup_decomp(TRANSPOSE(Vand), refEl%Nnodes2D, L, U, Pmatrix)
+         CALL compute_lup_decomp(TRANSPOSE(Vand), refEl%Nnodes2D, L, U, csf_P)
 
-      ALLOCATE (Linv(refEl%Nnodes2D, refEl%Nnodes2D))
-      Linv = 0.d0
-      CALL invert_matrix(L, Linv)
-      ALLOCATE (Uinv(refEl%Nnodes2D, refEl%Nnodes2D))
-      CALL invert_matrix(U, Uinv)
+         ALLOCATE (csf_Linv(refEl%Nnodes2D, refEl%Nnodes2D))
+         csf_Linv = 0.d0
+         CALL invert_matrix(L, csf_Linv)
+         ALLOCATE (csf_Uinv(refEl%Nnodes2D, refEl%Nnodes2D))
+         CALL invert_matrix(U, csf_Uinv)
+         DEALLOCATE (Vand, L, U)
+
+         ALLOCATE (csf_coord(refEl%Nnodes2D, 2))
+         csf_coord = refEl%coord2d(1:refEl%Nnodes2D, 1:2)
+         csf_nnodes = refEl%Nnodes2D
+         csf_ndeg = refEl%Ndeg
+      END IF
+
       ALLOCATE (p(refEl%Nnodes2D), dpxi(refEl%Nnodes2D), dpeta(refEl%Nnodes2D))
       ALLOCATE (A(refEl%Nnodes2D, 3))
       ALLOCATE (temp(refEl%Nnodes2D, 3))
@@ -513,7 +550,7 @@ CONTAINS
          A(:, 1) = p
          A(:, 2) = dpxi
          A(:, 3) = dpeta
-         temp = MATMUL(Uinv, MATMUL(Linv, MATMUL(Pmatrix, A)))
+         temp = MATMUL(csf_Uinv, MATMUL(csf_Linv, MATMUL(csf_P, A)))
          shapeFunctions(:, i, 1) = temp(:, 1) ! shape function
          shapeFunctions(:, i, 2) = temp(:, 2) ! shape function derivative wrt xi
          shapeFunctions(:, i, 3) = temp(:, 3) ! shape function derivative wrt eta
@@ -521,18 +558,32 @@ CONTAINS
       END DO
 
       DEALLOCATE (temp)
-      DEALLOCATE (Vand)
       DEALLOCATE (A)
-      DEALLOCATE (L)
-      DEALLOCATE (U)
-      DEALLOCATE (Linv)
-      DEALLOCATE (Uinv)
-      DEALLOCATE (Pmatrix)
       DEALLOCATE (p)
       DEALLOCATE (dpxi)
       DEALLOCATE (dpeta)
 
    END SUBROUTINE compute_shape_functions_at_points
+
+   ! Inverse of the transposed 2D Vandermonde matrix of refEl, cached: rebuilt only when the reference
+   ! element (degree or node set) changes
+   SUBROUTINE inverse_vandermonde_transpose(refEl, inverse_vandermonde)
+      TYPE(Reference_element_type), INTENT(IN) :: refEl
+      REAL*8, INTENT(OUT)                      :: inverse_vandermonde(:, :)
+      REAL*8                                   :: vandermonde(refEl%Nnodes2D, refEl%Nnodes2D)
+
+      IF (.NOT. same_reference_nodes(refEl, ivt_nnodes, ivt_ndeg, ivt_coord)) THEN
+         IF (ALLOCATED(ivt_coord)) DEALLOCATE (ivt_coord, ivt_inv)
+         ALLOCATE (ivt_inv(refEl%Nnodes2D, refEl%Nnodes2D))
+         CALL vandermonde_2d(vandermonde, refEl)
+         CALL invert_matrix(TRANSPOSE(vandermonde), ivt_inv)
+         ALLOCATE (ivt_coord(refEl%Nnodes2D, 2))
+         ivt_coord = refEl%coord2d(1:refEl%Nnodes2D, 1:2)
+         ivt_nnodes = refEl%Nnodes2D
+         ivt_ndeg = refEl%Ndeg
+      END IF
+      inverse_vandermonde = ivt_inv
+   END SUBROUTINE inverse_vandermonde_transpose
 
    !*********************************
    ! Shape functions 2D for triangles
