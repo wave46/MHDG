@@ -32,7 +32,7 @@ SUBROUTINE HDG_computeJacobian()
    !***********************************************************************
    INTEGER*4                    :: Ndim, Neq, N2D, Npel, Npfl, Nfre, Ng1d, Ng2d
    INTEGER*4                    :: iel, ifa, iface, i, j
-   INTEGER*4                    :: sizeu, sizel
+   INTEGER*4                    :: sizeu, sizel, k_res
    REAL*8, ALLOCATABLE          :: ures(:, :), lres(:, :), u0res(:, :, :)
    REAL*8, ALLOCATABLE          :: Xel(:, :), Xfl(:, :)
    REAL*8, ALLOCATABLE          :: tau_save(:, :)
@@ -203,14 +203,29 @@ SUBROUTINE HDG_computeJacobian()
    ALLOCATE (ures(sizeu/Neq, Neq))
    ALLOCATE (lres(sizel/Neq, Neq))
    ALLOCATE (u0res(sizeu/Neq, Neq, time%tis))
-   ures = TRANSPOSE(RESHAPE(sol%u, [Neq, sizeu/Neq]))
-   lres = TRANSPOSE(RESHAPE(sol%u_tilde, [Neq, sizel/Neq]))
-   DO i = 1, time%tis
-      u0res(:, :, i) = TRANSPOSE(RESHAPE(sol%u0(:, i), [Neq, sizeu/Neq]))
+   ! (explicit loops: TRANSPOSE(RESHAPE(...)) of these mesh-sized vectors would build temporaries)
+   DO j = 1, Neq
+      DO i = 1, sizeu/Neq
+         ures(i, j) = sol%u((i - 1)*Neq + j)
+      END DO
+      DO i = 1, sizel/Neq
+         lres(i, j) = sol%u_tilde((i - 1)*Neq + j)
+      END DO
+   END DO
+   DO k_res = 1, time%tis
+      DO j = 1, Neq
+         DO i = 1, sizeu/Neq
+            u0res(i, j, k_res) = sol%u0((i - 1)*Neq + j, k_res)
+         END DO
+      END DO
    END DO
    ALLOCATE (qres(sizeu/Neq, Neq*Ndim))
 
-   qres = TRANSPOSE(RESHAPE(sol%q, [Neq*Ndim, sizeu/Neq]))
+   DO j = 1, Neq*Ndim
+      DO i = 1, sizeu/Neq
+         qres(i, j) = sol%q((i - 1)*Neq*Ndim + j)
+      END DO
+   END DO
 
 #ifdef TOR3D
    !********************************************
@@ -221,17 +236,19 @@ SUBROUTINE HDG_computeJacobian()
    !************************************
    !   Loop in elements
    !************************************
+   ALLOCATE (psifl(refElPol%Nfacenodes), psiel(refElPol%Nnodes2d))
+   !$OMP PARALLEL DEFAULT(SHARED) &
+   !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
+   !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel)
+   ! Private arrays: each thread allocates its own (allocated before the region, ifx crashes at the DEALLOCATE below)
    ALLOCATE (Xel(Mesh%Nnodesperelem, 2))
    ALLOCATE (Xfl(refElPol%Nfacenodes, 2))
-   ALLOCATE (Bel(refElTor%Nnodes3d, 3), fluxel(refElTor%Nnodes3d), Bfl(refElTor%Nfl, 3), Bfp(Mesh%Nnodesperelem, 3), psifl(refElPol%Nfacenodes), psiel(refElPol%Nnodes2d))
+   ALLOCATE (Bel(refElTor%Nnodes3d, 3), fluxel(refElTor%Nnodes3d), Bfl(refElTor%Nfl, 3), Bfp(Mesh%Nnodesperelem, 3))
    ALLOCATE (ue(refElTor%Nnodes3D, phys%Neq), u0e(refElTor%Nnodes3D, phys%Neq, time%tis))
    ALLOCATE (ufp(Mesh%Nnodesperelem, phys%Neq), uft(refElTor%Nfl, phys%Neq))
    ALLOCATE (uefp(Mesh%Nnodesperelem, phys%Neq), ueft(refElTor%Nfl, phys%Neq))
    ALLOCATE (qe(refElTor%Nnodes3D, phys%Neq*3))
    ALLOCATE (qefp(Mesh%Nnodesperelem, phys%Neq*3), qeft(refElTor%Nfl, phys%Neq*3))
-   !$OMP PARALLEL DEFAULT(SHARED) &
-   !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
-   !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel)
 
    !$OMP DO SCHEDULE(STATIC) COLLAPSE(2)
    DO itor = 1, ntorloc
@@ -664,6 +681,11 @@ CONTAINS
       REAL*8                    :: NNif(Np2D, Np2D), Nif(Np2D), Nfbn(Np2D)
       REAL*8                    :: n_g(Ng2d, 3)
       INTEGER*4                 :: ind_ff(Neq*Np2D), ind_fe(Neq*Np2D), ind_fg(Neq*Ndim*Np2D)
+      ! face blocks of the element matrices: gathered once, updated at every Gauss point, scattered once
+      REAL*8                    :: fAuq(Neq*Np2D, Neq*Ndim*Np2D), fAlq(Neq*Np2D, Neq*Ndim*Np2D)
+      REAL*8                    :: fAul(Neq*Np2D, Neq*Np2D), fALL(Neq*Np2D, Neq*Np2D)
+      REAL*8                    :: fAuu(Neq*Np2D, Neq*Np2D), fAlu(Neq*Np2D, Neq*Np2D)
+      REAL*8                    :: fS(Neq*Np2D), ffh(Neq*Np2D)
       REAL*8, PARAMETER         :: tol = 1e-12
       REAL*8                    :: Bmod_nod(Np2D), b_nod(Np2D, 3), b(Ng2d, 3), Bmod(Ng2d), Psig(Ng2d)
       REAL*8                    :: tau(Neq, Neq)
@@ -733,6 +755,8 @@ CONTAINS
       ! Gradient solution at face gauss points
       qfg = MATMUL(refElPol%N2D, qef)
 
+      ! element-matrix entries this face touches, updated in place at every Gauss point
+      CALL face_gather(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
       DO g = 1, NGauss
 
          ! Shape functions product
@@ -760,9 +784,10 @@ CONTAINS
          END IF
 
          ! Assembly local contributions
-         CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
+         CALL assemblyIntFacesContribution(Np2D, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh, b(g, :), Psig(g), &
             n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
       END DO
+      CALL face_scatter(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
       !      end do
 
    END SUBROUTINE elemental_matrices_faces_pol
@@ -784,6 +809,11 @@ CONTAINS
       REAL*8                    :: dsurf(Ngfl), dsurfg
       REAL*8                    :: qfg(Ngfl, neq*Ndim)
       INTEGER*4                 :: ind_ff(Neq*Npfl), ind_fe(Neq*Npfl), ind_fg(Neq*Ndim*Npfl)
+      ! face blocks of the element matrices: gathered once, updated at every Gauss point, scattered once
+      REAL*8                    :: fAuq(Neq*Npfl, Neq*Ndim*Npfl), fAlq(Neq*Npfl, Neq*Ndim*Npfl)
+      REAL*8                    :: fAul(Neq*Npfl, Neq*Npfl), fALL(Neq*Npfl, Neq*Npfl)
+      REAL*8                    :: fAuu(Neq*Npfl, Neq*Npfl), fAlu(Neq*Npfl, Neq*Npfl)
+      REAL*8                    :: fS(Neq*Npfl), ffh(Neq*Npfl)
       INTEGER*4, DIMENSION(Npfl) :: ind_asf, ind_ash
       INTEGER*4, DIMENSION(Npfl) :: indf, ind_if, ind_jf, ind_kf
       INTEGER*4                 :: ind(Ng1Dpol)
@@ -864,6 +894,8 @@ CONTAINS
       !*****************************
       ! Loop in face Gauss points
       !*****************************
+      ! element-matrix entries this face touches, updated in place at every Gauss point
+      CALL face_gather(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
       DO igtor = 1, Ng1dTor
          DO igpol = 1, Ng1dPol
 
@@ -902,11 +934,12 @@ CONTAINS
             END IF
 
             ! Assembly local contributions
-            CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(igpol), &
+            CALL assemblyIntFacesContribution(Npfl, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh, b(g, :), Psig(igpol), &
                n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
 
          END DO ! Gauss points
       END DO
+      CALL face_scatter(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
       !      end do ! 2 elements
 
    END SUBROUTINE elemental_matrices_faces_int
@@ -929,6 +962,11 @@ CONTAINS
       REAL*8                    :: dsurf(Ngfl), dsurfg
       REAL*8                    :: qfg(Ngfl, neq*Ndim)
       INTEGER*4                 :: ind_ff(Neq*Npfl), ind_fe(Neq*Npfl), ind_fg(Neq*Ndim*Npfl)
+      ! face blocks of the element matrices: gathered once, updated at every Gauss point, scattered once
+      REAL*8                    :: fAuq(Neq*Npfl, Neq*Ndim*Npfl), fAlq(Neq*Npfl, Neq*Ndim*Npfl)
+      REAL*8                    :: fAul(Neq*Npfl, Neq*Npfl), fALL(Neq*Npfl, Neq*Npfl)
+      REAL*8                    :: fAuu(Neq*Npfl, Neq*Npfl), fAlu(Neq*Npfl, Neq*Npfl)
+      REAL*8                    :: fS(Neq*Npfl), ffh(Neq*Npfl)
       INTEGER*4, DIMENSION(Npfl) :: ind_asf, ind_ash
       INTEGER*4, DIMENSION(Npfl) :: indf, ind_if, ind_jf, ind_kf
       INTEGER*4                 :: ind(Ng1Dpol)
@@ -1022,6 +1060,8 @@ CONTAINS
       !*****************************
       ! Loop in face Gauss points
       !*****************************
+      ! element-matrix entries this face touches, updated in place at every Gauss point
+      CALL face_gather(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
       DO igtor = 1, Ng1dTor
          DO igpol = 1, Ng1dPol
 
@@ -1070,18 +1110,19 @@ CONTAINS
 #ifdef PARALL
             IF (Mesh%boundaryFlag(Mesh%F(iel2, ifa - 1) - Mesh%Nintfaces) .EQ. 0) THEN
                ! Ghost face: assembly it as interior
-               CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(igpol), &
+               CALL assemblyIntFacesContribution(Npfl, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh, b(g, :), Psig(igpol), &
                   n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
             ELSE
-               CALL assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(igpol), &
+               CALL assemblyExtFacesContribution(Npfl, isdir, fAuq, fAul, fAuu, fS, b(g, :), Psig(igpol), &
                   n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
             END IF
 #else
-            CALL assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(igpol), &
+            CALL assemblyExtFacesContribution(Npfl, isdir, fAuq, fAul, fAuu, fS, b(g, :), Psig(igpol), &
                n_g(g, :), diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
 #endif
          END DO ! Gauss points
       END DO
+      CALL face_scatter(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
 
    END SUBROUTINE elemental_matrices_faces_ext
 
@@ -1638,6 +1679,11 @@ CONTAINS
       REAL*8                    :: xyDer(Ng1d, ndim)
       REAL*8                    :: qfg(Ng1d, neq*Ndim)
       INTEGER*4                 :: ind_ff(Neq*Npfl), ind_fe(Neq*Npfl), ind_fg(Neq*Ndim*Npfl)
+      ! face blocks of the element matrices: gathered once, updated at every Gauss point, scattered once
+      REAL*8                    :: fAuq(Neq*Npfl, Neq*Ndim*Npfl), fAlq(Neq*Npfl, Neq*Ndim*Npfl)
+      REAL*8                    :: fAul(Neq*Npfl, Neq*Npfl), fALL(Neq*Npfl, Neq*Npfl)
+      REAL*8                    :: fAuu(Neq*Npfl, Neq*Npfl), fAlu(Neq*Npfl, Neq*Npfl)
+      REAL*8                    :: fS(Neq*Npfl), ffh(Neq*Npfl)
       INTEGER*4, DIMENSION(Npfl)  :: ind_asf, ind_ash
       REAL*8                    :: t_g(ndim), n_g(ndim), bn
       REAL*8                    :: NNif(Npfl, Npfl), Nif(Npfl), Nfbn(Npfl)
@@ -1722,6 +1768,8 @@ CONTAINS
       CALL cons2phys(ufg, upgf)
 
       ! Loop in 1D Gauss points
+      ! element-matrix entries this face touches, updated in place at every Gauss point
+      CALL face_gather(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
       DO g = 1, NGauss
 
          ! Calculate the integration weight
@@ -1759,7 +1807,7 @@ CONTAINS
          END IF
 
          ! Assembly local contributions
-         CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
+         CALL assemblyIntFacesContribution(Npfl, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh, b(g, :), Psig(g), &
             n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
 
          IF (save_tau) THEN
@@ -1771,6 +1819,7 @@ CONTAINS
          END IF
 
       END DO ! Gauss points
+      CALL face_scatter(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
 !stop
 
    END SUBROUTINE elemental_matrices_faces_int
@@ -1794,6 +1843,11 @@ CONTAINS
       REAL*8                    :: xyDer(Ng1d, ndim)
       REAL*8                    :: qfg(Ng1d, neq*Ndim)
       INTEGER*4                 :: ind_ff(Neq*Npfl), ind_fe(Neq*Npfl), ind_fg(Neq*Ndim*Npfl)
+      ! face blocks of the element matrices: gathered once, updated at every Gauss point, scattered once
+      REAL*8                    :: fAuq(Neq*Npfl, Neq*Ndim*Npfl), fAlq(Neq*Npfl, Neq*Ndim*Npfl)
+      REAL*8                    :: fAul(Neq*Npfl, Neq*Npfl), fALL(Neq*Npfl, Neq*Npfl)
+      REAL*8                    :: fAuu(Neq*Npfl, Neq*Npfl), fAlu(Neq*Npfl, Neq*Npfl)
+      REAL*8                    :: fS(Neq*Npfl), ffh(Neq*Npfl)
       INTEGER*4, DIMENSION(Npfl)  :: ind_asf, ind_ash
       REAL                      :: isext
       REAL*8                    :: t_g(ndim), n_g(ndim), bn
@@ -1885,6 +1939,8 @@ CONTAINS
       xy = mesh%X(mesh%T(iel, nod), :)
 
       ! Loop in 1D Gauss points
+      ! element-matrix entries this face touches, updated in place at every Gauss point
+      CALL face_gather(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
       DO g = 1, NGauss
 
          ! Calculate the integration weight
@@ -1931,16 +1987,16 @@ CONTAINS
 #ifdef PARALL
          IF (Mesh%boundaryFlag(Mesh%F(iel, ifa) - Mesh%Nintfaces) .EQ. 0) THEN
             ! Ghost face: assembly it as interior
-            CALL assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
+            CALL assemblyIntFacesContribution(Npfl, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh, b(g, :), Psig(g), &
                n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
 
          ELSE
-            CALL assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
+            CALL assemblyExtFacesContribution(Npfl, isdir, fAuq, fAul, fAuu, fS, b(g, :), Psig(g), &
                n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
          END IF
 #else
 
-         CALL assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe, ind_fg, b(g, :), Psig(g), &
+         CALL assemblyExtFacesContribution(Npfl, isdir, fAuq, fAul, fAuu, fS, b(g, :), Psig(g), &
             n_g, diff_iso_fac(:, :, g), diff_ani_fac(:, :, g), NNif, Nif, Nfbn, ufg(g, :), qfg(g, :), tau)
 #endif
          IF (save_tau) THEN
@@ -1952,6 +2008,7 @@ CONTAINS
          END IF
 
       END DO ! Gauss points
+      CALL face_scatter(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
 
    END SUBROUTINE elemental_matrices_faces_ext
 
@@ -3367,10 +3424,15 @@ CONTAINS
    !
    !********************************************************************
 
-   SUBROUTINE assemblyIntFacesContribution(iel, ind_asf, ind_ash, ind_ff, ind_fe,&
-   &ind_fg, b3, psi, n, diffiso, diffani, NNif, Nif, Nfbn, uf, qf, tau)
+   SUBROUTINE assemblyIntFacesContribution(nfn, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh,&
+   &b3, psi, n, diffiso, diffani, NNif, Nif, Nfbn, uf, qf, tau)
 
-      INTEGER*4, INTENT(IN)               :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fe(:), ind_fg(:)
+      ! face blocks of the element matrices (face_gather), as (equation, face node, equation[, dim], face node)
+      INTEGER*4, INTENT(IN)               :: nfn
+      REAL*8, INTENT(INOUT)               :: fAuq(Neq, nfn, Neq*Ndim, nfn), fAlq(Neq, nfn, Neq*Ndim, nfn)
+      REAL*8, INTENT(INOUT)               :: fAul(Neq, nfn, Neq, nfn), fALL(Neq, nfn, Neq, nfn)
+      REAL*8, INTENT(INOUT)               :: fAuu(Neq, nfn, Neq, nfn), fAlu(Neq, nfn, Neq, nfn)
+      REAL*8, INTENT(INOUT)               :: fS(Neq, nfn), ffh(Neq, nfn)
       REAL*8, INTENT(IN)                  :: b3(:), n(:), psi
       REAL*8, INTENT(IN)                  :: diffiso(:, :), diffani(:, :)
       REAL*8, INTENT(IN)                  :: NNif(:, :), Nif(:), Nfbn(:)
@@ -3379,11 +3441,11 @@ CONTAINS
       REAL*8, OPTIONAL, INTENT(INOUT)     :: tau(:, :)
       REAL*8                              :: b(Ndim)
       INTEGER*4                           :: i, j, k
-      INTEGER*4, DIMENSION(size(ind_asf)) :: ind_if, ind_jf, ind_kf
+      INTEGER*4                           :: kq, jl
       REAL*8, DIMENSION(neq, neq)         :: A
       REAL*8, DIMENSION(neq, Ndim)        :: APinch
       REAL*8                              :: nn(3), qq(3, Neq), bb(3)
-      REAL*8                              :: bn, kmult(size(ind_asf), size(ind_asf)), kmultf(size(ind_asf))
+      REAL*8                              :: bn, kmult(nfn, nfn), kmultf(nfn)
       REAL*8                              :: Qpr(Ndim, Neq)
       REAL*8                              :: W2(Neq), dW2_dU(Neq, Neq), QdW2(Ndim, Neq)
 #ifndef TEMPERATURE
@@ -3465,9 +3527,8 @@ CONTAINS
 
       ! Assembly local matrix
       DO i = 1, Neq
-         ind_if = ind_asf + i
          DO k = 1, Ndim
-            ind_kf = ind_ash + k + (i - 1)*Ndim
+            kq = k + (i - 1)*Ndim
             kmult = NNif*(n(k)*diffiso(i, i) - bn*b(k)*diffani(i, i))
 #ifdef VORTICITY
             IF (i == 4) THEN
@@ -3475,53 +3536,53 @@ CONTAINS
             END IF
 #endif
             ! Diagonal terms for perpendicular diffusion
-            elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) = elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) - kmult
-            elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+            fAlq(i, :, kq, :) = fAlq(i, :, kq, :) - kmult
+            fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
 
             ! Split diffusion contribution
             IF (i == 2) THEN
                ! Assembly LQ momentum equatuation
                j = 1
-               ind_kf = ind_ash + k + (j - 1)*Ndim
+               kq = k + (j - 1)*Ndim
                kmult = NNif*W2(j)*(n(k) - bn*b(k))
-               elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) = elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) - kmult
-               elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+               fAlq(i, :, kq, :) = fAlq(i, :, kq, :) - kmult
+               fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                !Assembly LU momentum equation
                DO j = 1, Neq
-                  ind_jf = ind_asf + j
+                  jl = j
                   kmult = QdW2(k, j)*NNif*(n(k) - bn*b(k))
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
-                  elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) - kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
+                  fALL(i, :, jl, :) = fALL(i, :, jl, :) - kmult
                END DO
 #ifdef TEMPERATURE
             ELSEIF (i == 3) THEN
                ! Assembly LQ ion energy
                DO j = 1, Neq
-                  ind_kf = ind_ash + k + (j - 1)*Ndim
+                  kq = k + (j - 1)*Ndim
                   kmult = NNif*W3(j)*(n(k) - bn*b(k))
-                  elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) = elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) - kmult
-                  elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+                  fAlq(i, :, kq, :) = fAlq(i, :, kq, :) - kmult
+                  fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                END DO
                ! Assembly LU ion energy
                DO j = 1, Neq
-                  ind_jf = ind_asf + j
+                  jl = j
                   kmult = QdW3(k, j)*NNif*(n(k) - bn*b(k))
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
-                  elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) - kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
+                  fALL(i, :, jl, :) = fALL(i, :, jl, :) - kmult
                END DO
             ELSEIF (i == 4) THEN
                ! Assembly LQ electron energy
                j = 1
-               ind_kf = ind_ash + k + (j - 1)*Ndim
+               kq = k + (j - 1)*Ndim
                kmult = NNif*W4(j)*(n(k) - bn*b(k))
-               elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) = elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) - kmult
-               elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+               fAlq(i, :, kq, :) = fAlq(i, :, kq, :) - kmult
+               fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                !Assembly LU electron energy
                DO j = 1, Neq
-                  ind_jf = ind_asf + j
+                  jl = j
                   kmult = QdW4(k, j)*NNif*(n(k) - bn*b(k))
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
-                  elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) - kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
+                  fALL(i, :, jl, :) = fALL(i, :, jl, :) - kmult
                END DO
 #endif
             END IF
@@ -3532,17 +3593,17 @@ CONTAINS
                kcoeff = phys%dfcoef*numer%exbdump/Bmod
                ii = 4
                CALL ijk_cross_product(k, alpha, beta)
-               ind_kf = ind_ash + k + (ii - 1)*Ndim
+               kq = k + (ii - 1)*Ndim
                kmult = kcoeff*NNif*(nn(alpha)*b3(beta) - nn(beta)*b3(alpha))*uf(i)
-               elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
-               elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) = elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) - kmult
+               fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
+               fAlq(i, :, kq, :) = fAlq(i, :, kq, :) - kmult
                CALL cross_product(qq(:, ii), bb, exb)
                kmult = kcoeff*exb(k)*NNif*b(k)
-               elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) - kmult
-               elMat%ALL(ind_ff(ind_if), ind_ff(ind_if), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_if), iel) - kmult
+               fAul(i, :, i, :) = fAul(i, :, i, :) - kmult
+               fALL(i, :, i, :) = fALL(i, :, i, :) - kmult
                kmultf = kcoeff*exb(k)*uf(i)*Nif*b(k)
-               elMat%fh(ind_ff(ind_if), iel) = elMat%fh(ind_ff(ind_if), iel) - kmultf
-               elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) - kmultf
+               ffh(i, :) = ffh(i, :) - kmultf
+               fS(i, :) = fS(i, :) - kmultf
 
                !tau(i,i) = tau(i,i) + abs(kcoeff*exb(k)*b(k))
                tau(i, i) = 100
@@ -3550,7 +3611,7 @@ CONTAINS
             DO ii = 1, Neq
                IF (ii == i) CYCLE ! diagonal alredy assembled
                IF (ABS(diffiso(i, ii)) < 1e-12 .AND. ABS(diffani(i, ii)) < 1e-12) CYCLE
-               ind_kf = ind_ash + k + (ii - 1)*Ndim
+               kq = k + (ii - 1)*Ndim
                kcoeff = 1.
                ! Non-linear correction for non-linear diffusive terms.
                ! TODO: find a smarter way to include it,avoiding if statements and model dependencies (i==3,ii==1 only holds for Isothermal+Vorticity model)
@@ -3558,84 +3619,83 @@ CONTAINS
                !if ((i == 3 .or. i == 4) .and. ii == 1) then
                IF ((i == 3) .AND. ii == 1) THEN
                   ! Non-linear term in the vorticity equation (\Grad// n/n b)
-                  ind_jf = ind_asf + ii
+                  jl = ii
                   kcoeff = 1./uf(1)
                   kmult = kcoeff**2*(diffiso(i, ii)*Qpr(k, 1)*n(k)*NNif - diffani(i, ii)*Qpr(k, 1)*b(k)*NNif*bn)
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) + kmult
-                  elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) + kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) + kmult
+                  fALL(i, :, jl, :) = fALL(i, :, jl, :) + kmult
                   kmultf = kcoeff*(diffiso(i, ii)*Qpr(k, 1)*n(k)*Nif - diffani(i, ii)*Qpr(k, 1)*b(k)*Nfbn)
-                  elMat%fh(ind_ff(ind_if), iel) = elMat%fh(ind_ff(ind_if), iel) + kmultf
-                  elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) + kmultf
+                  ffh(i, :) = ffh(i, :) + kmultf
+                  fS(i, :) = fS(i, :) + kmultf
                END IF
                kmult = NNif*kcoeff*(n(k)*diffiso(i, ii) - bn*b(k)*diffani(i, ii))
-               elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) = elMat%Alq(ind_ff(ind_if), ind_fG(ind_kf), iel) - kmult
-               elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+               fAlq(i, :, kq, :) = fAlq(i, :, kq, :) - kmult
+               fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
             END DO
 #endif
          END DO ! k-loop
 
          ! Convection contribution
          DO j = 1, Neq
-            ind_jf = ind_asf + j
+            jl = j
             kmult = bn*A(i, j)*NNif
 
-            elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) + kmult
-            elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) + kmult
+            fAul(i, :, jl, :) = fAul(i, :, jl, :) + kmult
+            fALL(i, :, jl, :) = fALL(i, :, jl, :) + kmult
          END DO ! j-loop
 #ifndef TOR3D
          ! Pinch contribution
-         elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) + (APinch(i, 1)*n(1) + APinch(i, 2)*n(2))*NNif
-         elMat%ALL(ind_ff(ind_if), ind_ff(ind_if), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_if), iel) + (APinch(i, 1)*n(1) + APinch(i, 2)*n(2))*NNif
-
+         fAul(i, :, i, :) = fAul(i, :, i, :) + (APinch(i, 1)*n(1) + APinch(i, 2)*n(2))*NNif
+         fALL(i, :, i, :) = fALL(i, :, i, :) + (APinch(i, 1)*n(1) + APinch(i, 2)*n(2))*NNif
 #endif
 #ifdef TEMPERATURE
          ! Parallel diffusion for the temperature
          IF (i == 3) THEN
             DO j = 1, 4
-               ind_jf = ind_asf + j
+               jl = j
                kmult = coefi*(gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), b)))*NNif*bn
-               elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
-               elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) - kmult
+               fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
+               fALL(i, :, jl, :) = fALL(i, :, jl, :) - kmult
                DO k = 1, Ndim
-                  ind_kf = k + (j - 1)*Ndim + ind_ash
+                  kq = k + (j - 1)*Ndim
                   kmult = coefi*Alphai*Vveci(j)*b(k)*NNif*bn
-                  elMat%Auq(ind_fe(ind_if), ind_fg(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fg(ind_kf), iel) - kmult
-                  elMat%Alq(ind_ff(ind_if), ind_fg(ind_kf), iel) = elMat%Alq(ind_ff(ind_if), ind_fg(ind_kf), iel) - kmult
+                  fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
+                  fAlq(i, :, kq, :) = fAlq(i, :, kq, :) - kmult
                END DO
             END DO
             kmultf = coefi*Alphai*(dot_PRODUCT(MATMUL(TRANSPOSE(Taui), b), uf))*Nfbn
-            elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) - kmultf
-            elMat%fh(ind_ff(ind_if), iel) = elMat%fh(ind_ff(ind_if), iel) - kmultf
+            fS(i, :) = fS(i, :) - kmultf
+            ffh(i, :) = ffh(i, :) - kmultf
          ELSEIF (i == 4) THEN
             DO j = 1, 4
-               ind_jf = ind_asf + j
+               jl = j
                kmult = coefe*(gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), b)))*NNif*bn
-               elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
-               elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) - kmult
+               fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
+               fALL(i, :, jl, :) = fALL(i, :, jl, :) - kmult
                DO k = 1, Ndim
-                  ind_kf = k + (j - 1)*Ndim + ind_ash
+                  kq = k + (j - 1)*Ndim
                   kmult = coefe*Alphae*Vvece(j)*b(k)*NNif*bn
-                  elMat%Auq(ind_fe(ind_if), ind_fg(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fg(ind_kf), iel) - kmult
-                  elMat%Alq(ind_ff(ind_if), ind_fg(ind_kf), iel) = elMat%Alq(ind_ff(ind_if), ind_fg(ind_kf), iel) - kmult
+                  fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
+                  fAlq(i, :, kq, :) = fAlq(i, :, kq, :) - kmult
                END DO
             END DO
             kmultf = coefe*Alphae*(dot_PRODUCT(MATMUL(TRANSPOSE(Taue), b), uf))*Nfbn
-            elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) - kmultf
-            elMat%fh(ind_ff(ind_if), iel) = elMat%fh(ind_ff(ind_if), iel) - kmultf
+            fS(i, :) = fS(i, :) - kmultf
+            ffh(i, :) = ffh(i, :) - kmultf
 #ifdef NEUTRAL
          ELSEIF (i == neq) THEN
             DO j = 1, Neq
-               ind_jf = ind_asf + j
+               jl = j
                DO k = 1, Ndim
 
                   kmult = Dnn_dU(j)*Qpr(k, i)*n(k)*NNif
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
-                  elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) - kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
+                  fALL(i, :, jl, :) = fALL(i, :, jl, :) - kmult
                END DO
             END DO
             kmultf = Dnn_dU_U*(Qpr(1, i)*n(1) + Qpr(2, i)*n(2))*Nif
-            elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) - kmultf
-            elMat%fh(ind_ff(ind_if), iel) = elMat%fh(ind_ff(ind_if), iel) - kmultf
+            fS(i, :) = fS(i, :) - kmultf
+            ffh(i, :) = ffh(i, :) - kmultf
 #endif
          END IF
 #endif
@@ -3644,23 +3704,21 @@ CONTAINS
       ! Assembly stabilization terms
       IF (numer%stab < 6) THEN
          DO i = 1, Neq
-            ind_if = i + ind_asf
             kmult = tau(i, i)*NNif
-            elMat%Auu(ind_fe(ind_if), ind_fe(ind_if), iel) = elMat%Auu(ind_fe(ind_if), ind_fe(ind_if), iel) + kmult
-            elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) - kmult
-            elMat%ALL(ind_ff(ind_if), ind_ff(ind_if), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_if), iel) - kmult
-            elMat%Alu(ind_ff(ind_if), ind_fe(ind_if), iel) = elMat%Alu(ind_ff(ind_if), ind_fe(ind_if), iel) + kmult
+            fAuu(i, :, i, :) = fAuu(i, :, i, :) + kmult
+            fAul(i, :, i, :) = fAul(i, :, i, :) - kmult
+            fALL(i, :, i, :) = fALL(i, :, i, :) - kmult
+            fAlu(i, :, i, :) = fAlu(i, :, i, :) + kmult
          END DO
       ELSE
          DO i = 1, Neq
-            ind_if = i + ind_asf
             DO j = 1, Neq
-               ind_jf = j + ind_asf
+               jl = j
                kmult = tau(i, j)*NNif
-               elMat%Auu(ind_fe(ind_if), ind_fe(ind_jf), iel) = elMat%Auu(ind_fe(ind_if), ind_fe(ind_jf), iel) + kmult
-               elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
-               elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) = elMat%ALL(ind_ff(ind_if), ind_ff(ind_jf), iel) - kmult
-               elMat%Alu(ind_ff(ind_if), ind_fe(ind_jf), iel) = elMat%Alu(ind_ff(ind_if), ind_fe(ind_jf), iel) + kmult
+               fAuu(i, :, jl, :) = fAuu(i, :, jl, :) + kmult
+               fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
+               fALL(i, :, jl, :) = fALL(i, :, jl, :) - kmult
+               fAlu(i, :, jl, :) = fAlu(i, :, jl, :) + kmult
             END DO
          END DO
       END IF
@@ -3674,10 +3732,13 @@ CONTAINS
    !
    !********************************************************************
 
-   SUBROUTINE assemblyExtFacesContribution(iel, isdir, ind_asf, ind_ash, ind_ff, ind_fe,&
-   &ind_fg, b3, psi, n, diffiso, diffani, NNif, Nif, Nfbn, uf, qf, tau)
+   SUBROUTINE assemblyExtFacesContribution(nfn, isdir, fAuq, fAul, fAuu, fS,&
+   &b3, psi, n, diffiso, diffani, NNif, Nif, Nfbn, uf, qf, tau)
 
-      INTEGER*4, INTENT(IN)           :: iel, ind_asf(:), ind_ash(:), ind_ff(:), ind_fe(:), ind_fg(:)
+      ! face blocks of the element matrices (face_gather), as (equation, face node, equation[, dim], face node)
+      INTEGER*4, INTENT(IN)           :: nfn
+      REAL*8, INTENT(INOUT)           :: fAuq(Neq, nfn, Neq*Ndim, nfn), fAul(Neq, nfn, Neq, nfn)
+      REAL*8, INTENT(INOUT)           :: fAuu(Neq, nfn, Neq, nfn), fS(Neq, nfn)
       LOGICAL, INTENT(IN)             :: isdir
       REAL*8, INTENT(IN)              :: b3(:), n(:), psi
       REAL*8, INTENT(IN)              :: diffiso(:, :), diffani(:, :)
@@ -3685,12 +3746,12 @@ CONTAINS
       REAL*8, INTENT(IN)              :: uf(:)
       REAL*8, INTENT(IN)              :: qf(:)
       REAL*8, OPTIONAL, INTENT(INOUT) :: tau(:, :)
-      REAL*8                          :: bn, kmult(Npfl, Npfl), kmultf(Npfl)
+      REAL*8                          :: bn, kmult(nfn, nfn), kmultf(nfn)
       REAL*8                          :: Qpr(Ndim, Neq)
       REAL*8                          :: nn(3), qq(3, Neq), b(Ndim), bb(3)
       REAL*8                          :: W2(Neq), dW2_dU(Neq, Neq), QdW2(Ndim, Neq)
       INTEGER*4                       :: i, j, k
-      INTEGER*4, DIMENSION(Npfl)      :: ind_if, ind_jf, ind_kf
+      INTEGER*4                       :: kq, jl
       REAL*8, DIMENSION(neq, neq)     :: A
       REAL*8, DIMENSION(neq, Ndim)    :: APinch
 #ifndef TEMPERATURE
@@ -3774,9 +3835,8 @@ CONTAINS
 
       ! Assembly local matrix
       DO i = 1, Neq
-         ind_if = ind_asf + i
          DO k = 1, Ndim
-            ind_kf = ind_ash + k + (i - 1)*Ndim
+            kq = k + (i - 1)*Ndim
             kmult = NNif*(n(k)*diffiso(i, i) - bn*b(k)*diffani(i, i))
 
 #ifdef VORTICITY
@@ -3785,50 +3845,50 @@ CONTAINS
             END IF
 #endif
             ! Diagonal terms for perpendicular diffusion
-            elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+            fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
 
             IF (i == 2) THEN
                ! Assembly LQ
                j = 1 ! other terms are 0 anyway in vector W2
-               ind_kf = ind_ash + k + (j - 1)*Ndim
+               kq = k + (j - 1)*Ndim
                kmult = NNif*W2(j)*(n(k) - bn*b(k))
-               elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+               fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                ! Assembly LU
                DO j = 1, Neq
-                  ind_jf = ind_asf + j
+                  jl = j
                   IF (.NOT. isdir) THEN
                      kmult = QdW2(k, j)*NNif*(n(k) - bn*b(k))
-                     elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
+                     fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
                   END IF
                END DO
 #ifdef TEMPERATURE
             ELSEIF (i == 3) THEN
                ! Assembly LQ
                DO j = 1, Neq ! here there are 2 non-zero elements in vector W3
-                  ind_kf = ind_ash + k + (j - 1)*Ndim
+                  kq = k + (j - 1)*Ndim
                   kmult = NNif*W3(j)*(n(k) - bn*b(k))
-                  elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+                  fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                END DO
                ! Assembly LU
                DO j = 1, Neq
-                  ind_jf = ind_asf + j
+                  jl = j
                   IF (.NOT. isdir) THEN
                      kmult = QdW3(k, j)*NNif*(n(k) - bn*b(k))
-                     elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
+                     fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
                   END IF
                END DO
             ELSEIF (i == 4) THEN
                ! Assembly LQ
                j = 1 !other terms are 0 anyway in vector W4
-               ind_kf = ind_ash + k + (j - 1)*Ndim
+               kq = k + (j - 1)*Ndim
                kmult = NNif*W4(j)*(n(k) - bn*b(k))
-               elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+               fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                ! Assembly LU
                DO j = 1, Neq
-                  ind_jf = ind_asf + j
+                  jl = j
                   IF (.NOT. isdir) THEN
                      kmult = QdW4(k, j)*NNif*(n(k) - bn*b(k))
-                     elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
+                     fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
                   END IF
                END DO
 
@@ -3841,15 +3901,15 @@ CONTAINS
                ii = 4
                kcoeff = phys%dfcoef*numer%exbdump/Bmod
                CALL ijk_cross_product(k, alpha, beta)
-               ind_kf = ind_ash + k + (ii - 1)*Ndim
+               kq = k + (ii - 1)*Ndim
                kmult = kcoeff*NNif*(nn(alpha)*b3(beta) - nn(beta)*b3(alpha))*uf(i)
-               elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+               fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                IF (.NOT. isdir) THEN
                   CALL cross_product(qq(:, ii), bb, exb)
                   kmult = kcoeff*exb(k)*NNif*b(k)
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) - kmult
+                  fAul(i, :, i, :) = fAul(i, :, i, :) - kmult
                   kmultf = kcoeff*exb(k)*uf(i)*Nif*b(k)
-                  elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) - kmultf
+                  fS(i, :) = fS(i, :) - kmultf
                END IF
                tau(i, i) = tau(i, i) + ABS(kcoeff*exb(k)*b(k))
                tau(i, i) = 100
@@ -3857,7 +3917,7 @@ CONTAINS
             DO ii = 1, Neq
                IF (ii == i) CYCLE ! diagonal alredy assembled
                IF (ABS(diffiso(i, ii)) < 1e-12 .AND. ABS(diffani(i, ii)) < 1e-12) CYCLE
-               ind_kf = ind_ash + k + (ii - 1)*Ndim
+               kq = k + (ii - 1)*Ndim
                kcoeff = 1.
                ! Non-linear correction for non-linear diffusive terms.
                ! TODO: find a smarter way to include it,avoiding if statements and model dependencies (i==3,ii==1 only holds for Isothermal+Vorticity model)
@@ -3867,15 +3927,15 @@ CONTAINS
 
                   kcoeff = 1./uf(1)
                   IF (.NOT. isdir) THEN
-                     ind_jf = ind_asf + ii
+                     jl = ii
                      kmult = kcoeff**2*(diffiso(i, ii)*Qpr(k, 1)*n(k)*NNif - diffani(i, ii)*Qpr(k, 1)*b(k)*NNif*bn)
-                     elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) + kmult
-                     elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) + kcoeff*(diffiso(i, ii)*Qpr(k, 1)*n(k)*Nif - &
+                     fAul(i, :, jl, :) = fAul(i, :, jl, :) + kmult
+                     fS(i, :) = fS(i, :) + kcoeff*(diffiso(i, ii)*Qpr(k, 1)*n(k)*Nif - &
                      &diffani(i, ii)*Qpr(k, 1)*b(k)*Nfbn)
                   END IF
                END IF
                kmult = NNif*kcoeff*(n(k)*diffiso(i, ii) - bn*b(k)*diffani(i, ii))
-               elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fG(ind_kf), iel) - kmult
+               fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
             END DO
 #endif
          END DO ! k-loop
@@ -3883,57 +3943,57 @@ CONTAINS
          ! Convection contribution
          IF (.NOT. isdir) THEN
             DO j = 1, Neq
-               ind_jf = ind_asf + j
+               jl = j
                kmult = bn*A(i, j)*NNif
-               elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) + kmult
+               fAul(i, :, jl, :) = fAul(i, :, jl, :) + kmult
             END DO ! j-loop
             ! Pinch Contribution
-            elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) + (APinch(i, 1)*n(1) + APinch(i, 2)*n(2))*NNif
+            fAul(i, :, i, :) = fAul(i, :, i, :) + (APinch(i, 1)*n(1) + APinch(i, 2)*n(2))*NNif
          END IF
 #ifdef TEMPERATURE
          ! Parallel diffusion for the temperature
          IF (i == 3) THEN
             DO j = 1, 4
-               ind_jf = ind_asf + j
+               jl = j
                IF (.NOT. isdir) THEN
                   kmult = coefi*(gmi*dAlpha_dUi(j) + Alphai*(dot_PRODUCT(Taui(:, j), b)))*NNif*bn
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
                END IF
                DO k = 1, Ndim
-                  ind_kf = k + (j - 1)*Ndim + ind_ash
+                  kq = k + (j - 1)*Ndim
                   kmult = coefi*Alphai*Vveci(j)*b(k)*NNif*bn
-                  elMat%Auq(ind_fe(ind_if), ind_fg(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fg(ind_kf), iel) - kmult
+                  fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                END DO
             END DO
             kmultf = coefi*Alphai*(dot_PRODUCT(MATMUL(TRANSPOSE(Taui), b), uf))*Nfbn
-            elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) - kmultf
+            fS(i, :) = fS(i, :) - kmultf
          ELSEIF (i == 4) THEN
             DO j = 1, 4
-               ind_jf = ind_asf + j
+               jl = j
                IF (.NOT. isdir) THEN
                   kmult = coefe*(gme*dAlpha_dUe(j) + Alphae*(dot_PRODUCT(Taue(:, j), b)))*NNif*bn
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
                END IF
                DO k = 1, Ndim
-                  ind_kf = k + (j - 1)*Ndim + ind_ash
+                  kq = k + (j - 1)*Ndim
                   kmult = coefe*Alphae*Vvece(j)*b(k)*NNif*bn
-                  elMat%Auq(ind_fe(ind_if), ind_fg(ind_kf), iel) = elMat%Auq(ind_fe(ind_if), ind_fg(ind_kf), iel) - kmult
+                  fAuq(i, :, kq, :) = fAuq(i, :, kq, :) - kmult
                END DO
             END DO
             kmultf = coefe*Alphae*(dot_PRODUCT(MATMUL(TRANSPOSE(Taue), b), uf))*Nfbn
-            elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) - kmultf
+            fS(i, :) = fS(i, :) - kmultf
 #ifdef NEUTRAL
          ELSEIF (i == neq) THEN
             DO j = 1, Neq
-               ind_jf = ind_asf + j
+               jl = j
                DO k = 1, Ndim
 
                   kmult = Dnn_dU(j)*Qpr(k, i)*n(k)*NNif
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
                END DO
             END DO
             kmultf = Dnn_dU_U*(Qpr(1, i)*n(1) + Qpr(2, i)*n(2))*Nif
-            elMat%S(ind_fe(ind_if), iel) = elMat%S(ind_fe(ind_if), iel) - kmultf
+            fS(i, :) = fS(i, :) - kmultf
 #endif
          END IF
 
@@ -3944,28 +4004,80 @@ CONTAINS
       ! Assembly stabilization terms
       IF (numer%stab < 6) THEN
          DO i = 1, Neq
-            ind_if = i + ind_asf
             kmult = tau(i, i)*NNif
-            elMat%Auu(ind_fe(ind_if), ind_fe(ind_if), iel) = elMat%Auu(ind_fe(ind_if), ind_fe(ind_if), iel) + kmult
+            fAuu(i, :, i, :) = fAuu(i, :, i, :) + kmult
             IF (.NOT. isdir) THEN
-               elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_if), iel) - kmult
+               fAul(i, :, i, :) = fAul(i, :, i, :) - kmult
             END IF
          END DO
       ELSE
          DO i = 1, Neq
-            ind_if = i + ind_asf
             DO j = 1, Neq
-               ind_jf = j + ind_asf
+               jl = j
                kmult = tau(i, j)*NNif
-               elMat%Auu(ind_fe(ind_if), ind_fe(ind_jf), iel) = elMat%Auu(ind_fe(ind_if), ind_fe(ind_jf), iel) + kmult
+               fAuu(i, :, jl, :) = fAuu(i, :, jl, :) + kmult
                IF (.NOT. isdir) THEN
-                  elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) = elMat%Aul(ind_fe(ind_if), ind_ff(ind_jf), iel) - kmult
+                  fAul(i, :, jl, :) = fAul(i, :, jl, :) - kmult
                END IF
             END DO
          END DO
       END IF
       !************* end stabilization terms************************
    END SUBROUTINE assemblyExtFacesContribution
+
+   !***************************************************
+   ! Face blocks of the element matrices. Every face Gauss point updates the same
+   ! entries, so they are copied to small contiguous buffers once per face (face_gather),
+   ! updated there by assemblyInt/ExtFacesContribution and copied back once (face_scatter).
+   ! Each entry sees exactly the same sequence of operations as when it was updated in place.
+   !***************************************************
+   SUBROUTINE face_gather(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
+      INTEGER*4, INTENT(IN)     :: iel, ind_fe(:), ind_ff(:), ind_fg(:)
+      REAL*8, INTENT(OUT)       :: fAuq(:, :), fAlq(:, :), fAul(:, :), fALL(:, :), fAuu(:, :), fAlu(:, :), fS(:), ffh(:)
+      INTEGER                   :: r, c
+      DO c = 1, SIZE(ind_fg)
+         DO r = 1, SIZE(ind_fe)
+            fAuq(r, c) = elMat%Auq(ind_fe(r), ind_fg(c), iel)
+            fAlq(r, c) = elMat%Alq(ind_ff(r), ind_fg(c), iel)
+         END DO
+      END DO
+      DO c = 1, SIZE(ind_fe)
+         DO r = 1, SIZE(ind_fe)
+            fAul(r, c) = elMat%Aul(ind_fe(r), ind_ff(c), iel)
+            fALL(r, c) = elMat%ALL(ind_ff(r), ind_ff(c), iel)
+            fAuu(r, c) = elMat%Auu(ind_fe(r), ind_fe(c), iel)
+            fAlu(r, c) = elMat%Alu(ind_ff(r), ind_fe(c), iel)
+         END DO
+      END DO
+      DO r = 1, SIZE(ind_fe)
+         fS(r) = elMat%S(ind_fe(r), iel)
+         ffh(r) = elMat%fh(ind_ff(r), iel)
+      END DO
+   END SUBROUTINE face_gather
+
+   SUBROUTINE face_scatter(iel, ind_fe, ind_ff, ind_fg, fAuq, fAlq, fAul, fALL, fAuu, fAlu, fS, ffh)
+      INTEGER*4, INTENT(IN)     :: iel, ind_fe(:), ind_ff(:), ind_fg(:)
+      REAL*8, INTENT(IN)        :: fAuq(:, :), fAlq(:, :), fAul(:, :), fALL(:, :), fAuu(:, :), fAlu(:, :), fS(:), ffh(:)
+      INTEGER                   :: r, c
+      DO c = 1, SIZE(ind_fg)
+         DO r = 1, SIZE(ind_fe)
+            elMat%Auq(ind_fe(r), ind_fg(c), iel) = fAuq(r, c)
+            elMat%Alq(ind_ff(r), ind_fg(c), iel) = fAlq(r, c)
+         END DO
+      END DO
+      DO c = 1, SIZE(ind_fe)
+         DO r = 1, SIZE(ind_fe)
+            elMat%Aul(ind_fe(r), ind_ff(c), iel) = fAul(r, c)
+            elMat%ALL(ind_ff(r), ind_ff(c), iel) = fALL(r, c)
+            elMat%Auu(ind_fe(r), ind_fe(c), iel) = fAuu(r, c)
+            elMat%Alu(ind_ff(r), ind_fe(c), iel) = fAlu(r, c)
+         END DO
+      END DO
+      DO r = 1, SIZE(ind_fe)
+         elMat%S(ind_fe(r), iel) = fS(r)
+         elMat%fh(ind_ff(r), iel) = ffh(r)
+      END DO
+   END SUBROUTINE face_scatter
 
    SUBROUTINE do_assembly(Auq, Auu, rhs, ind_ass, ind_asq, iel)
       REAL*8, INTENT(IN)        :: Auq(:, :, :), Auu(:, :, :), rhs(:, :)
