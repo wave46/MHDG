@@ -243,7 +243,7 @@
     part_source = 0.d0
     ener_source = 0.d0
     Zeff = 1.d0
-    Pohmic = 4.8d-14
+    Pohmic = legacy_pohmic_unset
     Tbg = 50.d0
     bcflags = [1,50,1,1,55,56,50,2,50,50] ! Tags 2 and 9 are Bohm walls.
     bohmth = 0.01d0

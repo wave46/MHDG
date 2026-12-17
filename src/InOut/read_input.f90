@@ -97,6 +97,7 @@ SUBROUTINE READ_input()
   INTEGER               :: nbCoils_rmp, parite, nbRow, nbCoils_ripple
 
   ! Neutral and Ohmic heating
+  REAL*8, PARAMETER     :: legacy_pohmic_unset = -HUGE(1.d0)
   LOGICAL               :: OhmicSrc, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion
   REAL*8                :: Zeff,Pohmic,diff_nn,diff_nn_min,neutralp_ti_supp_eV,Re,Re_pump,puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,cryopump_power,puff_slope
   CHARACTER(LEN=40)     :: neutral_flux_limiter_mode
@@ -843,7 +844,8 @@ SUBROUTINE READ_input()
   phys%sigma_source       = sigma_source
   phys%fluxg_trunc        = fluxg_trunc
   phys%Zeff               = Zeff
-  phys%Pohmic             = Pohmic
+  IF (Pohmic /= legacy_pohmic_unset .AND. MPIvar%glob_id == 0) WRITE(6,'(A)') &
+       'WARNING: Pohmic is obsolete and ignored. Set Zeff for Ohmic heating.'
   phys%Tbg                = Tbg
   phys%bcflags            = bcflags
   phys%bohmth             = bohmth

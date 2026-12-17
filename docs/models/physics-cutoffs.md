@@ -24,8 +24,21 @@ in their respective guides.
 
 ## Adopted Ohmic convention
 
-For prescribed current density and effective charge,
-$Q_\Omega=\eta(T_e)j_\phi^2$, with $\eta\propto Z_{\mathrm{eff}}T_e^{-3/2}$.
+Set `OhmicSrc = .true.` and supply `Zeff` or a [charge history](../inputs/controls.md).
+With $T_e$ in eV and $j_\phi$ in A/m², the heating rate in W/m³ is
+
+$$
+Q_\Omega=\eta_1 Z_{\mathrm{eff}}\,T_e^{-3/2} j_\phi^2,
+\qquad
+\eta_1=\frac{0.51\sqrt{m_e e}\ln\Lambda}{3(2\pi)^{3/2}\epsilon_0^2}
+\simeq 7.8972\times10^{-4}\ \Omega\,\mathrm{m}.
+$$
+
+The solver uses $\ln\Lambda=15$ and computes the normalized coefficient
+at startup and restart. Legacy `Pohmic` values are ignored with a warning.
+The value saved in `/simulation_parameters/physics/ohmic_coeff` is about
+`4.786e-14`, 0.29% below the former `4.8e-14`.
+
 The source switches off at **0.1 eV** and recovers the original law at **1 eV**.
 These are physical electron temperatures, converted once to thresholds on
 `U4/U1` using the run's reference temperature and `Mref`.

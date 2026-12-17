@@ -281,7 +281,7 @@ MODULE types
      REAL*8                    :: tie ! Temperature exchange coefficient between ions and electrons
      REAL*8                    :: Gmbohme ! gamma for Bohm boundary condition on electron energy:
      REAL*8                    :: Zeff    ! Plasma effective charge (>1.)
-     REAL*8                    :: Pohmic ! Ohmic heating power
+     REAL*8                    :: Pohmic ! Normalized Ohmic source coefficient for Jtor in A/m^2
      ! Coefficients for the vorticity equations
      REAL*8                    :: diff_vort
      REAL*8                    :: diff_pot

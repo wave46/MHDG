@@ -160,7 +160,6 @@
   sigma_source = 0.05
   fluxg_trunc = 0.2
   Zeff = 1.
-  Pohmic = 4.8e-14
   Tbg = 50
   bcflags(1:4) = 1 1 1 1
   bcflags(5) = 55

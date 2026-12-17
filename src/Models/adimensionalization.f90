@@ -25,6 +25,10 @@ SUBROUTINE adimensionalization()
   REAL*8, PARAMETER :: e = 1.60217662e-19    ! Electron charge [C]
   REAL*8, PARAMETER :: kB = 1.38064852e-23   ! Boltzmann constant [m^2*kg*s^-2*K^-1]
   REAL*8, PARAMETER :: eps0 = 8.85e-12       ! Permittivity of free space [F/m]
+#ifdef TEMPERATURE
+  ! Parallel resistivity [ohm m] at Te = 1 eV and Zeff = 1.
+  REAL*8, PARAMETER :: eta_1ev = 0.51d0*SQRT(me*e)*coulomb_logarithm/(3.d0*(2.d0*pi)**1.5d0*eps0**2)
+#endif
 
   ! Reference values
   REAL*8, PARAMETER :: L0 = 1.901e-3         ! Length scale [m]
@@ -103,7 +107,8 @@ SUBROUTINE adimensionalization()
   phys%c1 = 1.
   phys%c2 = 1.
   phys%dexbcoef = 1.
-
+  ! Retain the old metadata value for unscaled tests and isothermal models.
+  phys%Pohmic = 4.8d-14
 
   IF (switch%testcase < 10) THEN
      IF (MPIvar%glob_id .EQ. 0) THEN
@@ -172,6 +177,11 @@ SUBROUTINE adimensionalization()
   phys%k_max = phys%k_max/u0**2
 #endif
   ! additional heating coefficients
+#ifdef TEMPERATURE
+  ! Jtor stays in A/m^2. Normalize eta*Jtor^2 by the energy source scale
+  ! n0*mi*u0^2/t0. The source applies Zeff and (Te/Tev)^(-3/2) locally.
+  phys%Pohmic = eta_1ev*t0/(n0*mi*u0**2*Tev**1.5d0)
+#endif
   phys%heating_power = phys%heating_power*t0/n0/mi/u0**2/L0**3
   phys%heating_dr    = phys%heating_dr/L0
   phys%heating_dz    = phys%heating_dz/L0

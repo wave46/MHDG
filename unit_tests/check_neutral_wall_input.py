@@ -224,7 +224,7 @@ def check_defaults(executable, directory):
         "NUMER_LST": "newton_positivity_backtracking=.false.",
         "ADAPT_LST": "param_est=1,2, n_quant_ind=1, repair_initial_mesh=.false.",
         "TIME_LST": "dt0=100, nts=10",
-        "PHYS_LST": "epn=0, core_heat_conduction_mode='off', diff_n=20, diff_nn=300, bcflags(2)=1",
+        "PHYS_LST": "epn=0, core_heat_conduction_mode='off', diff_n=20, diff_nn=300, bcflags(2)=1, Pohmic=42",
     }.items():
         overrides = overrides.replace(f"&{group}", f"&{group} {values}\n")
     (directory / "param.txt").write_text(overrides)
@@ -233,6 +233,8 @@ def check_defaults(executable, directory):
     run = subprocess.run([executable, "--defaults"], cwd=directory, text=True, capture_output=True, timeout=15)
     if run.returncode or "NAMELIST DEFAULTS PASS" not in run.stdout:
         raise SystemExit(f"FAIL: namelist defaults\n{run.stdout}{run.stderr}")
+    if run.stdout.count("WARNING: Pohmic is obsolete and ignored") != 1:
+        raise SystemExit("FAIL: expected a warning only for the deck containing Pohmic")
 
     for mode, settings, expected in [
         (1, "", (100., 0., 12.)),

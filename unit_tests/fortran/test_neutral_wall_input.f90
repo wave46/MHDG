@@ -5,6 +5,7 @@ PROGRAM test_neutral_wall_input
   USE MPI_OMP, ONLY: MPIvar
   IMPLICIT NONE
   CHARACTER(LEN=16) :: argument
+  REAL*8 :: ohmic_coeff, eta_1ev
   INTEGER :: ierr
 
   CALL get_command_argument(1, argument)
@@ -27,6 +28,10 @@ PROGRAM test_neutral_wall_input
      STOP
   ENDIF
   IF (argument == '--defaults') THEN
+     ohmic_coeff = phys%Pohmic
+     eta_1ev = ohmic_coeff*simpar%refval_temperature**1.5d0 * &
+          simpar%refval_mass*simpar%refval_specenergydens/simpar%refval_time
+     IF (.NOT. (ABS(eta_1ev/7.89722265d-4 - 1.d0) < 1.d-6)) ERROR STOP 'Ohmic resistivity at 1 eV'
      IF (numer%newton_positivity_backtracking .OR. adapt%repair_initial_mesh) ERROR STOP 'explicit opt-out lost'
      IF (switch%neutral_perpendicular_diffusion .OR. switch%testcase /= 52) ERROR STOP 'switch override lost'
      IF (input%transport_model_path /= 'other.nml' .OR. SIZE(adapt%param_est) /= 2) ERROR STOP 'input override lost'
@@ -39,6 +44,7 @@ PROGRAM test_neutral_wall_input
      CALL chdir('defaults', ierr)
      IF (ierr /= 0) ERROR STOP 'missing defaults fixture'
      CALL read_input()
+     IF (phys%Pohmic /= ohmic_coeff) ERROR STOP 'Ohmic coefficient depends on legacy input'
      IF (.NOT. switch%neutral_perpendicular_diffusion .OR. switch%testcase /= 54) ERROR STOP 'switch defaults'
      IF (switch%RMP .OR. switch%Ripple .OR. .NOT. input%field_direction_from_element_flux) ERROR STOP 'field defaults'
      IF (input%transport_model_path /= 'transport_model.nml' .OR. &
