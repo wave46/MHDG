@@ -64,10 +64,10 @@ def main():
             if invalid_parameter:
                 passed = run.returncode != 0 and f"{invalid_parameter} must be nonnegative" in output
             else:
-                expected_div = overrides.get("max_divergence_refinements", 4)
-                expected_osc = overrides.get("max_oscillation_refinements", 10)
+                expected_div = overrides.get("max_divergence_refinements", 3)
+                expected_osc = overrides.get("max_oscillation_refinements", 4)
                 expected_neutral = "F" if overrides.get("check_neutral_positivity") == ".false." else "T"
-                expected_elements = overrides.get("max_elements", 0)
+                expected_elements = overrides.get("max_elements", 30000)
                 passed = (run.returncode == 0
                           and f"DIV_REFINEMENT_LIMIT {expected_div}\n" in output
                           and f"OSC_REFINEMENT_LIMIT {expected_osc}\n" in output

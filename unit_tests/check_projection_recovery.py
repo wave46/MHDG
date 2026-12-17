@@ -17,7 +17,7 @@ def main():
     templates = ["param_reference.txt", "param_initial.txt", "param_diffred.txt", "param_steady.txt"]
     template = (repository / "test/param_initial.txt").read_text()
     omitted = re.sub(rf"(?mi)^\s*{parameter}\s*=[^\n]*\n", "", template)
-    cases = [("omitted", omitted, 0.01)]
+    cases = [("omitted", omitted, 0.05)]
     cases.extend(("reference_" + name, (repository / "test" / name).read_text(), 0.03)
                  for name in templates)
     for name, value, expected in [("explicit", "0.03", 0.03), ("zero", "0", 0.0),

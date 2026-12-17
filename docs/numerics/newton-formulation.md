@@ -1,6 +1,6 @@
 # Absolute and incremental Newton formulations
 
-In `NUMER_LST`, `newton_formulation='absolute'` (default) or `'incremental'`
+In `NUMER_LST`, `newton_formulation='incremental'` (default) or `'absolute'`
 selects the linear unknown in the main `MHDG` driver. Incremental solves use
 the equations assembled by the selected model in 2D and in toroidal 3D.
 The manufactured-solution `Convergence` driver requires `absolute`.
@@ -101,8 +101,9 @@ The selected formulation is printed with numerical settings and saved as
 
 ## Backtracking for density and temperature positivity
 
-In 2D temperature models, set `newton_positivity_backtracking = .true.` in
-`NUMER_LST` to enable this check. Each Newton iteration
+2D temperature models enable positivity backtracking by default.
+Set `newton_positivity_backtracking = .false.` in `NUMER_LST` to disable it.
+Each Newton iteration
 tries its scheduled damping first. At every volume quadrature point, the trial
 must have finite plasma variables, positive plasma density, and positive ion
 and electron thermal energies. With `check_neutral_positivity = .true.` in
@@ -114,7 +115,7 @@ Newton direction on the same mesh. At the Newton iteration limit, legacy
 `time_init` and `diffred` runs can still write the last finite iterate
 for inspection or continuation, even when its neutral density is negative.
 
-`newton_backtrack_min` sets the absolute damping floor and defaults to 0.10.
+`newton_backtrack_min` sets the absolute damping floor and defaults to 0.01.
 It must be in (0, 1]. The solver tries the floor once if halving would cross
 it. A scheduled factor already below the floor gets one attempt at that factor.
 On success, one factor applies to the volume state, gradients and face trace.

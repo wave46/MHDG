@@ -122,7 +122,7 @@ def main():
                     "cap1": "align_mesh = .true.\n    alignment_max_stretch = 1",
                     "off": "align_mesh = .false.\n    alignment_max_stretch = 6"}
     gradient_sizing = "\n    gradient_spacing_ratio = 0.10\n    gradient_fields = 8"
-    mesh_options["gradient_aligned"] = "align_mesh = .true." + gradient_sizing
+    mesh_options["gradient_aligned"] = "align_mesh = .true.\n    alignment_max_stretch = 10" + gradient_sizing
     mesh_options["combined"] = mesh_options["gradient_aligned"]
     for mode in ("cap1", "off"):
         mesh_options[f"gradient_{mode}"] = mesh_options[mode] + gradient_sizing
@@ -222,7 +222,8 @@ def main():
                     geometry_size = 0.0125 if mode == "gradient_aligned" else 0.05
                     check_adaptive_size_bounds(scratch, [*launcher, str(executable), mode], environment, geometry_size)
                 if mode == "gradient_off" and not index:
-                    (scratch / "param.txt").write_text(params)
+                    invalid_params = params.replace("&ADAPT_LST", "&ADAPT_LST\n    gradient_spacing_ratio = 0", 1)
+                    (scratch / "param.txt").write_text(invalid_params)
                     invalid = subprocess.run([str(executable), mode], cwd=scratch, env=environment,
                                              capture_output=True, text=True, timeout=60)
                     assert invalid.returncode != 0

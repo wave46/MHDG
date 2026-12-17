@@ -61,7 +61,9 @@ derivative contributions to the current actuator value. Set its gains in
 
 The spelling `propotional` is part of the input format. Gains use dimensional
 density errors and seconds; choose their values for the actuator's units and
-scale. Omitted gains default to zero.
+scale. Puff feedback (`target_variable = 1` or `3`) defaults to $K_p=100$,
+$K_i=0$ and $K_d=12$. Recycling feedback (`target_variable = 2`) and XPR
+feedback default to zero gains. Set the gains for each actuator you want to use.
 
 ### Optional chord-density reporting
 
@@ -78,7 +80,9 @@ To enable the 2D report, add these settings to the existing blocks.
 /
 ```
 
-Replace the fictitious endpoints with a chord through your mesh. Reporting uses
+Omit `density_chord` for a horizontal chord at $Z=0$ from the global minimum
+to maximum mesh radius. Set the endpoints explicitly if the midplane misses
+the plasma or crosses a hole in the mesh inside the LCFS. Reporting uses
 `density_chord` independently of feedback's HDF5 chord. Different chords produce
 one warning when feedback loads its target. Reporting also works with balances off.
 

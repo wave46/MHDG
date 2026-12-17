@@ -8,6 +8,10 @@ Adaptive stepping responds to nonlinear-solve difficulty. It does not estimate
 temporal error or limit changes in equilibrium and sources; choose intervals
 and an upper bound that resolve the physics of interest.
 
+For a stationary cold start, an empty `TIME_LST` selects adaptive diffusion
+continuation with five BDF1 pseudo-steps, `dt0 = 1.e-4` s and `dt_min = 1.e-6` s.
+Supplying `dt0` alone retains legacy stepping in normalized units.
+
 ## Choosing and configuring a mode
 
 | `time_mode` | Numerical intervals | Failure reduction | Growth |
@@ -249,6 +253,8 @@ With `psdtime = .true.`, `steady = .false.` and a stationary equilibrium, set
 `time_mode = 'adaptive'` in `TIME_LST`. Use BDF1 (`tis = 1`), a positive
 `nts`, and `0 < dt_min <= dt0`. Set `dt_grow_on_easy = .true.` and `dt_max`
 to enable the same easy-step growth rule as physical adaptive stepping.
+In this mode, omitting `diffred` from `SWITCH_LST` selects an initial
+diffusion multiplier of 0.5.
 Set `newton_predictor = .true.` to extrapolate within a diffusion stage. Each new
 diffusion target, including a backed-off target, starts with fresh predictor history.
 

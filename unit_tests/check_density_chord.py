@@ -33,7 +33,7 @@ def check_report(output, integral, lcfs_average, reinitialized=False):
 
 with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
     root = Path(scratch)
-    for mode, expected in [("measure", None), ("reset", None), ("steady", None),
+    for mode, expected in [("measure", None), ("midplane", None), ("reset", None), ("steady", None),
                            ("different", None), ("same", None), ("reversed", None),
                            ("missing", None), ("partial", None),
                            ("miss", "does not cross"), ("coverage", "mesh does not cover")]:
@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
                 check_report(output, expected_values["full_integral_m-2"], 11.988,
                              reinitialized=mode == "reset")
                 np.testing.assert_allclose(d["endpoints_m"][...].reshape(-1),
-                                           [.5, -.25, .5, .25])
+                                           [.25, 0, .75, 0] if mode == "midplane" else [.5, -.25, .5, .25])
             if mode == "reset":
                 with h5py.File(root / "density_reset.h5") as stream:
                     assert "density_chord" not in stream, list(stream)
@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
     cases = [({}, "DENSITY_INPUT F"),
              ({"INPUT_LST": "density_chord=.5,-.25,.5,.25",
                "UTILS_LST": "line_integrated_density_diagnostics=.true."}, "DENSITY_INPUT T"),
-             ({"UTILS_LST": "line_integrated_density_diagnostics=.true."}, "requires density_chord"),
+             ({"UTILS_LST": "line_integrated_density_diagnostics=.true."}, "DENSITY_INPUT T"),
              ({"INPUT_LST": "density_chord=.5,-.25"}, "requires four finite"),
              ({"INPUT_LST": "density_chord=.5,0,.5,0"}, "endpoints must be distinct"),
              ({"INPUT_LST": "density_chord=.5,NaN,.5,1"}, "requires four finite")]

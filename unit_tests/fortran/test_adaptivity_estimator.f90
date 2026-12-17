@@ -58,8 +58,8 @@ PROGRAM test_adaptivity_estimator
   CALL check_gradient_sizing()
 #endif
   switch%axisym = .TRUE.
-  ALLOCATE(sol%u(n*5),sol%q(n*10),saved_gradient(n*10),adapt%param_est(4))
-  adapt%param_est = [1,2,7,8]
+  ALLOCATE(sol%u(n*5),sol%q(n*10),saved_gradient(n*10))
+  adapt%param_est = default_adapt_fields
   adapt%tol_est = 0.05d0
   coefficients = [1.d0,0.2d0,25.02d0,20.d0,0.01d0]
   gradient = 8.d0*coefficients
@@ -243,7 +243,7 @@ CONTAINS
     sol%q_conv(1::10) = 1.d6*phys%lscale
     CALL calculate_mesh_targets(4,cell_width,shape,base_width,estimator_width)
     CALL vertex_target_widths(cell_width,Mesh%T(:,1:3),width,base_width)
-    IF (ANY(width(:3)/=5.d-5)) ERROR STOP 'steep gradient reaches the default minimum width'
+    IF (ANY(width(:3)/=default_mesh_size_min)) ERROR STOP 'steep gradient reaches the default minimum width'
 
     ! A marked cell limits its shared corners, leaving the far vertex free to coarsen.
     corners(1,:) = [1,2,3]

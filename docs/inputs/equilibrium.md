@@ -14,8 +14,8 @@ rules described here do not apply to them.
 
 ## Configuration
 
-For an experimental-equilibrium case using a rectangular grid, set the following
-entries in the existing `INPUT_LST` block of `param.txt`:
+The default `testcase = 54` uses the experimental equilibrium. For a
+rectangular grid, configure `INPUT_LST` in `param.txt` as follows.
 
 ```fortran
 &INPUT_LST
@@ -118,13 +118,13 @@ the number of added triangles and the final field discrepancy.
 ### Checking the initial mesh
 
 With `field_direction_from_element_flux = .true.`, MHDG checks the initial
-or restart mesh even with adaptivity off. By default, a poloidal-field error
-above 5% prints a warning and the run continues. An invalid mapping, invalid
-field or physically impossible poloidal fraction stops the run before assembly.
+or restart mesh even with adaptivity off. In temperature models, a poloidal-field
+error above 5% triggers one startup repair by default. Supply the matching
+Gmsh geometry in `geometry_path`. A failed repair stops the run.
 
-To allow one-time repair, set `repair_initial_mesh = .true.` in `ADAPT_LST`
-and point `geometry_path` to the matching Gmsh geometry. If repair fails, the
-run stops. Use `readMeshFromSol = .true.` to resume from a repaired checkpoint.
+Set `repair_initial_mesh = .false.` in `ADAPT_LST` to continue with a warning
+for a large interpolation error. An invalid mapping, invalid field or
+physically impossible poloidal fraction still stops the run. Use `readMeshFromSol = .true.` to resume from a repaired checkpoint.
 
 ## Single-file HDF5 format
 

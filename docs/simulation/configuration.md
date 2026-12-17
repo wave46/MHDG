@@ -44,13 +44,25 @@ The main blocks used in this guide are:
 Paths are relative to the working directory unless absolute. Create the
 output directory selected by `save_folder`; retain its trailing `/`.
 
+The startup defaults for `diff_n`, `diff_u`, `diff_e`, `diff_ee` and
+`diff_vort` are 20 m²/s. These artificial diffusivities help initialize the
+plasma. Use [diffusion continuation](time-stepping.md#adaptive-diffusion-continuation)
+to reach the intended transport before interpreting the solution.
+
 ## Prepare geometry and physical inputs
 
 Prepare a Gmsh geometry describing the wall and the boundary regions used
 for puffing, pumping and other boundary conditions, then generate the mesh.
 Mesh and `.geo` files can be stored anywhere: supply the mesh path on the
 command line and set `geometry_path` in `ADAPT_LST` to the corresponding
-geometry when using mesh adaptivity.
+geometry when using mesh adaptivity (default `geometry.geo`).
+
+In `PHYS_LST`, `bcflags(1:10)` defaults to `1,50,1,1,55,56,50,2,50,50`.
+These indices are solver boundary flags. The Gmsh reader maps physical
+group 2 (`OUT`) to solver flag 9. Flags 5 and 6 select the pump and puff.
+
+For ripple, set `R0` in `GEOM_LST` to the actual coil centre radius in
+metres. An incorrect radius can place the coil inside the plasma mesh.
 
 Create `res/` inside the working directory used for the run:
 
@@ -375,8 +387,9 @@ if the module leaves `METIS_HOME` unset.
 
 ## Linear-solver selection
 
-The selected solver must be available in the executable's build. For PETSc
-with a direct MUMPS factorization, set entries in `LSSOLV_LST`:
+If you omit `sollib` in `LSSOLV_LST`, the solver uses PaStiX (1) when
+available, then PETSc (3), then PSBLAS (2). You can select any library
+included in the build. This example uses PETSc with direct MUMPS factorization.
 
 ```fortran
   sollib = 3
@@ -461,13 +474,17 @@ balance interpretation, saved setting and restart behavior.
 
 ## Optional neutral limiter and balance reporting
 
+In `PHYS_LST`, the neutral diffusion bounds default to `diff_nn_min = 1`
+and `diff_nn = 2e8` m²/s. Setting only `diff_nn` gives a lower bound of
+`10 * diff_n`.
+
 The neutral flux limiter is selected in `PHYS_LST`:
 
 | Entry | Meaning |
 | --- | --- |
-| `neutral_flux_limiter_mode` | `'off'` (default) or `'lagged_flux_limiter'` |
+| `neutral_flux_limiter_mode` | `'lagged_flux_limiter'` (default for thermal neutrals) or `'off'` |
 | `neutral_flux_limiter_tn_source` | `'ti'` (default), using local ion temperature, or `'fixed'` |
-| `neutral_flux_limiter_tn_eV` | Temperature for the free-streaming flux cap in eV. In `'ti'` it sets a lower bound on the local regularized ion temperature used by the cap (default 0). In `'fixed'` it sets the cap temperature directly and must be positive. |
+| `neutral_flux_limiter_tn_eV` | Temperature for the free-streaming flux cap in eV. In `'ti'` it sets a lower bound on the local regularized ion temperature used by the cap (default 5 eV). In `'fixed'` it sets the cap temperature directly and must be positive. |
 | `neutral_flux_limiter_eps` | Nonnegative flux regularization in m⁻² s⁻¹ |
 | `neutral_flux_limiter_fs_flux_min` | Nonnegative minimum cap flux in m⁻² s⁻¹ |
 
@@ -482,7 +499,7 @@ including every prism in 3D. This setting also works with the limiter off.
 Existing decks can use `neutral_flux_limiter_save_2d` as an alias. If both
 keys are present, either true value enables the output.
 
-`balance_diagnostics_mode` in `UTILS_LST` defaults to `'off'`:
+Supported models default to `balance_diagnostics_mode = 'summary'` in `UTILS_LST`.
 
 | Mode | Report |
 | --- | --- |
@@ -517,8 +534,9 @@ the independent BC residual can then have incomplete boundary coverage.
 Set `printint = 0` to keep enabled diagnostics in HDF5 without the terminal tables.
 
 `line_integrated_density_diagnostics = .true.` in `UTILS_LST` adds chord-density
-reporting at the same Newton assembly point as balance diagnostics, also when balances are off. Supply
-`density_chord = R1,Z1,R2,Z2` in metres in `INPUT_LST`; reporting defaults off.
+reporting at the same Newton assembly point as balance diagnostics, also when balances are off.
+The default chord spans the mesh at $Z=0$. To override it, set
+`density_chord = R1,Z1,R2,Z2` in metres in `INPUT_LST`. Reporting defaults off.
 `density_chord` controls reporting only; feedback retains its HDF5 chord.
 Different chords produce a one-time warning when the feedback curve loads.
 See [chord-density reporting](../inputs/controls.md#optional-chord-density-reporting)

@@ -56,8 +56,8 @@ also prints per-equation columns: `U RMS`, `Q RMS`, `trace RMS`, `U peak`,
 `Q peak`, `trace peak`. Here `U` means conservation and `Q` means the gradient relation.
 `dotiming` adds the maximum-rank residual evaluation time in seconds.
 
-The residual monitor owns `residual_diagnostics_mode`: `off` (default),
-`summary`, or `equations`. Balance diagnostics has its own independent mode.
+In MHDG, `residual_diagnostics_mode` defaults to `summary`. Select `equations`
+for detail or `off` for silent operation. Balance reporting is independent.
 With residual reporting off, `update` skips residual evaluation; `residual` and
 `both` still evaluate silently. When $r_0=0$, the absolute tolerance governs.
 

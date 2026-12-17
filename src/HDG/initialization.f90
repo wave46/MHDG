@@ -75,10 +75,7 @@ CONTAINS
     INTEGER, ALLOCATABLE, INTENT(INOUT) :: fields(:)
     INTEGER :: i
 
-    IF (SIZE(fields)==0) THEN
-       fields = [7,8] ! Ti, Te and neutral density when present
-       IF (phys%idx_rhon_pv>0) fields = [fields,phys%idx_rhon_pv]
-    ENDIF
+    IF (SIZE(fields)==0) fields = default_adapt_fields
     IF (ANY(fields<1) .OR. ANY(fields>phys%npv)) ERROR STOP 'Unknown gradient_fields entry for this model'
     DO i=2,SIZE(fields)
        IF (ANY(fields(:i-1)==fields(i))) ERROR STOP 'Duplicate gradient_fields entry'

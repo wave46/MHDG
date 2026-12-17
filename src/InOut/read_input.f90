@@ -85,7 +85,7 @@ SUBROUTINE READ_input()
 
   ! Info for input and output
   CHARACTER(len = 1000) :: field_path, jtor_path,save_folder, geometry_path,puff_path, target_density_path,target_density_xpr_path, zeff_path
-  CHARACTER(len = 1000) :: transport_model_path = 'transport_model.nml', impurity_model_path = 'impurity_model.nml'
+  CHARACTER(len = 1000) :: transport_model_path, impurity_model_path
   INTEGER               :: field_dimensions(3), jtor_dimensions(1:2),puff_dimension, target_density_dimension,target_density_xpr_dimension, zeff_dimension
   LOGICAL               :: field_from_grid, compute_from_flux, field_direction_from_element_flux, divide_by_2pi
 
@@ -109,8 +109,7 @@ SUBROUTINE READ_input()
   REAL*8, PARAMETER     :: density_chord_unset = -HUGE(1.d0)
   REAL*8                :: neutral_flux_limiter_tn_eV,neutral_flux_limiter_eps
   REAL*8                :: neutral_flux_limiter_fs_fraction,neutral_flux_limiter_fs_flux_min
-  REAL*8, PARAMETER     :: diff_nn_min_unset = -HUGE(1.d0)
-  REAL*8, PARAMETER     :: Re_n_pump_unset = -HUGE(1.d0)
+  REAL*8, PARAMETER     :: neutral_diffusion_unset = -HUGE(1.d0)
   REAL*8                :: Re_n, Re_n_pump
   REAL*8                :: feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr
 #ifdef KEQUATION
@@ -189,147 +188,10 @@ SUBROUTINE READ_input()
   ALLOCATE(param_est(1000))
   ALLOCATE(n_quant_ind(1000))
   ALLOCATE(gradient_fields(SIZE(n_quant_ind)))
-  param_est = -1
-  n_quant_ind = -1
-  max_divergence_refinements = 4
-  max_elements = 0
-  max_boundary_repairs = default_max_boundary_repairs
-  mesh_size_min = default_mesh_size_min
-  mesh_size_max = default_mesh_size_max
-  evaluator = 0
-  gradient_spacing_ratio = 0.d0
-  gradient_fields = 0
-  align_mesh = .FALSE.
-  alignment_max_stretch = 10.d0
-  velocity_local_sound = .FALSE.
-  limit_transfer = .FALSE.
-  repair_initial_mesh = .FALSE.
-  geometry_path = ''
-  newton_positivity_backtracking = .FALSE.
-  newton_backtrack_min = 0.1d0
-  projection_recovery_distance_ratio = 1.d-2 ! Preserve the historical limit when omitted.
-  max_oscillation_refinements = 10
-  check_neutral_positivity = .TRUE.
-  compute_from_flux = .TRUE.
-  field_direction_from_element_flux = .TRUE.
-  divide_by_2pi = .FALSE.
-  external_heating = .FALSE.
-  external_heating_from_grid = .FALSE.
-  external_heating_path = ''
-  impurity_radiation = .FALSE.
-  import_diffusion_1D = .FALSE.
-  diffusion_1D_path = ''
-  jtor_path = ''
-  puff_path = ''
-  target_density_path = ''
-  target_density_xpr_path = ''
-  zeff_path = ''
-  target_variable = 0
-  feedback_propotional_gain = 0.d0
-  feedback_integral_gain = 0.d0
-  feedback_derivative_gain = 0.d0
-  feedback_propotional_gain_xpr = 0.d0
-  feedback_integral_gain_xpr = 0.d0
-  feedback_derivative_gain_xpr = 0.d0
-  density_chord = density_chord_unset
-  line_integrated_density_diagnostics = .FALSE.
+  CALL set_namelist_defaults()
   CALL reset_density_diagnostics()
-  field_dimensions = 0
-  jtor_dimensions = 0
-  puff_dimension = 0
-  target_density_dimension = 0
-  target_density_xpr_dimension = 0
-  zeff_dimension = 0
-  tau = 1.d0
-  stab = 0 ! Require an explicit stabilization choice in NUMER_LST.
-  bcflags = 0
-  bohmtypebc = 0 ! Compatibility input; alternative Bohm assemblers are retired.
-  saveTau = .FALSE. ! Compatibility input; Gauss-point text dumps are retired.
-  saveNR = .FALSE.
-  saveNR_debug = .FALSE.
-  transport_1d = .FALSE.
-  ! Retired density-limiter inputs, accepted for old parameter files.
-  limrho = 0
-  minrho = 0.d0
-  so_coe = 0.d0
-  df_coe = 0.d0
-  ! Accepted for compatibility with inputs predating removal of BC 6.
-  part_source = 0.d0
-  ener_source = 0.d0
-  diffred = 1.d0
-  diffred_min_decrement = time_input_unset
-  diffmin = 0.d0 ! Compatibility input; the case-86 diffusion floor is retired.
-  diff_nn_min = diff_nn_min_unset
-  recycle_plasma_diffusion = .FALSE.
-  apply_trim = .FALSE.
-  bohm_density_thresh = 0.01d0
-  bohm_momentum_always_include_diffusion = .TRUE.
-  Re_n = 1.d0
-  Re_n_pump = Re_n_pump_unset
-  neutralp_lambda = 0.d0
-  neutralp_ti_supp_eV = 1.d-6
-  ionization_ion_energy_fraction = 0.d0
-  heating_power = 0.d0
-  heating_dr = 0.d0
-  heating_dz = 0.d0
-  heating_sigmar = 0.d0
-  heating_sigmaz = 0.d0
-  heating_equation = 3
-  heating_ion_fraction = heating_ion_fraction_unset
-  neutral_perpendicular_diffusion = .FALSE.
-  neutral_wall_sources_in_elements = .FALSE.
-  ! Defaults for legacy decks that predate the parallel heat-flux controls.
-  flux_limiter = .FALSE.
-  c_fli = 1.d5
-  c_fle = 1.d5
-  T_fluxlim_maxi = 50.d0
-  T_fluxlim_maxe = 50.d0
-  core_heat_conduction_mode = 'off'
-  neutral_flux_limiter_mode = 'off'
-  neutral_flux_limiter_save_diagnostics = .FALSE.
-  neutral_flux_limiter_save_2d = .FALSE.
-  neutral_flux_limiter_tn_source = 'ti'
-  neutral_flux_limiter_tn_eV = 0.d0
-  neutral_flux_limiter_eps = 0.d0
-  neutral_flux_limiter_fs_fraction = 1.d0
-  neutral_flux_limiter_fs_flux_min = 0.d0
-  balance_diagnostics_mode = 'off'
-  residual_diagnostics_mode = 'off'
-  newton_convergence = 'update'
-  newton_formulation = 'absolute'
-  residual_atol=1.d-6;residual_rtol=1.d-4;residual_scales=1.d0
-  petsc_factor_solver = ''
-  coo_assembly = .TRUE.
-  dd_metis = .TRUE.
-  igz = .TRUE.
-  gmresres = 30
-  mglevels = 1
-  mgtypeform = 1
-  mgcycletype = 1
-  ME = .FALSE.
-  diff_reverse_Ip = .FALSE.
-  puff_slope = 0.d0 ! Accepted only for old namelist compatibility.
-  dt0 = 0.d0
-  nts = 0
-  tsw = 0
-  tis = 1
-  tfi = time_input_unset
-  t_final = time_input_unset
-  t_start = 0.d0
-  time_mode = 'legacy'
-  time_units = 'normalized'
-  dt_reduce_on_failure = .FALSE.
-  dt_grow_on_easy = .FALSE.
-  newton_predictor = .FALSE.
-  newton_predictor_rate_limit = 0.35d0
-  dt_min = 0.d0
-  dt_max = 0.d0
-  dt_growth_factor = 1.2d0
-  dt_growth_easy_steps = 2
 
-  ! Reading the file
   uinput = 100
-  diagsource = 0.
   OPEN (uinput, file='param.txt', status='unknown')
   READ (uinput, SWITCH_LST)
   READ (uinput, INPUT_LST)
@@ -354,10 +216,26 @@ SUBROUTINE READ_input()
   READ (uinput, GEOM_LST)
   READ (uinput, MAGN_LST)
   READ (uinput, TIME_LST)
+  ! Modes 1 and 3 control a particle rate. Mode 2 controls a recycling fraction.
+  IF (target_variable == 1 .OR. target_variable == 3) THEN
+     feedback_propotional_gain = 100.d0
+     feedback_derivative_gain = 12.d0
+  ENDIF
+#if defined(TEMPERATURE) && !defined(TOR3D)
+  IF (field_from_grid .AND. ((testcase >= 50 .AND. testcase <= 59) .OR. testcase == 85)) &
+       core_heat_conduction_mode = 'mean_free_path'
+#endif
   READ (uinput, PHYS_LST)
+#ifndef TEMPERATURE
+  IF (logrho) balance_diagnostics_mode = 'off'
+#endif
+#ifdef TOR3D
+  IF (testcase < 10) residual_diagnostics_mode = 'off' ! Manufactured Convergence driver
+#endif
   READ (uinput, UTILS_LST)
   READ (uinput, LSSOLV_LST)
   CALL read_prescribed_state_input(uinput, bcflags)
+  CALL resolve_time_defaults()
   CLOSE (uinput)
 
   IF (testcase == 85) THEN
@@ -401,6 +279,7 @@ SUBROUTINE READ_input()
   ENDIF
 
   adaptive_continuation = time_mode == 'adaptive' .AND. psdtime
+  IF (diffred == time_input_unset) diffred = MERGE(0.5d0, 1.d0, adaptive_continuation)
   CALL configure_time_input()
   IF (time_mode /= 'legacy' .AND. .NOT.adaptive_continuation .AND. (target_variable < 0 .OR. target_variable > 3)) THEN
      IF (MPIvar%glob_id == 0) WRITE(6,*) 'Physical-time target_variable must be 0, 1, 2 or 3'
@@ -492,7 +371,6 @@ SUBROUTINE READ_input()
      ENDIF
   ENDIF
 
-  IF (Re_n_pump == Re_n_pump_unset) Re_n_pump = Re_n
   valid_wall_recycling = ieee_is_finite(Re_n)
   IF (valid_wall_recycling) valid_wall_recycling = Re_n >= 0.d0 .AND. Re_n <= 1.d0
   IF (.NOT. valid_wall_recycling) THEN
@@ -512,14 +390,22 @@ SUBROUTINE READ_input()
   ENDIF
 #endif
 
-  IF (diff_nn_min <= diff_nn_min_unset) diff_nn_min = 10.d0*diff_n
+  ! Preserve the legacy floor when the deck supplies only the upper bound.
+  IF (diff_nn == neutral_diffusion_unset) THEN
+     diff_nn = 2.d8
+     IF (diff_nn_min == neutral_diffusion_unset) diff_nn_min = 1.d0
+  ELSEIF (diff_nn_min == neutral_diffusion_unset) THEN
+     diff_nn_min = 10.d0*diff_n
+  ENDIF
+  IF (.NOT. ieee_is_finite(diff_nn) .OR. .NOT. ieee_is_finite(diff_nn_min)) &
+       ERROR STOP 'diff_nn and diff_nn_min must be finite'
   IF (diff_nn_min < 0.d0) THEN
      PRINT *, 'diff_nn_min must be non-negative: ', diff_nn_min
-     STOP
+     STOP 1
   ENDIF
   IF (diff_nn_min > diff_nn) THEN
      PRINT *, 'diff_nn_min must not exceed diff_nn: ', diff_nn_min, diff_nn
-     STOP
+     STOP 1
   ENDIF
   IF (neutralp_ti_supp_eV < 0.d0) THEN
      PRINT *, 'neutralp_ti_supp_eV must be non-negative: ', neutralp_ti_supp_eV
@@ -624,10 +510,6 @@ SUBROUTINE READ_input()
         PRINT *, 'density_chord endpoints must be distinct'
         STOP 1
      ENDIF
-  ENDIF
-  IF (line_integrated_density_diagnostics .AND. ALL(density_chord == density_chord_unset)) THEN
-     PRINT *, 'line_integrated_density_diagnostics requires density_chord in INPUT_LST'
-     STOP 1
   ENDIF
   IF (line_integrated_density_diagnostics) THEN
 #ifdef TOR3D
@@ -841,15 +723,18 @@ SUBROUTINE READ_input()
   adapt%repair_initial_mesh = repair_initial_mesh
   adapt%projection_recovery_distance_ratio = projection_recovery_distance_ratio
   adapt%shockcp_adapt     = shockcp_adapt
+#ifdef TEMPERATURE
+  ! Resolve list defaults after the read so shorter user lists have no inherited tail.
+  IF (ALL(param_est == -1)) param_est(1:SIZE(default_adapt_fields)) = default_adapt_fields
+  IF (ALL(n_quant_ind == -1)) n_quant_ind(1:SIZE(default_adapt_fields)) = default_adapt_fields
+#endif
   num_param_est        = COUNT(param_est /= -1)
-  ALLOCATE(adapt%param_est(num_param_est))
   adapt%param_est         = param_est(1:num_param_est)
   adapt%evaluator         = evaluator
   adapt%difference        = difference
   adapt%thr_ind           = thr_ind
   adapt%quant_ind         = quant_ind
   num_n_quant_ind    = COUNT(n_quant_ind /= -1)
-  ALLOCATE(adapt%n_quant_ind(num_n_quant_ind))
   adapt%n_quant_ind       = n_quant_ind(1:num_n_quant_ind)
   adapt%tol_est           = tol_est
   adapt%time_adapt        = time_adapt
@@ -1387,6 +1272,8 @@ SUBROUTINE READ_input()
   END IF
 
 CONTAINS
+
+#include "namelist_defaults.inc"
 
   SUBROUTINE configure_time_input()
     SELECT CASE (time_mode)

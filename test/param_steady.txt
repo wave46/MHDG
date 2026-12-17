@@ -131,7 +131,7 @@
     evaluator		= 3		! 0 estimator + indicator, 1 indicator, 2 estimator, 3 gradient + indicator, 4 gradient + estimator + indicator
     gradient_spacing_ratio = 0.15  ! eta in h_short = p*eta*L for evaluator 3 or 4
     gradient_fields = 1, 7, 8, 11  ! Plasma density, Ti, Te and neutral density; omit 11 for models without neutrals
-    param_est = 1, 2, 7, 8             ! Fields used by the estimator in modes 0, 2 and 4
+    param_est = 1, 7, 8, 11            ! Estimator in modes 0, 2 and 4. Omit 11 without neutrals.
     thr_ind		= 1e-5		! Catch oscillations if higher than this value (indicator)
     quant_ind		= 1		! 1,2,3 (physical variable(s), gradient of variable(s), both)
     n_quant_ind = 1, 7, 8, 11          ! Fields used by the oscillation indicator; omit 11 for models without neutrals
@@ -159,7 +159,7 @@
     repair_initial_mesh = .false. ! Allow one startup field repair with matching geometry_path
     limit_transfer = .true.  ! Correct transfer undershoots while preserving element means (2D temperature models)
     projection_recovery_distance_ratio = 0.03 ! Nearest-point gap / shortest old corner edge (dimensionless)
-                                        ! Omitted: 0.01 (legacy); 0 disables off-mesh recovery.
+                                        ! Defaults to 0.05. Set to 0 to disable off-mesh recovery.
                                         ! Closest-point interpolation across small geometry gaps; not conservative remapping.
 /
 
@@ -176,6 +176,7 @@
     parite              = -1          ! parite RMP (for 2 row, -1 even parite, 1 odd)
     nbRow               = 2           ! number of rows (1,2 or 3) of RMP coils, default is 2
     ! ****** Ripple ******
+    ! Set R0 in GEOM_LST to the actual coil centre radius [m] before enabling ripple.
     amp_Ripple          = 5.e-4     ! amplitude Ripple
     nbCoils_Ripple      = 18        ! number coils Ripple (full torus)
     triang              = 0.0       ! triangularity (0: None)
@@ -184,7 +185,7 @@
 
 
 &TIME_LST
-    ! Omitted time_mode keeps the existing steady/pseudo-time or legacy nts-based workflow.
+    ! With dt0 supplied, omitting time_mode keeps legacy stepping.
     dt0 = 3e9                          ! Initial step in normalized solver units by default
     nts = 10                           ! Legacy numerical-step limit; not a limit for physical time modes
     tis = 1                            ! BDF1; required by fixed, prescribed and adaptive physical modes
@@ -228,7 +229,7 @@
     Re                  = 0.998     ! Recycling coefficient 0.997
     Re_pump             = 0.95     ! Recycling coefficient in the pump region
     Re_n                = 1.d0    ! Neutral recycling coefficient [0,1]; 1 disables absorption
-    Re_n_pump           = 1.d0    ! Neutral recycling coefficient in the pump region [0,1]; inherits Re_n if omitted
+    Re_n_pump           = 1.d0    ! Pump neutral recycling [0,1]. Defaults to 0.95 for thermal neutrals.
     recycle_plasma_diffusion = .false. ! Default: recycle Bohm convection/pinch only; .true. restores legacy ion diffusion
     apply_trim          = .false.  ! if apply or not trim reflection coefficient RN*Re or RN*Re_pump
     puff                = 4e20 ! puff coefficient (particles per second in the whole puff area)
@@ -285,8 +286,8 @@
     core_heat_conduction_mode = 'off' ! off, neoclassical or mean_free_path
     c_fli               = 1e5            ! Ion free-streaming fraction on open field lines
     c_fle               = 2e-1            ! Electron free-streaming fraction on open field lines
-    T_fluxlim_maxi      = 50.              ! Parallel-conductivity temperature ceiling [eV]
-    T_fluxlim_maxe      = 50.              ! Parallel-conductivity temperature ceiling [eV]
+    T_fluxlim_maxi      = 150e3            ! Parallel-conductivity temperature ceiling [eV]
+    T_fluxlim_maxe      = 150e3            ! Parallel-conductivity temperature ceiling [eV]
     ! **** Non isothermal exponential
     epn                 = 2.5           ! exponential of the parallel diffusion for the temperature
     ! ***** Coefficients for the vorticity model

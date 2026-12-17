@@ -6,7 +6,7 @@ TOR3D (other models use model-specific selectors):
 | Value | Coefficients |
 |---|---|
 | 1 | Prescribed per-equation values from `tau(:)` |
-| 2 | Automatic convection and diffusion coefficients |
+| 2 (default) | Automatic convection and diffusion coefficients |
 
 Automatic stabilization combines the convective spectral radius,
 perpendicular diffusion and parallel thermal conduction. For each energy equation,

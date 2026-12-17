@@ -171,6 +171,8 @@ PROGRAM test_divergence_refinement
   Mesh_prec%Nelems = 1
   Mesh_prec%Nnodes = 3
   Mesh_prec%Nnodesperelem = 3
+  ! The production history allocation follows the already projected volume state.
+  ALLOCATE(sol%u(SIZE(expected,1)))
   ALLOCATE(Mesh%X(4,2),Mesh%T(2,3),Mesh_prec%X(3,2),Mesh_prec%T(1,3),sol%u0(6,3))
   CALL create_reference_element(refElPol,2,1,verbose=0)
   Mesh_prec%X(:,1) = 2.d0+0.2d0*MPIvar%glob_id+0.05d0*(refElPol%coord2D(:,1)+1.d0)
@@ -279,6 +281,7 @@ PROGRAM test_divergence_refinement
   IF (MAXVAL(ABS(sol%u0(:,1)-expected(:,1))) > 1.d-10 .OR. ANY(sol%u0(:,2:3) /= 0.d0)) &
     ERROR STOP 'default projection behavior changed'
   IF (time%bdf_start_step /= time%ik-1) ERROR STOP 'single-state projection retained BDF order'
+  DEALLOCATE(sol%u)
   CALL free_reference_element_pol(refElPol)
   CALL check_transfer_reuse()
   CALL check_mesh_copy_lifetime()

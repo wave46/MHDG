@@ -89,11 +89,10 @@ r_g=\begin{cases}1,&\texttt{bohm\_momentum\_always\_include\_diffusion=true},\\
 p_F,&\texttt{false}.\end{cases}
 ```
 
-$g_2$ is the full normal diffusive momentum flux. `bohm_momentum_always_include_diffusion` defaults
-to `true`: full diffusion remains in all branches and can offset the target
-velocity. The imposed branch is then a mixed condition. This changes the
-boundary equation, not just the Newton iteration: on the fully imposed
-branch,
+$g_2$ is the full normal diffusive momentum flux. By default,
+`bohm_momentum_always_include_diffusion = .false.` weights this flux by $p_F$.
+Setting it to `.true.` retains full diffusion in every branch and gives
+a mixed condition on the fully imposed branch,
 
 ```math
 M=\beta A-\frac{s_ng_2}{\tau_{22}\widehat U_1c_s}.
@@ -117,8 +116,6 @@ applies to isothermal Bohm faces.
 
 Even in the transition, angle and energy reduce the imposed target; they do
 not prescribe a larger Mach.
-For the default retained-diffusion mode, the same $-g_2$ appears in every
-case above. In the optional suppressed mode its multiplier is the $p_F$ column.
 This is a numerical wall regularization,
 not a kinetic sheath model. Energy sheath conditions and recycling retain
 their existing flux laws.

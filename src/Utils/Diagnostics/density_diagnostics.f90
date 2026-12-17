@@ -8,7 +8,7 @@ MODULE density_diagnostics_module
   USE HDF5_io_module
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: measure_density_chord, report_density_diagnostics, save_density_diagnostics
+  PUBLIC :: diagnostic_chord, measure_density_chord, report_density_diagnostics, save_density_diagnostics
   PUBLIC :: reset_density_diagnostics, density_diagnostics_available
 #ifdef TOR3D
   PUBLIC :: measure_feedback_chord_3d
@@ -37,6 +37,13 @@ CONTAINS
     IF (MPIvar%glob_id == 0) WRITE(6,'(2A)') 'Density chord: ', message
     STOP 1
   END SUBROUTINE density_error
+
+  ! An omitted diagnostic chord follows the global mesh bounds, including after remeshing.
+  FUNCTION diagnostic_chord() RESULT(chord)
+    REAL*8 :: chord(4)
+    chord = input%density_chord
+    IF (ALL(chord == 0.d0)) chord = [Mesh%xmin, 0.d0, Mesh%xmax, 0.d0]*phys%lscale
+  END FUNCTION diagnostic_chord
 
   ! Geometric lengths; full integral uses the feedback's sampling convention.
   SUBROUTINE measure_density_chord(chord, full, mesh_length, lcfs_length)
@@ -281,7 +288,7 @@ CONTAINS
   ! is intentionally not recomputed from the later HDF5 solution fields.
   SUBROUTINE report_density_diagnostics()
     IF (.NOT. utils%line_integrated_density_diagnostics) RETURN
-    snapshot%chord = input%density_chord
+    snapshot%chord = diagnostic_chord()
     CALL measure_density_chord(snapshot%chord,snapshot%full_integral,snapshot%mesh_length,snapshot%lcfs_length)
     snapshot%measurement_time = time%t*simpar%refval_time
     density_diagnostics_available = .TRUE.

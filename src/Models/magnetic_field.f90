@@ -2334,6 +2334,7 @@ SUBROUTINE open_control_series(path, dataset, file_id, n)
 END SUBROUTINE open_control_series
 
 SUBROUTINE read_control_curve(curve, path, dataset)
+   USE density_diagnostics_module, ONLY: diagnostic_chord
    TYPE(control_curve_t), INTENT(INOUT) :: curve
    CHARACTER(LEN=*), INTENT(IN) :: path, dataset
    INTEGER(HID_T) :: file_id
@@ -2341,7 +2342,7 @@ SUBROUTINE read_control_curve(curve, path, dataset)
 #ifdef TOR3D
    LOGICAL :: has_phi
 #endif
-   REAL*8 :: feedback_chord(4)
+   REAL*8 :: feedback_chord(4), report_chord(4)
    CHARACTER(LEN=7), PARAMETER :: chord_names(4) = &
         [CHARACTER(LEN=7) :: 'x_lower', 'x_upper', 'y_lower', 'y_upper']
 
@@ -2384,8 +2385,9 @@ SUBROUTINE read_control_curve(curve, path, dataset)
        switch%target_variable /= 0) THEN
       feedback_chord = curve%chord([1,3,2,4]) ! R1,Z1,R2,Z2, as in the diagnostic input
       ! Reversed endpoints describe the same chord. Each measurement keeps its own.
-      IF (MIN(MAXVAL(ABS(feedback_chord-input%density_chord)), &
-              MAXVAL(ABS(feedback_chord-input%density_chord([3,4,1,2])))) > &
+      report_chord = diagnostic_chord()
+      IF (MIN(MAXVAL(ABS(feedback_chord-report_chord)), &
+              MAXVAL(ABS(feedback_chord-report_chord([3,4,1,2])))) > &
               1.d-10*MAX(1.d0,MAXVAL(ABS(feedback_chord)))) THEN
          IF (MPIvar%glob_id == 0) WRITE(6,'(3A)') &
               'Warning: diagnostic density_chord differs from feedback chord in ',TRIM(path), &

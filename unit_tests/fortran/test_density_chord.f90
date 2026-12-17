@@ -148,6 +148,11 @@ PROGRAM test_density_chord
         IF (phys%n_li < 2.d0 .OR. phys%n_li > 4.d0) ERROR STOP 'feedback did not retain its full HDF5 chord'
      ENDIF
   ENDIF
+  IF (mode == 'midplane') THEN
+     Mesh%xmin = MINVAL(Mesh%X(:,1))
+     Mesh%xmax = MAXVAL(Mesh%X(:,1))
+     input%density_chord = 0.d0
+  ENDIF
   phys%n_li = -42.d0
   CALL report_density_diagnostics()
   CALL report_density_diagnostics()

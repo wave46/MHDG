@@ -666,8 +666,8 @@ endif
 read_input.F : $(SDIR)/InOut/read_input.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o solver_status.o $(METIS_CONFIG_FILE)
-	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $(METIS_DEFINES) $< -o $@
+read_input.o : read_input.F $(SDIR)/InOut/namelist_defaults.inc transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o solver_status.o $(METIS_CONFIG_FILE)
+	$(FC) -c $(FCFLAGS) -fno-finite-math-only -I$(SDIR)/InOut $(INC) $(METIS_DEFINES) $< -o $@
 
 reference_element.F : $(SDIR)/HDG/reference_element.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@

@@ -624,9 +624,15 @@ MODULE types
   !*******************************************************
   ! Adaptivity: parameters for the adaptivity procedures
   !*******************************************************
-  REAL*8, PARAMETER :: default_mesh_size_min = 5.d-5, default_mesh_size_max = 0.2d0 ! metres
-  INTEGER, PARAMETER :: default_max_boundary_repairs = 3
+  REAL*8, PARAMETER :: default_mesh_size_min = 5.d-7, default_mesh_size_max = 0.2d0 ! metres
+  INTEGER, PARAMETER :: default_max_boundary_repairs = 20
   INTEGER, PARAMETER :: evaluator_gradient_length = 3, evaluator_gradient_estimator = 4
+  ! Physical fields used by thermal mesh adaptation when a list is omitted.
+#ifdef NEUTRAL
+  INTEGER, PARAMETER :: default_adapt_fields(*) = [1,7,8,11]
+#else
+  INTEGER, PARAMETER :: default_adapt_fields(*) = [1,7,8]
+#endif
   TYPE adaptivity_type
      LOGICAL             :: adaptivity ! Adaptivity enabled or not (1 or 0)
      LOGICAL             :: repair_initial_mesh = .FALSE.
