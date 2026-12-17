@@ -474,17 +474,17 @@ CONTAINS
     ENDIF
 
     CALL generate_elemface_info(T,Tb_IN, Tb_LIM, Tb_PUFF, Tb_PUMP, Tb_OUT, element_order, face_info)
+    CALL generate_boundary_names(Tb_Dirichlet, Tb_LEFT, Tb_RIGHT, Tb_UP, Tb_DOWN, Tb_WALL, Tb_LIM, Tb_IN, Tb_OUT, Tb_PUFF, Tb_PUMP, Tb_ULIM, Tb, boundaryFlag, element_order)
     IF (flip == 1) THEN
-      ! Orient IN edges like their local triangle faces. Mesh generators can
-      ! write this curve in either direction.
-      DO i = 1, n_Tb_IN
-        boundary_face = n_Tb_PUMP + n_Tb_PUFF + i
+      ! A remesher may reverse any boundary curve. Match the entire edge,
+      ! including its high-order nodes, to the adjacent triangle.
+      DO boundary_face = 1, SIZE(Tb,1)
         element = face_info(boundary_face, 1)
         local_face = face_info(boundary_face, 2)
-        IF (Tb_IN(i, 1) /= T(element, local_face)) Tb_IN(i, :) = Tb_IN(i, element_order:1:-1)
+        IF (Tb(boundary_face,1) /= T(element,local_face)) &
+             Tb(boundary_face,:) = Tb(boundary_face,element_order:1:-1)
       ENDDO
     ENDIF
-    CALL generate_boundary_names(Tb_Dirichlet, Tb_LEFT, Tb_RIGHT, Tb_UP, Tb_DOWN, Tb_WALL, Tb_LIM, Tb_IN, Tb_OUT, Tb_PUFF, Tb_PUMP, Tb_ULIM, Tb, boundaryFlag, element_order)
     CALL load_mesh2global_var(SIZE(node_x,1), SIZE(T,1), SIZE(Tb,1), SIZE(node_x,2), SIZE(T,2), element_order, 0, T, transpose(node_x), Tb, boundaryFlag, face_info)
     CALL create_reference_element(refEl, SIZE(node_x,1), verbose = 0)
     CALL generate_fekete_nodes(Mesh%X,Mesh%T, element_order-1, refEl)
@@ -689,6 +689,7 @@ CONTAINS
           counter = 0
 
           DO ifa = 1, n_faces
+              el_index = 0
               IF(i .eq. 1) THEN
                   nodes(1) = aux_Tb(ifa, element_order)
                   nodes(2) = aux_Tb(ifa, 1)
@@ -708,8 +709,7 @@ CONTAINS
               ENDDO
 
               IF(el_index .eq. 0) THEN
-                  PRINT *, "Error in generate_elemface_info: element not found. STOP."
-                  STOP
+                  ERROR STOP 'Gmsh boundary edge has no adjacent triangle'
               ENDIF
 
               IF (equality(T(el_index, 1),nodes(1)) .OR. (equality(T(el_index, 1),nodes(2)))) THEN

@@ -179,6 +179,7 @@ CONTAINS
       ENDIF
 
       CALL mesh_preprocess_serial(ierr)
+      IF (ierr == 0) ERROR STOP 'Invalid boundary connectivity in adaptive mesh'
 
       Mesh%X = Mesh%X*phys%lscale
 

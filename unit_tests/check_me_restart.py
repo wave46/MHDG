@@ -253,6 +253,10 @@ def main():
                 "1 2 0 0\n2 3 0 0\n3 2 1 0\n$EndNodes\n$Elements\n4\n"
                 "1 1 2 1 1 1 2\n2 1 2 2 2 2 3\n3 1 2 3 3 3 1\n"
                 "4 2 2 4 4 1 2 3\n$EndElements\n")
+            full_names = "full_filename" in name
+            if full_names:
+                # The outer edge is reversed relative to the triangle.
+                mesh_file.write_text(mesh_file.read_text().replace("2 1 2 2 2 2 3", "2 1 2 2 2 3 2"))
             equilibrium_frames(directory, me)
             if name.startswith("trajectory_"):
                 frames = (0, 1) if me else (0,)
@@ -294,7 +298,6 @@ def main():
                 heat["time"], heat["grid/r"], heat["grid/z"] = [0., .04, .16], [0., .2, .5], [0., .5]
                 heat["heating/ions"] = hr+hz+87.5*ht
                 heat["heating/electrons"] = 2*(hr+hz+87.5*ht)
-            full_names = "full_filename" in name
             arguments = [str(executable), "inputs/unit_mesh_P1.msh" if full_names else "inputs/unit_mesh_P1",
                          "checkpoint.h5" if full_names else "checkpoint"]
             run = subprocess.run(arguments, cwd=directory,
