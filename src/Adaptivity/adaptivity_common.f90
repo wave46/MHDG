@@ -541,36 +541,6 @@ CONTAINS
     ERROR STOP 1
   END SUBROUTINE mesh_order_error
 
-  SUBROUTINE extract_mesh_name_from_fullpath_woext(mesh_name, mesh_name_npne)
-    CHARACTER(1024), INTENT(IN)             :: mesh_name
-    CHARACTER(1024), INTENT(OUT)            :: mesh_name_npne
-    INTEGER                                 :: i, start
-
-    i = LEN(mesh_name)
-    start = -1
-
-    DO
-       IF(i-2 .EQ. 0) THEN
-          WRITE(*,*) "GMSH file input not found, check input sintax."
-          STOP
-       ENDIF
-
-       ! ! get the index at the dot of .msh
-       ! IF((mesh_name(i-2:i-2) .eq. 'm') .and. (mesh_name(i-1:i-1) .eq. 's') .and. (mesh_name(i:i) .eq. 'h')) THEN
-       !   end = i-4
-       ! ENDIF
-       ! get the index at the first slash reading from right to left
-       IF(mesh_name(i:i) .EQ. '/') THEN
-          start = i+1
-          EXIT
-       ENDIF
-       i = i - 1
-    ENDDO
-
-    mesh_name_npne = TRIM(ADJUSTL(mesh_name(start:)))
-
-  ENDSUBROUTINE extract_mesh_name_from_fullpath_woext
-
   PURE SUBROUTINE unique_1D(list_in, list_out)
     !! From a 1D array of integers list_in extracts the list of unique occurences of values
     !integer, dimension(:), intent(in) :: list_in
@@ -848,21 +818,16 @@ CONTAINS
 
    SUBROUTINE save_copy_new_mesh(mesh_name, count_adapt)
       USE in_out, ONLY: copy_file
-      CHARACTER(1024), INTENT(IN) :: mesh_name
-      INTEGER, INTENT(IN)         :: count_adapt
-      CHARACTER(70)               :: count_adapt_char
-      CHARACTER(1024)             :: mesh_name_npne,new_mesh_name_npne, buffer
+      CHARACTER(*), INTENT(IN) :: mesh_name
+      INTEGER, INTENT(IN) :: count_adapt
+      INTEGER :: start
+      CHARACTER(32) :: suffix
+      CHARACTER(:), ALLOCATABLE :: name
 
-      CALL extract_mesh_name_from_fullpath_woext(mesh_name, mesh_name_npne)
-
-      WRITE(count_adapt_char, *) count_adapt
-      new_mesh_name_npne = TRIM(ADJUSTL(mesh_name_npne)) // '_n' // TRIM(ADJUSTL(count_adapt_char))
-      
-      buffer = "./res/" // TRIM(ADJUSTL(new_mesh_name_npne)) // ".msh"
-      IF (MPIvar%glob_id .EQ. 0) THEN
-         WRITE (*,*) "Mesh saved as: ", TRIM(ADJUSTL(new_mesh_name_npne))
-      ENDIF
-      CALL copy_file("./res/temp.msh",buffer)
-
+      start = SCAN(mesh_name, '/', BACK=.TRUE.) + 1
+      WRITE(suffix,'("_n",I0)') count_adapt
+      name = TRIM(ADJUSTL(mesh_name(start:))) // TRIM(suffix)
+      CALL copy_file("./res/temp.msh", "./res/" // name // ".msh")
+      IF (MPIvar%glob_id == 0) WRITE (*,*) "Mesh saved as: ", name
    END SUBROUTINE save_copy_new_mesh
 END MODULE adaptivity_common_module

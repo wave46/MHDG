@@ -152,6 +152,8 @@ PROGRAM test_adaptive_element_limit
      IF (status%outcome/=solve_success) ERROR STOP 'isotropic remesh from input'
   ELSEIF (mode == 'generate') THEN
      IF (adapt%max_elements /= 0) ERROR STOP 'limit must be optional by default'
+     ! Both local spellings must produce numbered copies in res/.
+     mesh_name = 'cap_mesh'
      CALL adaptively_refine_mesh(mesh_name,1,order,status)
      IF (status%outcome /= solve_success) ERROR STOP 'unlimited candidate rejected'
      IF (MPIvar%glob_id == 0) THEN
@@ -166,6 +168,7 @@ PROGRAM test_adaptive_element_limit
      CALL MPI_BCAST(candidate_count,1,MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
      IF (candidate_count <= 1) ERROR STOP 'fixture must exceed one triangle'
      adapt%max_elements = candidate_count
+     mesh_name = './cap_mesh'
      CALL adaptively_refine_mesh(mesh_name,2,8,status)
      IF (status%outcome /= solve_success) ERROR STOP 'exact-cap high-order candidate rejected'
      IF (MPIvar%glob_id == 0) THEN
