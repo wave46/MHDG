@@ -1,0 +1,6 @@
+[submodule "hdg_postprocess"]
+	path = hdg_postprocess
+	url = https://github.com/wave46/HDG_postprocess.git
+[submodule "regression_data"]
+	path = regression_data
+	url = https://github.com/wave46/regression_data.git
