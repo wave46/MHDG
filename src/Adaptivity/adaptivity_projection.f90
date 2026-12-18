@@ -63,12 +63,11 @@ CONTAINS
     CLASS(mesh_transfer_t), INTENT(INOUT) :: this
     INTEGER, INTENT(IN) :: old_connectivity(:,:), new_connectivity(:,:)
     REAL*8, INTENT(IN) :: old_coordinates(:,:), new_coordinates(:,:)
-    REAL*8 :: target_points(SIZE(new_connectivity),2), reference_points(SIZE(new_connectivity),2)
-    INTEGER :: point_elements(SIZE(new_connectivity)), nearest_elements(SIZE(new_connectivity))
-    REAL*8 :: nearest_distances(SIZE(new_connectivity)), nearest_sizes(SIZE(new_connectivity))
+    REAL*8, ALLOCATABLE :: target_points(:,:), reference_points(:,:), nearest_distances(:), nearest_sizes(:)
+    INTEGER, ALLOCATABLE :: point_elements(:), nearest_elements(:)
     INTEGER, OPTIONAL, INTENT(IN) :: parents(:), toroidal_shape(2)
     INTEGER, ALLOCATABLE :: exact_nodes(:)
-    INTEGER :: global_missing
+    INTEGER :: global_missing, new_points
 
     CALL this%clear()
     IF (PRESENT(toroidal_shape)) THEN
@@ -77,6 +76,11 @@ CONTAINS
        this%gradient_dim = 3
     ENDIF
     CALL validate_mesh_geometry(old_connectivity, old_coordinates, new_connectivity, new_coordinates)
+    ! These work arrays scale with the local mesh size. Keep them on the heap.
+    new_points = SIZE(new_connectivity)
+    ALLOCATE(target_points(new_points,2), reference_points(new_points,2))
+    ALLOCATE(point_elements(new_points), nearest_elements(new_points))
+    ALLOCATE(nearest_distances(new_points), nearest_sizes(new_points))
     CALL collect_target_points(new_connectivity, new_coordinates, target_points)
     CALL print_projection_banner()
 
@@ -423,7 +427,8 @@ CONTAINS
   SUBROUTINE group_points_by_donor(this,point_elements,old_elements)
     CLASS(mesh_transfer_t), INTENT(INOUT) :: this
     INTEGER, INTENT(IN) :: point_elements(:),old_elements
-    INTEGER :: next_slot(old_elements),point,element
+    INTEGER, ALLOCATABLE :: next_slot(:)
+    INTEGER :: point,element
     ! Group targets by donor in their original order, in one pass over the points.
     ALLOCATE(this%element_offsets(old_elements+1),source=0)
     DO point = 1,this%new_points
@@ -445,14 +450,13 @@ CONTAINS
 
   SUBROUTINE apply_mesh_transfer_field(this, old_field, new_field, components)
     CLASS(mesh_transfer_t), INTENT(IN) :: this
-    REAL*8, CONTIGUOUS, TARGET, INTENT(IN) :: old_field(:)
-    REAL*8, CONTIGUOUS, TARGET, INTENT(OUT) :: new_field(:)
+    REAL*8, INTENT(IN) :: old_field(:)
+    REAL*8, INTENT(OUT) :: new_field(:)
     INTEGER, INTENT(IN) :: components
-    REAL*8, POINTER :: old_layout(:,:,:,:), new_layout(:,:,:,:)
-    REAL*8, ALLOCATABLE :: old_plane(:,:), new_plane(:,:)
-    INTEGER :: old_cells, new_cells, block, toroidal_nodes, sectors
-    INTEGER :: sector, plane, element, point, first_point, last_point
-    INTEGER :: old_dofs(this%nodes_per_element)
+    REAL*8, ALLOCATABLE :: donor_values(:,:)
+    INTEGER :: old_cells, new_cells, element_field_size, toroidal_nodes, sectors, nodes
+    INTEGER :: sector, plane, element, point, slot, first_point, last_point
+    INTEGER :: old_offset, new_offset, target_cell, target_node
 
     toroidal_nodes = this%toroidal_shape(1)
     sectors = this%toroidal_shape(2)
@@ -461,25 +465,30 @@ CONTAINS
          ERROR STOP 'Projection field arrays have invalid sizes'
 
     ! The extrusion stores (component, poloidal node, toroidal node, cell, sector).
-    ! Take one poloidal plane at a time and reuse the donor weights on every plane.
-    block = components*this%nodes_per_element
-    old_cells = this%old_points/this%nodes_per_element
-    new_cells = this%new_points/this%nodes_per_element
-    old_layout(1:block,1:toroidal_nodes,1:old_cells,1:sectors) => old_field
-    new_layout(1:block,1:toroidal_nodes,1:new_cells,1:sectors) => new_field
-    ALLOCATE(old_plane(this%old_points,components), new_plane(this%new_points,components))
+    ! Gather one donor element on one plane at a time and scatter its targets.
+    ! Assumed-shape fields may be strided; avoid implicit full-field contiguous copies.
+    nodes = this%nodes_per_element
+    element_field_size = components*nodes
+    old_cells = this%old_points/nodes
+    new_cells = this%new_points/nodes
+    ALLOCATE(donor_values(components,nodes))
     DO sector = 1, sectors
        DO plane = 1, toroidal_nodes
-          old_plane = TRANSPOSE(RESHAPE(old_layout(:,plane,:,sector), [components,this%old_points]))
           DO element = 1, SIZE(this%element_offsets)-1
              first_point = this%element_offsets(element)
              last_point = this%element_offsets(element+1)-1
              IF (last_point < first_point) CYCLE
-             old_dofs = (element-1)*this%nodes_per_element + [(point, point=1,this%nodes_per_element)]
-             new_plane(this%point_indices(first_point:last_point),:) = &
-                  MATMUL(TRANSPOSE(this%weights(:,first_point:last_point)),old_plane(old_dofs,:))
+             old_offset = element_field_size*(toroidal_nodes*((sector-1)*old_cells+element-1)+plane-1)
+             donor_values = RESHAPE(old_field(old_offset+1:old_offset+element_field_size), [components,nodes])
+             DO slot = first_point, last_point
+                point = this%point_indices(slot)-1
+                target_cell = point/nodes
+                target_node = MOD(point,nodes)
+                new_offset = element_field_size*(toroidal_nodes*((sector-1)*new_cells+target_cell)+plane-1) &
+                             + components*target_node
+                new_field(new_offset+1:new_offset+components) = MATMUL(donor_values,this%weights(:,slot))
+             ENDDO
           ENDDO
-          new_layout(:,plane,:,sector) = RESHAPE(TRANSPOSE(new_plane), [block,new_cells])
        ENDDO
     ENDDO
   END SUBROUTINE apply_mesh_transfer_field
