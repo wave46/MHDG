@@ -30,7 +30,7 @@ MODULE Main_utils
        schedule_half_step, remove_reached_target, ensure_time_history_capacity
   USE time_stepping, ONLY: adaptive_diffusion_active, update_timestep_growth, reset_timestep_growth
   USE newton_predictor_module, ONLY: newton_predictor_t
-  USE adaptivity_common_module, ONLY: set_order_mesh, load_new_mesh_gmsh
+  USE adaptivity_common_module, ONLY: mesh_from_geometry, set_order_mesh, load_new_mesh_gmsh
   USE adaptivity_projection_module, ONLY: mesh_transfer_t
   USE startup_field_repair, ONLY: prepare_startup_mesh, native_mesh_data
   USE external_heating
@@ -2403,7 +2403,7 @@ ENDSUBROUTINE update_delta_te
 
   SUBROUTINE load_mesh()
     CHARACTER(LEN=1024) :: ordered_mesh_name, mesh_filename
-    INTEGER             :: mesh_flip
+    INTEGER             :: mesh_flip, geometry_order, n
 
     IF(switch%readMeshFromSol) THEN
        CALL HDF5_load_mesh_from_solution(save_name)
@@ -2413,6 +2413,17 @@ ENDSUBROUTINE update_delta_te
        
       mesh_flip = 1
       IF((switch%testcase .GE. 60) .AND. (switch%testcase .LT. 80)) mesh_flip = 0
+      n = LEN_TRIM(mesh_input_name)
+      IF (n > 4) THEN
+         IF (mesh_input_name(n-3:n) == '.geo') THEN
+            IF (nb_args == 2) ERROR STOP 'A .geo start with a native solution requires readMeshFromSol.'
+            adapt%geometry_path = mesh_input_name
+            geometry_order = 0
+            IF (switch%set_2d_order) geometry_order = switch%order_2d
+            mesh_input_name = './res/mesh_from_geometry.msh'
+            CALL mesh_from_geometry(TRIM(adapt%geometry_path), geometry_order, TRIM(mesh_input_name))
+         END IF
+      END IF
       CALL resolve_input_filename(mesh_input_name, '.msh', mesh_filename, ierr)
       IF (ierr /= 0) THEN
          IF (MPIvar%glob_id == 0) WRITE(*,*) 'Mesh input file not found: ', TRIM(mesh_filename)
@@ -2449,7 +2460,7 @@ ENDSUBROUTINE update_delta_te
 
   SUBROUTINE check_input_arguments()
     INTEGER :: n, ext_length, i
-    CHARACTER(LEN=4), PARAMETER :: mesh_extensions(2) = [CHARACTER(LEN=4) :: '.msh', '.h5']
+    CHARACTER(LEN=4), PARAMETER :: mesh_extensions(3) = [CHARACTER(LEN=4) :: '.msh', '.h5', '.geo']
 
     ! Check the number of input arguments
     nb_args = iargc()

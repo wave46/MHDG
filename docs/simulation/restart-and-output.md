@@ -4,6 +4,27 @@ A saved solution can initialize a new physical transient or continue an
 existing one. Saved metadata selects the action, with the same rules for
 fixed and moving magnetic equilibrium.
 
+## Starting from a Gmsh geometry
+
+Pass a tagged poloidal `.geo` as the first argument for a cold start. Keep
+the usual `param.txt` and physics inputs in the run directory.
+
+```bash
+./MHDG-NGammaTiTeNeutral-serial-2D /path/to/geometry.geo
+```
+
+The solver uses its Gmsh library to create `res/mesh_from_geometry.msh`, in
+Gmsh 2.2 ASCII format. It uses the geometry again if mesh repair or adaptivity
+is active. The geometry's element order applies unless `set_2d_order` is
+enabled, in which case `order_2d` applies to the generated mesh.
+
+Use a triangular poloidal mesh, physical surface 4 for the domain, and one
+physical group per exterior curve. The supported curve tags are 1 for the
+inner boundary, 2 for the outer wall, 3 for the limiter, 5 for pump, and 6
+for puff. Boundary conditions still come from `bcflags` in the input deck.
+The usual pump and puff boundary conditions are `bcflags(5) = 55` and
+`bcflags(6) = 56`.
+
 ## Starting from a saved solution
 
 Configure `param.txt`, then supply the saved solution as the second argument.

@@ -26,6 +26,7 @@ MODULE adaptivity_common_module
   PUBLIC :: load_new_mesh_gmsh
   PUBLIC :: quicksort_int
   PUBLIC :: save_copy_new_mesh
+  PUBLIC :: mesh_from_geometry
   PUBLIC :: set_order_mesh
   PUBLIC :: unique_1D
   PUBLIC :: unique_stable
@@ -203,6 +204,109 @@ CONTAINS
          h_target_elements = MIN(h_target_elements_est,h_target_elements_ind)
       END WHERE
    ENDSUBROUTINE combine_h_target_ind_est
+
+  SUBROUTINE mesh_from_geometry(geometry, requested_order, filename)
+    USE, INTRINSIC :: iso_fortran_env, ONLY: error_unit
+    USE mpi, ONLY: MPI_ABORT, MPI_BARRIER, MPI_COMM_WORLD
+
+    CHARACTER(*), INTENT(IN) :: geometry, filename
+    INTEGER, INTENT(IN) :: requested_order
+    TYPE(gmsh_t) :: gm
+    INTEGER(c_int), ALLOCATABLE :: groups(:,:), surfaces(:), domains(:,:), boundary(:,:), tags(:), types(:)
+    INTEGER(c_int), ALLOCATABLE :: oriented_curves(:,:)
+    INTEGER(c_size_t), ALLOCATABLE :: elements(:), nodes(:)
+    REAL(c_double), ALLOCATABLE :: xyz(:), parameters(:)
+    REAL(c_double) :: corners(2,3), edge1(2), edge2(2), signed_area
+    INTEGER(c_int) :: entity_dim, entity_tag
+    INTEGER :: status, launch_status, i, j, orientation, curve
+    LOGICAL :: exists
+    CHARACTER(1024) :: error_message
+
+    IF (MPIvar%glob_id == 0) THEN
+       INQUIRE(FILE=geometry, EXIST=exists)
+       IF (.NOT. exists) CALL fail('geometry file does not exist')
+       CALL execute_command_line('mkdir -p res', cmdstat=launch_status, exitstat=status)
+       IF (launch_status /= 0) CALL fail('could not start mkdir for res/')
+       IF (status /= 0) CALL fail('could not create res/')
+       CALL gm%initialize(readConfigFiles=.FALSE., ierr=status)
+       IF (status /= 0) CALL fail('could not initialize Gmsh')
+       CALL gm%option%setNumber('General.Verbosity',2.d0)
+       CALL gm%open(geometry, ierr=status)
+       IF (status /= 0) CALL fail('Gmsh could not open the geometry')
+       CALL gm%model%getPhysicalGroups(groups, dim=2)
+       IF (SIZE(groups,2) /= 1) CALL fail('define one Physical Surface with tag 4')
+       IF (groups(2,1) /= 4) CALL fail('define the Physical Surface with tag 4')
+       CALL gm%model%getEntitiesForPhysicalGroup(2, 4, surfaces)
+       ALLOCATE(domains(2,SIZE(surfaces)))
+       domains(1,:) = 2
+       domains(2,:) = surfaces
+       CALL gm%model%getBoundary(domains, boundary, oriented=.FALSE.)
+       IF (SIZE(boundary,2) == 0) CALL fail('the domain has no exterior curves')
+       DO i = 1, SIZE(boundary,2)
+          CALL gm%model%getPhysicalGroupsForEntity(1, boundary(2,i), tags)
+          WRITE(error_message,'(A,I0,A)') 'exterior curve ', boundary(2,i), &
+               ' needs one HDG boundary tag (1, 2, 3, 5 or 6)'
+          IF (SIZE(tags) /= 1) CALL fail(error_message)
+          IF (.NOT. ANY(tags(1) == [1,2,3,5,6])) CALL fail(error_message)
+       END DO
+
+       IF (requested_order > 0) CALL gm%option%setNumber('Mesh.ElementOrder', REAL(requested_order,c_double))
+       CALL gm%model%mesh%generate(2, ierr=status)
+       IF (status /= 0) CALL fail('Gmsh could not generate the poloidal mesh')
+       CALL gm%model%mesh%getElementTypes(types, dim=2)
+       IF (SIZE(types) /= 1) CALL fail('use triangular elements of a single order')
+       IF (.NOT. ANY(types(1) == [2,9,21,23,25,42,43,44])) &
+            CALL fail('use complete triangular elements of order 1 through 8')
+       ! All triangles of a CAD surface have the same orientation. The HDG
+       ! element map takes positively oriented poloidal triangles.
+       DO i = 1, SIZE(surfaces)
+          CALL gm%model%mesh%getElementsByType(types(1), elements, nodes, tag=INT(surfaces(i)), ierr=status)
+          IF (status /= 0) CALL fail('could not read the poloidal elements')
+          IF (SIZE(nodes) < 3) CALL fail('the poloidal surface has no triangles')
+          DO j = 1, 3
+             CALL gm%model%mesh%getNode(INT(nodes(j)), xyz, parameters, entity_dim, entity_tag, ierr=status)
+             IF (status /= 0) CALL fail('could not read a triangle vertex')
+             corners(:,j) = xyz(1:2)
+          END DO
+          edge1 = corners(:,2) - corners(:,1)
+          edge2 = corners(:,3) - corners(:,1)
+          signed_area = edge1(1)*edge2(2) - edge1(2)*edge2(1)
+          IF (signed_area == 0.d0) CALL fail('the mesh must enclose an area in the poloidal plane')
+          orientation = 1
+          IF (signed_area < 0.d0) THEN
+             orientation = -1
+             CALL gm%model%mesh%reverse(domains(:,i:i), ierr=status)
+             IF (status /= 0) CALL fail('could not orient the poloidal mesh')
+          END IF
+          CALL gm%model%getBoundary(domains(:,i:i), oriented_curves, oriented=.TRUE.)
+          DO j = 1, SIZE(oriented_curves,2)
+             curve = oriented_curves(2,j)
+             IF (orientation*curve > 0) CYCLE
+             IF (.NOT. ANY(boundary(2,:) == ABS(curve))) CYCLE
+             CALL gm%model%mesh%reverse(RESHAPE([1,ABS(curve)],[2,1]), ierr=status)
+             IF (status /= 0) CALL fail('could not orient an exterior edge')
+          END DO
+       END DO
+       CALL gm%option%setNumber('Mesh.MshFileVersion', 2.2d0)
+       CALL gm%option%setNumber('Mesh.Binary', 0.d0)
+       CALL gm%option%setNumber('Mesh.SaveAll', 0.d0)
+       CALL gm%write(filename, ierr=status)
+       IF (status /= 0) CALL fail('could not write the generated mesh')
+       CALL gm%finalize()
+       WRITE(*,'(A)') 'Generated initial mesh from '//TRIM(geometry)//' in '//TRIM(filename)
+    END IF
+    CALL MPI_BARRIER(MPI_COMM_WORLD, status)
+
+  CONTAINS
+    SUBROUTINE fail(message)
+      CHARACTER(*), INTENT(IN) :: message
+      INTEGER :: abort_status
+      WRITE(error_unit,'(A)') 'Unable to mesh '//TRIM(geometry)//': '//TRIM(message)
+      FLUSH(error_unit)
+      CALL MPI_ABORT(MPI_COMM_WORLD, 1, abort_status)
+      ERROR STOP 1
+    END SUBROUTINE fail
+  END SUBROUTINE mesh_from_geometry
 
   SUBROUTINE set_order_mesh(mesh_filename, geometry_filename, p, ordered_mesh_name)
     USE mpi, ONLY: MPI_BARRIER, MPI_COMM_WORLD
