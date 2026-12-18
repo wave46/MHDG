@@ -20,8 +20,8 @@ def main():
     template = re.sub(r"(?mi)^\s*Re_n(?:_pump)?\s*=[^\n]*\n", "", template)
     template = re.sub(r"(?mi)^\s*recycle_plasma_diffusion\s*=[^\n]*\n", "", template)
     template = re.sub(r"(?mi)^\s*bohm_momentum_always_include_diffusion\s*=[^\n]*\n", "", template)
-    template = re.sub(r"(?mi)^\s*(newton_formulation|newton_convergence|residual_atol|residual_scales|residual_diagnostics_mode)\s*=[^\n]*\n", "", template)
-    template = re.sub(r"(?mi)^\s*core_heat_conduction_mode\s*=[^\n]*\n", "", template)
+    template = re.sub(r"(?mi)^\s*(newton_formulation|newton_convergence|residual_atol|residual_rtol|residual_scales|residual_diagnostics_mode)\s*=[^\n]*\n", "", template)
+    template = re.sub(r"(?mi)^\s*(core_heat_conduction_mode|epn)\s*=[^\n]*\n", "", template)
     if k_equation:
         template = template.replace("&PHYS_LST", "&PHYS_LST\n"
             "  diff_k_min=10, diff_k_max=10, k_max=1.e10", 1)

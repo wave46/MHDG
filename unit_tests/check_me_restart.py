@@ -11,27 +11,42 @@ import h5py
 import numpy as np
 
 
-def parameters(template, *, nts=100, me=True, full_paths=False):
-    # Legacy restart cases explicitly supply this optional compatibility switch.
-    if not re.search(r"(?im)^\s*ME\s*=", template):
-        template = template.replace("&SWITCH_LST", "&SWITCH_LST\n    ME = .false.", 1)
-    values = {"ME": ".true." if me else ".false.", "nts": str(nts),
-              "steady": ".false.", "target_variable": "1", "printint": "0", "puff": "456",
-              "field_path": "'field_0000.h5'" if full_paths else "'field'",
-              "jtor_path": "'current_0000.h5'" if full_paths else "'current'",
-              "zeff_path": "'controls.h5'"}
-    for key, value in values.items():
-        template, count = re.subn(rf"(?im)^(\s*{key}\s*=).*?$", rf"\g<1> {value}", template)
-        assert count == 1, key
-    if full_paths:
-        template = re.sub(r"(?im)^\s*(?:(?:field|jtor)_dimensions[^\n]*|"
-                          r"(?:puff|target_density|target_density_xpr|zeff)_dimension\s*=[^\n]*)\n", "", template)
-    else:
-        template = template.replace("&INPUT_LST", "&INPUT_LST\n"
-            "    field_dimensions = 1000, 1000\n    jtor_dimensions = 1000, 1000\n"
-            "    puff_dimension = 1000\n    target_density_dimension = 1000\n"
-            "    target_density_xpr_dimension = 1000\n    zeff_dimension = 1000", 1)
-    return template
+def parameters(*, nts=100, me=True, full_paths=False):
+    # Legacy restart fixtures need their own clock and feedback inputs.
+    suffix = "_0000.h5" if full_paths else ""
+    sizes = "" if full_paths else """
+    field_dimensions = 1000, 1000
+    jtor_dimensions = 1000, 1000
+    puff_dimension = 1000
+    target_density_dimension = 1000
+    target_density_xpr_dimension = 1000
+    zeff_dimension = 1000"""
+    return f"""&SWITCH_LST
+    ME = {'.true.' if me else '.false.'}
+    read_gmsh = .true.
+    OhmicSrc = .true.
+    psdtime = .false.
+    target_variable = 1
+/
+&INPUT_LST
+    field_path = 'field{suffix}'
+    jtor_path = 'current{suffix}'{sizes}
+    zeff_path = 'controls.h5'
+    target_density_path = ''
+    external_heating_from_grid = .true.
+/
+&NUMER_LST /
+&ADAPT_LST /
+&GEOM_LST /
+&MAGN_LST /
+&TIME_LST
+    dt0 = 100
+    nts = {nts}
+/
+&PHYS_LST puff = 456 /
+&UTILS_LST printint = 0 /
+&LSSOLV_LST /
+"""
 
 
 def checkpoint(path, step, saved_me):
@@ -180,13 +195,11 @@ def check_physical_restart(executable, directory, physical, *, moving):
 
 def main():
     executable = Path(sys.argv[1]).resolve()
-    repo = Path(__file__).resolve().parents[1]
-    template = (repo / "test/param_initial.txt").read_text()
     clock = subprocess.run([str(executable), "time-clock"], text=True, capture_output=True, timeout=20)
     if clock.returncode or "PHYSICAL_CLOCK_PASS" not in clock.stdout:
         raise SystemExit(f"FAIL: physical clock/history\n{clock.stdout}{clock.stderr}")
     print("Physical endpoint selection and history growth: PASS")
-    check_time_input(executable, template, sys.argv[2] if len(sys.argv) > 2 else "serial")
+    check_time_input(executable, sys.argv[2] if len(sys.argv) > 2 else "serial")
     cases = [
         ("static_bootstrap", 1, False, 100, True, 0),
         ("me_initial", 0, True, 100, True, 0),
@@ -216,7 +229,7 @@ def main():
         for name, step, saved_me, nts, me, expected in cases:
             directory = Path(scratch) / name
             directory.mkdir()
-            text = parameters(template, nts=nts, me=me, full_paths="full_filename" in name)
+            text = parameters(nts=nts, me=me, full_paths="full_filename" in name)
             if name == "missing_full_filename":
                 text = text.replace("'field_0000.h5'", "'missing.h5'")
             if name.startswith("trajectory_"):
@@ -352,7 +365,7 @@ def main():
     check_nodal_input(executable, sys.argv[2] if len(sys.argv) > 2 else "serial")
 
 
-def check_time_input(executable, template, build_mode):
+def check_time_input(executable, build_mode):
     fixed = "time_mode='fixed', time_units='seconds', dt0=.02, t_start=.12, t_final=.56"
     cases = [
         (fixed, None),
@@ -388,7 +401,7 @@ def check_time_input(executable, template, build_mode):
     with tempfile.TemporaryDirectory(prefix="mhdg-time-input-") as scratch:
         directory = Path(scratch)
         for values, error in cases:
-            text = parameters(template, me=False)
+            text = parameters(me=False)
             text = re.sub(r"(?is)&TIME_LST\b.*?\n/", "&TIME_LST\n " + values + "\n/", text)
             (directory / "param.txt").write_text(text)
             run = subprocess.run([str(executable), "time-input"], cwd=directory,
@@ -424,6 +437,18 @@ def check_time_input(executable, template, build_mode):
             raise SystemExit(f"FAIL: physical clock initialization\n{run.stdout}{run.stderr}")
         np.testing.assert_allclose(list(map(float, match[1].split())), [.12, .02, 0., 16.], rtol=1e-14)
         check_predictor_rate_gate(executable, directory, build_mode)
+        template = Path(__file__).resolve().parents[1] / "test/param_initial.txt"
+        (directory / "param.txt").write_text(template.read_text())
+        run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
+                             text=True, capture_output=True, timeout=20)
+        assert run.returncode == 0, run.stdout + run.stderr
+        state = re.search(r"^TIME_INPUT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
+        assert state[:2] == ["adaptive", "seconds"] and state[-3:] == ["1", "0", "5"]
+        initial = re.search(r"^TIME_INIT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
+        limits = [float(re.search(rf"^TIME_{key}_STEP\s+(\S+)", run.stdout, re.M)[1])
+                  for key in ("MINIMUM", "MAXIMUM")]
+        np.testing.assert_allclose([float(initial[1]), *limits], [1e-4, 1e-6, 100.], rtol=1e-14)
+
         pseudo = (Path(__file__).resolve().parents[1] / "test/param_diffred.txt").read_text()
         pseudo = pseudo.replace("!time_mode =", "time_mode =").replace("!dt_min =", "dt_min =")
         pseudo = pseudo.replace("!dt_grow_on_easy =", "dt_grow_on_easy =").replace("!dt_max =", "dt_max =")

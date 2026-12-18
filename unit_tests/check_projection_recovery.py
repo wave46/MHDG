@@ -16,7 +16,7 @@ def main():
     parameter = "projection_recovery_distance_ratio"
     templates = {
         "param_reference.txt": 0.05,
-        "param_initial.txt": 0.03,
+        "param_initial.txt": 0.05,
         "param_diffred.txt": 0.03,
         "param_steady.txt": 0.03,
     }

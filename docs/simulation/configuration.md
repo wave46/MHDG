@@ -14,17 +14,35 @@ case before running:
 
 | Template | Intended use | Starting state |
 | --- | --- | --- |
-| [param_initial.txt](../../test/param_initial.txt) | Short transient at high diffusion to obtain an initial plasma | Mesh, without a saved solution |
+| [param_initial.txt](../../test/param_initial.txt) | Short Ohmic startup at high diffusion | Gmsh mesh and stationary equilibrium |
 | [param_diffred.txt](../../test/param_diffred.txt) | Successive quasi-steady states with reduced diffusion | Saved plasma, using its embedded mesh |
 | [param_steady.txt](../../test/param_steady.txt) | Steady solve at specified fixed diffusion | Saved plasma, using its embedded mesh |
 | [param_reference.txt](../../test/param_reference.txt) | Annotated Ohmic startup with adaptive diffusion continuation | Gmsh mesh and stationary equilibrium |
 
-The reference starts at 20 m²/s with a budget of five pseudo-steps and
-an initial step of 0.0001 s. It uses `target_variable = 0` and zero puff.
-Set the particle rate and check the boundary tags for your mesh.
+The initial and reference templates use the same Ohmic startup physics.
+Check the boundary tags, recycling fractions and puff rate (initially zero).
+The initial template enables [Newton snapshots](restart-and-output.md#output-configuration-and-filenames).
+Later steps overwrite snapshots with the same Newton iteration number.
 
-The other three templates use legacy stepping. Before switching them to
-[physical time](time-stepping.md), review [density feedback](../inputs/controls.md).
+The [heat flux controls](../models/heat-flux-limiter.md) are independent.
+`flux_limiter` limits open-field heat flux. On closed surfaces the 2D grid
+default is `core_heat_conduction_mode = 'mean_free_path'`. Uncomment that
+line to select another model. The [neutral limiter](#optional-neutral-limiter-and-balance-reporting)
+uses the local ion temperature with a 5 eV floor.
+
+For additional heating, set `external_heating = .true.` to read ion and
+electron power densities from [heating.h5](../inputs/heating.md), or set
+`heating_power` in watts for a Gaussian centred relative to the magnetic
+axis. The two sources add. Check the widths in metres and the ion fraction
+before enabling the Gaussian. Both sources start off.
+
+The initial template tries mesh recovery before reducing the timestep on
+[recoverable failures](time-stepping.md#failure-recovery). Growth and the
+Newton predictor start off. Check `dt_max` before enabling growth.
+
+The diffusion and steady restart templates use legacy stepping. Before
+switching them to [physical time](time-stepping.md), review
+[density feedback](../inputs/controls.md).
 Their `target_variable = 2` requires a target-density file in physical time.
 
 The main blocks used in this guide are:
@@ -114,11 +132,17 @@ and imported diffusion profiles off. This workflow uses three launches. Keep
 equilibrium, sources and boundary conditions consistent between stages,
 and retain each stage's parameter file with its output.
 
-1. **Initialize at high diffusion.** Start from `param_initial.txt`, a mesh
-   and no saved plasma. The template supplies 20 m²/s for `diff_n`, `diff_u`,
-   `diff_e` and `diff_ee`, with `dt0 = 1e2` in normalized time units and a
-   short legacy run. Check that the initial output is finite and physically
-   admissible before continuing.
+1. **Initialize at high diffusion.** Use `param_initial.txt` with a linear
+   or P8 triangular mesh, its matching `geometry.geo` and a stationary
+   `equilibrium.h5` suitable for flux-derived fields and Ohmic heating.
+   The solver starts at 20 m²/s. The total timestep budget (`nts = 5`)
+   includes completed steps across all diffusion stages, even those later
+   discarded during recovery.
+   The initial step is `1e-4` s. Failed steps can retry down to `1e-6` s.
+   [Adaptive diffusion continuation](time-stepping.md#adaptive-diffusion-continuation)
+   can reduce diffusion within this first run. Before restarting, check the
+   saved diffusivities and confirm the plasma state is finite and physically
+   admissible.
 
    From `test/`, for example:
 
