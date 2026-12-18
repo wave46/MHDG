@@ -52,7 +52,7 @@ SUBROUTINE READ_input()
   LOGICAL               :: newton_positivity_backtracking
   REAL*8                :: newton_backtrack_min
   REAL*8                :: projection_recovery_distance_ratio
-  INTEGER               :: bcflags(1:10), ntor, ptor, npartor,bohmtypebc
+  INTEGER               :: bcflags(1:10), ntor, ptor, npartor
   REAL*8                :: dt0, R0, diff_n, diff_u, tau(1:7), tNr, tTM, div, Tbg, neutralp_lambda
   REAL*8                :: tfi, a, bohmth,bohm_density_thresh,bohm_energy_thresh, q, diffred, diffred_min_decrement, diffmin
   REAL*8, PARAMETER     :: time_input_unset = -HUGE(1.d0)
@@ -86,8 +86,8 @@ SUBROUTINE READ_input()
   ! Info for input and output
   CHARACTER(len = 1000) :: field_path, jtor_path,save_folder, geometry_path,puff_path, target_density_path,target_density_xpr_path, zeff_path
   CHARACTER(len = 1000) :: transport_model_path, impurity_model_path
-  INTEGER               :: field_dimensions(3), jtor_dimensions(1:2),puff_dimension, target_density_dimension,target_density_xpr_dimension, zeff_dimension
-  LOGICAL               :: field_from_grid, compute_from_flux, field_direction_from_element_flux, divide_by_2pi
+  INTEGER               :: field_dimensions(3)
+  LOGICAL               :: field_from_grid, compute_from_flux, field_direction_from_element_flux
 
   LOGICAL               :: supports_element_flux_direction
 
@@ -99,7 +99,7 @@ SUBROUTINE READ_input()
   ! Neutral and Ohmic heating
   REAL*8, PARAMETER     :: legacy_pohmic_unset = -HUGE(1.d0)
   LOGICAL               :: OhmicSrc, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion
-  REAL*8                :: Zeff,Pohmic,diff_nn,diff_nn_min,neutralp_ti_supp_eV,Re,Re_pump,puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,cryopump_power,puff_slope
+  REAL*8                :: Zeff,Pohmic,diff_nn,diff_nn_min,neutralp_ti_supp_eV,Re,Re_pump,puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,cryopump_power
   CHARACTER(LEN=40)     :: neutral_flux_limiter_mode
   CHARACTER(LEN=16)     :: neutral_flux_limiter_tn_source
   CHARACTER(LEN=16)     :: newton_convergence,newton_formulation
@@ -148,8 +148,10 @@ SUBROUTINE READ_input()
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
        & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
        & neutral_wall_sources_in_elements,neutral_flux_limiter_save_diagnostics,neutral_flux_limiter_save_2d,saveNR_debug,dd_metis
-  NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,field_direction_from_element_flux,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
-  NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
+  NAMELIST /INPUT_LST/ field_path, field_dimensions, field_from_grid, compute_from_flux, field_direction_from_element_flux, &
+       jtor_path, external_heating_path, external_heating_from_grid, save_folder, puff_path, target_density_path, &
+       target_density_xpr_path, zeff_path, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
+  NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
        projection_recovery_distance_ratio, align_mesh, alignment_max_stretch, velocity_local_sound, limit_transfer, repair_initial_mesh, &
@@ -162,14 +164,14 @@ SUBROUTINE READ_input()
 #ifndef KEQUATION
   NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0, heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation,&
   & Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,&
-  & feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr, cryopump_power,puff_slope, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,Zeff, Pohmic, Tbg, bcflags, bohmth,&
+  & feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr, cryopump_power, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,Zeff, Pohmic, Tbg, bcflags, bohmth,&
     &bohm_density_thresh,bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
     &core_heat_conduction_mode,&
     &neutral_flux_limiter_mode,neutral_flux_limiter_tn_source,neutral_flux_limiter_tn_eV,&
     &neutral_flux_limiter_eps,neutral_flux_limiter_fs_fraction,neutral_flux_limiter_fs_flux_min,&
     &ionization_ion_energy_fraction, heating_ion_fraction
 #else
-  NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr,cryopump_power,puff_slope, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,&
+  NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr,cryopump_power, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,&
   & diff_k_min, diff_k_max, k_max, Zeff,Pohmic, Tbg, bcflags, bohmth,&
     &bohm_density_thresh,bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
     &core_heat_conduction_mode,&
@@ -287,12 +289,6 @@ SUBROUTINE READ_input()
           WRITE(6,*) 'Boundary condition 6 (ITER core) has been removed; select a supported boundary condition explicitly.'
      STOP 1
   ENDIF
-  IF (bohmtypebc /= 0) THEN
-     IF (MPIvar%glob_id == 0) &
-          WRITE(6,*) 'Alternate Bohm boundary conditions have been removed; omit bohmtypebc or set it to 0. Received:', bohmtypebc
-     STOP 1
-  ENDIF
-
   IF (saveTau) THEN
      IF (MPIvar%glob_id == 0) &
           WRITE(6,*) 'saveTau output has been removed; omit saveTau or set it to .false.'
@@ -637,11 +633,7 @@ SUBROUTINE READ_input()
   input%field_from_grid   = field_from_grid
   input%compute_from_flux = compute_from_flux
   input%field_direction_from_element_flux = field_direction_from_element_flux
-  ! Accepted only so old namelists remain readable.
-  IF (divide_by_2pi .AND. MPIvar%glob_id == 0) WRITE(6,'(A)') &
-       'WARNING: divide_by_2pi is obsolete and ignored; provide cocos when reference fitting is unavailable.'
   input%jtor_path         = TRIM(ADJUSTL(jtor_path))
-  input%jtor_dimensions   = jtor_dimensions
   input%external_heating_path = TRIM(ADJUSTL(external_heating_path))
   input%external_heating_from_grid = external_heating_from_grid
   input%save_folder       = TRIM(ADJUSTL(save_folder))
@@ -651,13 +643,15 @@ SUBROUTINE READ_input()
   IF (ANY(density_chord /= density_chord_unset)) input%density_chord = density_chord
   utils%line_integrated_density_diagnostics = line_integrated_density_diagnostics
   input%target_density_xpr_path = TRIM(ADJUSTL(target_density_xpr_path))
-  input%target_density_dimension = target_density_dimension
-  input%target_density_xpr_dimension = target_density_xpr_dimension
   input%impurity_concentration_path = ''
-  input%impurity_concentration_dimension = 0
   input%zeff_path         = TRIM(ADJUSTL(zeff_path))
-  input%zeff_dimension    = zeff_dimension
-  input%puff_dimension   = puff_dimension
+  ! The HDF5 readers set these sizes when loading each dataset.
+  input%jtor_dimensions = 0
+  input%puff_dimension = 0
+  input%target_density_dimension = 0
+  input%target_density_xpr_dimension = 0
+  input%impurity_concentration_dimension = 0
+  input%zeff_dimension = 0
   input%diffusion_1D_path = TRIM(ADJUSTL(diffusion_1D_path))
   input%transport_model_path = TRIM(ADJUSTL(transport_model_path))
   input%impurity_model_path = TRIM(ADJUSTL(impurity_model_path))

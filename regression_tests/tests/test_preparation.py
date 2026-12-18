@@ -185,8 +185,7 @@ def me_harness(harness):
     (source / "impurity_model_w.nml").write_text("&IMPURITY_RADIATION_LST\n"
         " impurity_concentration_path = '/old/concentration.h5'\n impurity_concentration_dimension = 3\n/\n")
     render_parameter_file(source / "param.txt", source / "param_me.txt", {"target_density_path": "/old/density.h5"},
-                          {"target_density_dimension": 3},
-                          {"target_density_path": "input_lst", "target_density_dimension": "input_lst"})
+                          {}, {"target_density_path": "input_lst"})
     path = harness.catalog / "cases/legacy_case.json"
     case = json.loads(path.read_text())
     case["files"]["optional"].update(equilibrium_series="trajectory.h5", me_parameters="param_me.txt",
@@ -233,7 +232,7 @@ def test_me_preparation_selects_trajectory_endpoints_and_reuses_canonical_contro
     plan = json.loads((run.path / "run_plan.json").read_text())
     assert plan["moving_equilibrium_inputs"]["canonical_frames"] == mapping
     assert plan["moving_equilibrium_inputs"]["source_manifest"] == file_identity(bundle / "manifest.json")
-    values = read_selected_input_values(run.path / "param.txt", {"nts", "dt0", "tfi", "field_path", "jtor_path", "target_density_dimension"})
+    values = read_selected_input_values(run.path / "param.txt", {"nts", "dt0", "tfi", "field_path", "jtor_path", "target_density_path"})
     assert values["nts"] == len(mapping) - 1
     assert values["dt0"] * 2e-7 == pytest.approx(dt)
     assert values["tfi"] * 2e-7 == pytest.approx((len(mapping) - 1) * dt)
@@ -250,7 +249,7 @@ def test_me_preparation_selects_trajectory_endpoints_and_reuses_canonical_contro
                 for component in ("psi", "Jtor"):
                     np.testing.assert_array_equal(handle[f"equilibrium/{component}"][number],
                         np.arange(4).reshape(2, 2)+min(frame-1, 25)*10)
-    assert values["target_density_dimension"] == 3
+    assert values["target_density_path"] == str(run.path / "inputs/target_density.h5")
     assert (run.path / "inputs/target_density.h5").resolve() == bundle / "inputs/target_density.h5"
     assert (run.path / "inputs/restart.h5").is_symlink()
     impurity = read_selected_input_values(run.path / "inputs/impurity_model.nml", {"impurity_concentration_path", "impurity_concentration_dimension"})

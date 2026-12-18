@@ -68,10 +68,6 @@ def main():
                   "stab must be 1 (prescribed diagonal tau) or 2 (automatic diagonal tau)")
                  for value in (-1, 0, 3, 4, 5, 6))
     cases.append(("NUMER_LST", "stabilization_missing", "", default_albedos))
-    cases.append(("NUMER_LST", "legacy_bohm_zero", "bohmtypebc=0", default_albedos))
-    cases.extend(("NUMER_LST", f"removed_bohm_{value}", f"bohmtypebc={value}",
-                  "Alternate Bohm boundary conditions have been removed")
-                 for value in (1, 2))
     cases.extend([
         ("SWITCH_LST", "legacy_savetau_false", "saveTau=.false.", default_albedos),
         ("SWITCH_LST", "removed_savetau_true", "saveTau=.true.",

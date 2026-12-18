@@ -14,13 +14,7 @@ import numpy as np
 def parameters(*, nts=100, me=True, full_paths=False):
     # Legacy restart fixtures need their own clock and feedback inputs.
     suffix = "_0000.h5" if full_paths else ""
-    sizes = "" if full_paths else """
-    field_dimensions = 1000, 1000
-    jtor_dimensions = 1000, 1000
-    puff_dimension = 1000
-    target_density_dimension = 1000
-    target_density_xpr_dimension = 1000
-    zeff_dimension = 1000"""
+    field_size = "" if full_paths else "\n    field_dimensions = 1000, 1000"
     return f"""&SWITCH_LST
     ME = {'.true.' if me else '.false.'}
     read_gmsh = .true.
@@ -30,7 +24,7 @@ def parameters(*, nts=100, me=True, full_paths=False):
 /
 &INPUT_LST
     field_path = 'field{suffix}'
-    jtor_path = 'current{suffix}'{sizes}
+    jtor_path = 'current{suffix}'{field_size}
     zeff_path = 'controls.h5'
     target_density_path = ''
     external_heating_from_grid = .true.

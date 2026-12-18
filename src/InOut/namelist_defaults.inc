@@ -60,20 +60,14 @@
     field_from_grid = .TRUE.
     compute_from_flux = .TRUE.
     field_direction_from_element_flux = .TRUE.
-    divide_by_2pi = .FALSE.
     jtor_path = ''
-    jtor_dimensions = 0
     external_heating_path = ''
     external_heating_from_grid = .FALSE.
     save_folder = './'
     puff_path = ''
-    puff_dimension = 0
     target_density_path = ''
-    target_density_dimension = 0
     target_density_xpr_path = ''
-    target_density_xpr_dimension = 0
     zeff_path = ''
-    zeff_dimension = 0
     diffusion_1D_path = ''
     transport_model_path = 'transport_model.nml'
     impurity_model_path = 'impurity_model.nml'
@@ -102,7 +96,6 @@
     ptor = 4
     tmax = 1.5708d0
     npartor = 1
-    bohmtypebc = 0 ! Compatibility input; alternative Bohm assemblers are retired.
     exbdump = 1.d0
     neutralp_lambda = 0.d0
     newton_convergence = 'update'
@@ -234,7 +227,6 @@
     feedback_integral_gain_xpr = 0.d0
     feedback_derivative_gain_xpr = 0.d0
     cryopump_power = 0.d0
-    puff_slope = 0.d0 ! Accepted only for old namelist compatibility.
     density_source = 0.d0
     ener_source_e = 0.d0
     ener_source_ee = 0.d0
