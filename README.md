@@ -1,8 +1,41 @@
-# MHDG
+# SolEdge-HDG
 
 Plasma-fluid simulations with the hybridizable discontinuous Galerkin method.
 Scientific models, input formats and simulation workflows are indexed in
 [docs/](docs/README.md); that coverage is preliminary and incremental.
+
+## First checkpoint and plot
+
+With the [solver dependencies](#dependencies) installed, use a plain clone
+and initialize just the public postprocessor. The private regression data
+require separate authorization. Skip recursive submodule initialization.
+For a release candidate, add `--branch <candidate-branch>` to the clone
+command to select the branch containing the pinned dependencies and demo.
+
+```bash
+git clone https://github.com/wave46/MHDG.git
+cd MHDG
+git submodule update --init -- hdg_postprocess
+python3.12 -m venv ../hdg-env
+source ../hdg-env/bin/activate
+python -m pip install ./hdg_postprocess
+cd lib
+source Make.inc/init_vars_libs.sh
+make -j
+cd ..
+MPLBACKEND=Agg python unit_tests/check_circular_mesh.py test/MHDG-NGammaTiTeNeutral-serial-2D serial --demo ../hdg-first
+```
+
+Choose a new output directory for each run. The example generates a square
+domain with an analytic circular magnetic field (case 60), takes one step,
+and reads the numbered HDF5 checkpoint by path. Open `../hdg-first/overview.png`
+to inspect the fields and mesh. The initial plasma is nearly uniform. Small
+variations fill the colour scales. This is an installation check.
+
+For a physical equilibrium, follow the [simulation workflow](docs/simulation/configuration.md).
+See [example data and IMAS replay](docs/simulation/demo-data.md) for the
+separately supplied files and [regression setup](regression_tests/README.md#external-bundles-and-golden-references)
+for the private bundles.
 
 ## Dependencies
 

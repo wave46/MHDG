@@ -404,6 +404,25 @@ The profile's base limits apply to transport coefficients and magnetic data.
 
 ## External bundles and golden references
 
+With access to the private repository and Git LFS installed, run the
+following from a fresh solver clone. This checks out the data revision
+selected by the solver. Keep independent data checkouts and active runs
+in place when updating an older installation.
+
+```bash
+GIT_LFS_SKIP_SMUDGE=1 git submodule update --init -- regression_data
+git -C regression_data lfs install --local
+git -C regression_data lfs pull
+git -C regression_data lfs fsck
+python -m regression_tests bundle validate regression_data/bundles/legacy_case
+python -m regression_tests bundle validate regression_data/bundles/diverted_case
+python -m regression_tests bundle validate regression_data/bundles/moving_equilibrium
+```
+
+The moving case pins the limited bootstrap by checksum. Keep both bundles
+from the same data revision. Use a separate writable directory for builds
+and runs. The public installation example only needs `hdg_postprocess`.
+
 Use `bundle readiness` on a prepared source directory to see user-supplied,
 workflow-producible, optional, present and missing files. It reports producer
 prerequisites but does not run them. A missing required file makes readiness fail

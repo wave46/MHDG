@@ -29,6 +29,9 @@ and limited to the guides listed below.
 
 ## Simulation
 
+- [Example data and IMAS replay](simulation/demo-data.md) covers the optional
+  archives, notebook inputs and the distinction between current and historical runs.
+
 - [Solver flow](simulation/solver-flow.md): initialization, Newton assembly and
   solve, acceptance, recovery and outer continuation.
 - [Simulation configuration](simulation/configuration.md): parameter templates,

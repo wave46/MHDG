@@ -1,9 +1,9 @@
 """Check physical radii on startup, native restart and remeshing with the 2D thermal neutral solver."""
+import argparse
 import os
 from pathlib import Path
 import shlex
 import subprocess
-import sys
 import tempfile
 
 import h5py
@@ -50,18 +50,38 @@ def coordinates(path):
     return xy
 
 
-def main(executable, mode):
+def main(executable, mode, demo=None):
     launcher = shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")) + ["-n", "2"] if mode == "parall" else []
     command = [*launcher, Path(executable).resolve(), "inputs/square.geo"]
     env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+
+    def startup(root):
         (root / "inputs").mkdir()
         (root / "inputs/square.geo").write_text(GEOMETRY)
         (root / "param.txt").write_text(PARAMETERS.format(restart=".false.", steps=1))
         subprocess.run(command, cwd=root, env=env, check=True, timeout=60)
         checkpoint, = root.glob("Sol2D*_0001.h5")
-        original = coordinates(checkpoint)
+        return checkpoint, coordinates(checkpoint)
+
+    if demo is not None:
+        from hdg_postprocess.api import load_solution
+
+        demo.mkdir()
+        checkpoint, _ = startup(demo)
+        solution = load_solution(checkpoint)
+        figure, axes, fields = solution.plot.physical_overview()
+        if not np.isfinite(fields).all():
+            raise ValueError(f"Nonfinite physical fields in {checkpoint}")
+        solution.mesh.plot.full(ax=axes[-1, -1], linewidth=0.8)
+        axes[-1, -1].set_title("Poloidal mesh")
+        plot = demo / "overview.png"
+        figure.savefig(plot, dpi=150, bbox_inches="tight")
+        print(f"Checkpoint {checkpoint}\nPlot {plot}")
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        checkpoint, original = startup(root)
         checkpoint.rename(root / "Sol2D_saved.h5")
         (root / "param.txt").write_text(PARAMETERS.format(restart=".true.", steps=2))
         subprocess.run([*command, "Sol2D_saved"], cwd=root, env=env, check=True, timeout=60)
@@ -73,4 +93,8 @@ def main(executable, mode):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("mode", choices=("serial", "parall"))
+    parser.add_argument("--demo", type=Path, help="Keep the first step and plot in a new directory, skipping restart")
+    main(**vars(parser.parse_args()))
