@@ -19,9 +19,9 @@ case before running:
 | [param_steady.txt](../../test/param_steady.txt) | Steady solve at specified fixed diffusion | Saved plasma, using its embedded mesh |
 | [param_reference.txt](../../test/param_reference.txt) | Annotated Ohmic startup with adaptive diffusion continuation | Gmsh mesh and stationary equilibrium |
 
-The initial and diffusion templates use the same Ohmic plasma model.
+The three short templates use the 2D thermal neutral model with Ohmic heating.
 Check the boundary tags, recycling fractions and puff rate (initially zero).
-Both enable [Newton snapshots](restart-and-output.md#output-configuration-and-filenames).
+They enable [Newton snapshots](restart-and-output.md#output-configuration-and-filenames).
 Later steps overwrite snapshots with the same Newton iteration number.
 
 The [heat flux controls](../models/heat-flux-limiter.md) are independent.
@@ -41,10 +41,6 @@ The adaptive templates try mesh recovery before reducing the timestep on
 continuation the solver can also [retry a smaller diffusion cut](time-stepping.md#adaptive-diffusion-continuation).
 Growth and the Newton predictor start off. Check `dt_max` before enabling
 growth.
-
-The steady restart template uses legacy stepping. Before switching it to
-[physical time](time-stepping.md), review [density feedback](../inputs/controls.md).
-Its `target_variable = 2` requires a target-density file in physical time.
 
 The main blocks used in this guide are:
 

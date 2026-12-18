@@ -469,17 +469,28 @@ def check_time_input(executable, build_mode):
 
 def check_template_clocks(executable, directory):
     templates = Path(__file__).resolve().parents[1] / "test"
-    for name, dt, budget in [("initial", 1e-4, 5), ("diffred", 100., 1000)]:
+    for name, dt, maximum, budget in [
+        ("reference", 1e-4, 0., 5),
+        ("initial", 1e-4, 100., 5),
+        ("diffred", 100., 100., 1000),
+        ("steady", 1000., None, None),
+    ]:
         (directory / "param.txt").write_text((templates / f"param_{name}.txt").read_text())
         run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
                              text=True, capture_output=True, timeout=20)
         assert run.returncode == 0, (name, run.stdout, run.stderr)
         state = re.search(r"^TIME_INPUT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
         initial = re.search(r"^TIME_INIT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
-        assert state[:2] == ["adaptive", "seconds"] and state[-3:] == ["1", "0", str(budget)]
+        assert state[1] == "seconds", name
+        np.testing.assert_allclose(float(initial[1]), dt, rtol=1e-14, err_msg=name)
+        if name == "steady":
+            assert initial[-1] == "1"
+            assert state[-3:-1] == ["0", "0"]
+            continue
+        assert state[0] == "adaptive" and state[-3:] == ["1", "0", str(budget)]
         limits = [float(re.search(rf"^TIME_{key}_STEP\s+(\S+)", run.stdout, re.M)[1])
                   for key in ("MINIMUM", "MAXIMUM")]
-        np.testing.assert_allclose([float(initial[1]), *limits], [dt, 1e-6, 100.], rtol=1e-14, err_msg=name)
+        np.testing.assert_allclose(limits, [1e-6, maximum], rtol=1e-14, err_msg=name)
 
 
 def check_predictor_rate_gate(executable, directory, build_mode):

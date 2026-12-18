@@ -14,17 +14,12 @@ def main():
     repository = Path(__file__).resolve().parents[1]
     environment = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     parameter = "projection_recovery_distance_ratio"
-    templates = {
-        "param_reference.txt": 0.05,
-        "param_initial.txt": 0.05,
-        "param_diffred.txt": 0.05,
-        "param_steady.txt": 0.03,
-    }
+    templates = ("reference", "initial", "diffred", "steady")
     template = (repository / "test/param_initial.txt").read_text()
     omitted = re.sub(rf"(?mi)^\s*{parameter}\s*=[^\n]*\n", "", template)
     cases = [("omitted", omitted, 0.05)]
-    cases.extend(("reference_" + name, (repository / "test" / name).read_text(), ratio)
-                 for name, ratio in templates.items())
+    cases.extend((name, (repository / "test" / f"param_{name}.txt").read_text(), 0.05)
+                 for name in templates)
     for name, value, expected in [("explicit", "0.03", 0.03), ("zero", "0", 0.0),
                                   ("negative", "-0.01", None), ("nan", "NaN", None),
                                   ("infinity", "Infinity", None)]:
