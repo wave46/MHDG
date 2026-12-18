@@ -2,7 +2,6 @@
 
 &SWITCH_LST
   external_heating = .false.
-  import_diffusion_1D = .false.
   diff_reverse_Ip = .false.
   flux_limiter = .false.
   transport_1d = .false.
@@ -18,7 +17,6 @@
   driftexb = .false.
   testcase = 54
   OhmicSrc = .false.
-  ME = .false.
   RMP = .false.
   Ripple = .false.
   psdtime = .false.
@@ -48,13 +46,9 @@
   field_dimensions(2) = 200
   field_from_grid = .true.
   compute_from_flux = .false.
-  divide_by_2pi = .false.
   jtor_path = ''
-  jtor_dimensions(1) = 457
-  jtor_dimensions(2) = 457
   save_folder = './'
   puff_path = ''
-  puff_dimension = 1000
 /
 
 &NUMER_LST
@@ -84,7 +78,6 @@
   ptor = 1
   tmax = 0.698131700797732
   npartor = 1
-  bohmtypebc = 0
   exbdump = 1.
 /
 
@@ -154,11 +147,6 @@
   apply_trim = .false.
   puff = 4e18
   cryopump_power = 10.
-  density_source = 1.59
-  ener_source_e = 150.
-  ener_source_ee = 150.
-  sigma_source = 0.05
-  fluxg_trunc = 0.2
   Zeff = 1.
   Tbg = 50
   bcflags(1:4) = 1 1 1 1

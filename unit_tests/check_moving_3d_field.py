@@ -45,7 +45,7 @@ $EndElements
 
 def write_parameters(directory):
     template = ROOT / "regression_tests/cases/inputs/param_axisymmetric_3d.txt"
-    text = re.sub(r"(?m)^[ \t]*(ME|field_dimensions\([12]\))\s*=.*\n", "", template.read_text())
+    text = re.sub(r"(?m)^[ \t]*field_dimensions\([12]\)\s*=.*\n", "", template.read_text())
     settings = {
         "steady": ".false.", "dt0": f"{TIMESTEP:.17g}", "tmax": f"{TOROIDAL_SPAN}",
         "nrp": "1", "tNR": "1e-3", "flux_gaussian_width": "0.0", "density": f"{DENSITY}", "printint": "0",
