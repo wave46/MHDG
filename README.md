@@ -1,145 +1,122 @@
 # SolEdge-HDG
 
-Plasma-fluid simulations with the hybridizable discontinuous Galerkin method.
-Scientific models, input formats and simulation workflows are indexed in
-[docs/](docs/README.md); that coverage is preliminary and incremental.
+SolEdge-HDG simulates the plasma and neutrals at the edge of a tokamak.
+You can study how heating, cross-field transport, gas puffing and wall
+recycling affect density, temperature and flow in the scrape-off layer
+and divertor. The solver uses the hybridizable discontinuous Galerkin
+method on a mesh fitted to the wall. With a time sequence of magnetic
+equilibria, you can follow the edge plasma throughout a discharge, including
+transitions between limited and diverted configurations.
 
-## First checkpoint and plot
+![Electron temperature and adaptive P8 mesh during a 500 ms transition from diverted to limited plasma](docs/figures/evolving-equilibrium.gif)
 
-With the [solver dependencies](#dependencies) installed, use a plain clone
-and initialize just the public postprocessor. The private regression data
-require separate authorization. Skip recursive submodule initialization.
-For a release candidate, add `--branch <candidate-branch>` to the clone
-command to select the branch containing the pinned dependencies and demo.
+*This 500 ms segment of a discharge uses a synthetic equilibrium and a
+simplified wall. The dashed line marks the last closed flux surface.
+Electron temperature uses the same logarithmic scale throughout.*
+[Compare snapshots at 0, 250 and 500 ms](docs/figures/evolving-equilibrium.png)
+or [run the full ramp](examples/diverted/README.md#3-move-the-equilibrium)
+with `--to-limited`.
+
+For a new equilibrium, the [simulation guide](docs/simulation/configuration.md)
+describes how to establish a steady plasma and follow it as the magnetic
+equilibrium evolves. To explore existing results, the
+[postprocessing notebooks](docs/simulation/demo-data.md) include saved
+solutions, wall fluxes, transport profiles and an IMAS replay.
+
+## Building
+
+The example below uses GNU Fortran, PaStiX and Python 3.12. Check the
+[dependencies and library paths](docs/installation.md#dependencies)
+before building. Separate instructions cover
+[MPI with PETSc](docs/installation.md#mpi-with-petsc) and
+[Pitagora DCGP](docs/installation.md#pitagora-dcgp).
+
+Clone the solver and initialize the public postprocessor. The first
+example generates its own inputs and needs no private data. If you are
+using a release candidate, add `--branch <branch-or-tag>` to `git clone`.
 
 ```bash
-git clone https://github.com/wave46/MHDG.git
+git clone --single-branch https://github.com/wave46/MHDG.git
 cd MHDG
 git submodule update --init -- hdg_postprocess
 python3.12 -m venv ../hdg-env
 source ../hdg-env/bin/activate
 python -m pip install ./hdg_postprocess
 cd lib
-source Make.inc/init_vars_libs.sh
-make -j
+source Make.inc/init_vars_libs.sh && make -j
 cd ..
-MPLBACKEND=Agg python unit_tests/check_circular_mesh.py test/MHDG-NGammaTiTeNeutral-serial-2D serial --demo ../hdg-first
 ```
 
-Choose a new output directory for each run. The example generates a square
-domain with an analytic circular magnetic field (case 60), takes one step,
-and reads the numbered HDF5 checkpoint by path. Open `../hdg-first/overview.png`
-to inspect the fields and mesh. The initial plasma is nearly uniform. Small
-variations fill the colour scales. This is an installation check.
+## First checkpoint and plot
 
-For a physical equilibrium, follow the [simulation workflow](docs/simulation/configuration.md).
-See [example data and IMAS replay](docs/simulation/demo-data.md) for the
-separately supplied files and [regression setup](regression_tests/README.md#external-bundles-and-golden-references)
-for the private bundles.
-
-## Dependencies
-
-The default GCC build needs a Fortran compiler and MPI wrapper, BLAS/LAPACK,
-HDF5 with Fortran support, the Gmsh SDK, and SCOTCH/PaStiX or PETSc. A Debian
-starting point for the system dependencies is:
+This small 2D example takes one step in an analytic circular magnetic
+field on a square domain. From the solver root, run
 
 ```bash
-sudo apt-get install make pkg-config gfortran openmpi-bin libopenmpi-dev \
-  libblas-dev liblapack-dev liblapacke-dev libxt-dev libhdf5-dev libhwloc-dev
+MPLBACKEND=Agg python unit_tests/check_circular_mesh.py \
+  test/MHDG-NGammaTiTeNeutral-serial-2D serial --demo ../hdg-first
 ```
 
-Install [SCOTCH](https://gitlab.inria.fr/scotch/scotch) and
-[PaStiX](https://solverstack.gitlabpages.inria.fr/pastix/), or provide PETSc.
-Use LP64 BLAS/LAPACK and 32-bit indices for SCOTCH/PaStiX. PETSc must use
-real double precision, 32-bit indices and Fortran bindings. PETSc 3.26.0
-with MUMPS has been tested. Check older builds for the Fortran binding of
-`MatGetFactorAvailable`. The 3.18.1 build tested here lacked it and failed
-to link.
+Open `../hdg-first/overview.png`. The panels show plasma and neutral
+density, ion and electron temperature, parallel Mach number and the
+poloidal mesh. The initial plasma is almost uniform. Check the colour
+bar ranges before interpreting the small variations across the domain.
 
-Install a [Gmsh SDK](https://gmsh.info/bin/Linux/) and set `MHDG_GMSH_DIR`
-to its root.
+The numbered HDF5 checkpoint in the same directory contains the plasma
+state and mesh used for the plot. Choose a new output directory if you
+repeat the example.
 
-## Building
+## Example datasets
 
-Review [arch.make](lib/Make.inc/arch.make) and the paths in the chosen
-initialization script, then build from `lib/`:
+The circular example generates its own inputs. For the other examples,
+ask the SolEdge-HDG developers for the ZIP you need. Extract its contents
+directly into the corresponding data directory.
+
+| Example | Destination from the solver root |
+| --- | --- |
+| [Diverted plasma](examples/diverted/README.md) | `examples/diverted/data/` |
+| [Postprocessing and IMAS notebooks](docs/simulation/demo-data.md) | `hdg_postprocess/demos/data/` |
+
+Save the ZIPs beside the solver checkout. After [initializing the public
+postprocessor](#building), run either or both commands from the solver root.
 
 ```bash
-cd lib
-source Make.inc/init_vars_libs.sh
-make -j
+unzip ../SolEdge-HDG-simulation-examples.zip -d examples/diverted/data
+unzip ../SolEdge-HDG-postprocessing-examples.zip -d hdg_postprocess/demos/data
 ```
 
-The default configuration builds serial, 2D `NGammaTiTeNeutral` with PaStiX
-and copies the executable to `test/`. `arch.make` uses `pkg-config` for HDF5
-(`hdf5_fortran`, or Debian's `hdf5` metadata), dense algebra and the selected
-sparse solver. OpenBLAS is preferred when available; set
-`MHDG_BLAS_PACKAGES='blas lapack'` to select those packages explicitly.
-Gmsh's shared library is found under the SDK's `lib` or `lib64` directory.
+Each `data/` directory should contain a `README.txt` directly inside it.
+If your archive manager creates an extra folder, move its contents up one level.
 
-For Pitagora DCGP, source
-[init_vars_libs_pitagora.sh](lib/Make.inc/init_vars_libs_pitagora.sh) instead.
-It selects `MODE=parall`, `PASTIX=no`, `PETSC=yes` and defaults to the Gmsh
-SDK at `$HOME/libs/gmsh-4.14.1`. The local initializer uses a 4.11.1 SDK path.
-Other environment examples are
-[arch.make_meso](lib/Make.inc/arch.make_meso) and
-[init_vars_libs_meso.sh](lib/Make.inc/init_vars_libs_meso.sh).
+## Simulating a discharge
 
-Explicit `make` arguments override build selections, for example
-`make -j MODE=parall PASTIX=no PETSC=yes`. Use `make clean` before switching
-model, serial/parallel mode, compiler, build type or solver backend; otherwise
-rebuild with `make -j`. Source the same dependency environment in runtime jobs.
-PETSc runtime settings are described under
-[linear-solver selection](docs/simulation/configuration.md#linear-solver-selection).
+The [diverted plasma tutorial](examples/diverted/README.md) follows an
+Ohmic plasma from startup to a moving equilibrium. The supplied steady
+checkpoint lets you explore the transient directly. To change heating,
+recycling or flux limits, see
+[Changing the physics](examples/parameters.md).
 
-## Running
+For a 2D Ohmic discharge, prepare a [tagged mesh and wall geometry](docs/simulation/configuration.md#prepare-geometry-and-physical-inputs),
+a [magnetic equilibrium](docs/inputs/equilibrium.md) and a copy of the
+[startup parameters](test/param_initial.txt) called `param.txt`. Set the
+puff rate and recycling fractions for your wall. The template starts
+with zero puff.
 
-The solver reads `param.txt` in its working directory. The build copies the
-executable to `test/`, a convenient location for a basic run. Copy an appropriate
-parameter template to `param.txt`, then set your equilibrium/current inputs,
-sources and an existing output directory.
-The solver includes its standard triangular Fekete nodes.
-Mesh and geometry files can be stored anywhere. Create `res/` inside the
-run directory for temporary mesh files.
-See [simulation configuration](docs/simulation/configuration.md) for template
-selection, geometry preparation and the initialization workflow.
-
-For a serial run from the repository root:
+Keep each discharge in a separate directory. From the solver root, copy
+the serial executable to the directory containing your inputs.
 
 ```bash
-cd test
+cp test/MHDG-NGammaTiTeNeutral-serial-2D /path/to/discharge/
+cd /path/to/discharge
 mkdir -p res
-./MHDG-NGammaTiTeNeutral-serial-2D /path/to/mesh.msh
+./MHDG-NGammaTiTeNeutral-serial-2D mesh.msh
 ```
 
-Supply a saved solution as the second argument to initialize or continue:
+The startup uses high diffusion to smooth early gradients. Follow
+[diffusion reduction and steady restart](docs/simulation/configuration.md#obtain-an-initial-plasma-and-reduce-diffusion)
+before interpreting steady profiles. From a converged state you can
+[scan the puff rate](docs/simulation/configuration.md#exploratory-steady-puff-scans)
+or [advance a moving equilibrium](docs/simulation/configuration.md#advance-a-moving-equilibrium).
 
-```bash
-./MHDG-NGammaTiTeNeutral-serial-2D /path/to/mesh.msh checkpoint.h5
-```
-
-Use the parallel executable with your site's MPI launcher, for example:
-
-```bash
-mpirun -np 2 ./MHDG-NGammaTiTeNeutral-parall-2D /path/to/mesh.msh checkpoint.h5
-```
-
-Mesh and solution arguments accept full filenames or legacy stems. See
-[restart and output](docs/simulation/restart-and-output.md) for checkpoint
-interpretation and filenames, and [physical time stepping](docs/simulation/time-stepping.md)
-for time units, final-time stopping and adaptive intervals.
-
-For an older executable that needs a node table, export the standard values with
-`python3 tools/export_fekete_nodes.py /path/to/positionFeketeNodesTri2D.h5`.
-A table with that name in the run directory also overrides the embedded nodes
-in current builds, for example when reproducing a run that used custom nodes.
-
-## Testing and postprocessing
-
-The [regression guide](regression_tests/README.md) and
-[unit-test guide](unit_tests/README.md) describe verification and their
-requirements. Regression workflows use external case bundles and include
-warm/cold runs, MPI/OpenMP comparisons and golden references.
-
-For visualization and example notebooks, see
-[HDG_postprocess](https://github.com/wave46/HDG_postprocess).
+The [physics and numerical guides](docs/README.md) describe model
+assumptions, units, convergence tests and the contents of saved solutions.
