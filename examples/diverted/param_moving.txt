@@ -1,0 +1,164 @@
+! Follow the first 40 ms of the magnetic history at fixed puff.
+! Start from the 1 m^2/s steady state. Use the first three equilibrium frames.
+
+&SWITCH_LST
+    readMeshFromSol = .true.        ! Use the mesh embedded in the saved solution
+    OhmicSrc = .true.
+    external_heating = .false.      ! Add ion and electron deposition from heating.h5
+    impurity_radiation = .false.
+    transport_1d = .false.          ! Use prescribed background diffusivities
+    flux_limiter = .true.           ! Limit parallel heat flux on open field lines
+    neutral_perpendicular_diffusion = .true.
+    neutral_wall_sources_in_elements = .false.  ! Apply puff and pump at the wall
+    saveNR = .true.                 ! Later steps reuse the same Newton iteration filenames
+
+    steady = .false.
+    psdtime = .false.
+    target_variable = 0             ! Fixed puff. No density target file is needed.
+/
+
+&INPUT_LST
+    field_path = 'equilibrium_series.h5'
+    compute_from_flux = .true.      ! Reconstruct Br, Bz and Jtor from flux
+    ! field_direction_from_element_flux = .true.  ! Default for this 2D equilibrium
+    transport_model_path = 'transport_model.nml'
+    impurity_model_path = 'impurity_model.nml'
+    external_heating_from_grid = .true.
+    external_heating_path = 'heating.h5'   ! Power densities [W/m^3] when enabled
+    save_folder = './'              ! Existing output directory with trailing slash
+/
+
+&NUMER_LST
+    stab = 2                        ! Automatic stabilization
+    newton_formulation = 'incremental'
+    newton_convergence = 'update'   ! 'update', 'residual' or 'both'
+    residual_atol = 1e-6            ! Used with 'residual' or 'both'
+    residual_rtol = 1e-4
+    nrp = 40                        ! Maximum Newton iterations per physical step
+    tNR = 2e-4                      ! Newton update tolerance
+    div = 1e5                       ! Divergence threshold
+
+    ! 2D thermal models backtrack inadmissible Newton updates by default.
+    ! newton_positivity_backtracking = .true.
+    newton_backtrack_min = 0.01     ! Minimum damping factor during backtracking
+    check_neutral_positivity = .true.  ! Check nodes and volume quadrature points
+/
+
+&ADAPT_LST
+    geometry_path = 'geometry.geo'  ! Wall for boundary repair and remeshing
+    repair_initial_mesh = .true.
+    adaptivity = .true.
+    evaluator = 3                   ! Size by gradients and detect oscillations
+    gradient_spacing_ratio = 0.15
+    gradient_fields = 1, 7, 8, 11   ! Density, Ti, Te and neutral density
+    n_quant_ind = 1, 7, 8, 11
+    shockcp_adapt = 2
+    param_est = 1, 2, 7, 8
+    thr_ind = 1e-5
+    quant_ind = 1
+    tol_est = 1e-6
+    difference = 1
+    velocity_local_sound = .false.
+
+    ! Stretch triangles along flux surfaces. Mesh sizes are in metres.
+    align_mesh = .true.
+    alignment_max_stretch = 20.0
+    mesh_size_min = 5e-7
+    mesh_size_max = 0.20
+    max_elements = 8000
+    max_boundary_repairs = 20
+
+    ! Remesh on divergence or oscillations, without scheduled refinements.
+    time_adapt = .false.
+    nr_adapt = .false.
+    rest_adapt = .false.
+    freq_t_adapt = 1
+    freq_nr_adapt = 5
+    div_adapt = .true.
+    max_divergence_refinements = 3
+    osc_adapt = .true.
+    max_oscillation_refinements = 4
+    osc_tol = -3.2                  ! Refine above this log10 oscillation score
+    osc_check = -3.6                ! Keep a recovery state at or below this score
+    limit_transfer = .true.         ! Limit undershoots after remeshing
+    projection_recovery_distance_ratio = 0.05
+/
+
+&GEOM_LST /
+&MAGN_LST /
+
+&TIME_LST
+    time_mode = 'adaptive'
+    time_units = 'seconds'
+    tis = 1                         ! BDF1
+    t_start = 0.0                   ! Starting from a steady solution [s]
+    t_final = 0.04                  ! End of the magnetic history [s]
+    dt0 = 0.02                      ! First physical timestep [s]
+
+    dt_reduce_on_failure = .true.   ! Retry a recoverable failure with half the step
+    dt_min = 1e-6                   ! Minimum retry interval [s]
+    dt_grow_on_easy = .false.       ! Set true to grow after consecutive easy steps
+    dt_max = 0.02                   ! Maximum timestep [s]
+    dt_growth_factor = 1.2
+    dt_growth_easy_steps = 2
+    newton_predictor = .false.      ! Extrapolate the Newton guess from accepted steps
+    newton_predictor_rate_limit = 0.35  ! Maximum relative change in rates
+/
+
+&PHYS_LST
+    ! Set all four diffusivities [m^2/s] for the intended plasma.
+    diff_n = 1.0                    ! Density
+    diff_u = 1.0                    ! Parallel momentum
+    diff_e = 1.0                    ! Ion energy
+    diff_ee = 1.0                   ! Electron energy
+
+    ! Neutral transport
+    diff_nn = 2e8                   ! Upper and lower neutral diffusivity bounds [m^2/s]
+    diff_nn_min = 1.0
+    ! neutral_flux_limiter_mode = 'lagged_flux_limiter'  ! Thermal neutral default, or 'off'
+    neutral_flux_limiter_tn_source = 'ti'
+    neutral_flux_limiter_tn_eV = 5.0  ! Temperature floor with 'ti', value with 'fixed' [eV]
+    neutral_flux_limiter_fs_fraction = 1.0
+
+    ! Parallel heat conduction
+    epn = 2.5                       ! Classical conductivity exponent
+    ! Closed field lines use 'mean_free_path' here. Uncomment to select 'neoclassical' or 'off'.
+    ! core_heat_conduction_mode = 'mean_free_path'
+    c_fli = 0.6                     ! Open-field ion and electron free-streaming fractions
+    c_fle = 0.3
+    T_fluxlim_maxi = 150e3          ! Ion and electron conductivity ceilings [eV]
+    T_fluxlim_maxe = 150e3
+
+    Zeff = 1.0                      ! Effective charge for Ohmic heating
+
+    ! Sources and wall conditions
+    puff = 4e19                     ! Fixed gas injection [particles/s]
+    Gmbohm = 2.5                    ! Ion and electron sheath heat transmission coefficients
+    Gmbohme = 4.5
+    recycle_plasma_diffusion = .false.  ! Recycle the advective ion flux only
+    Re = 1.0                        ! Plasma recycling at the wall
+    Re_pump = 0.95                  ! Plasma recycling at the pump
+    Re_n = 1.0                      ! Neutral recycling at the wall, 1 disables absorption
+    ! Re_n_pump = 0.95              ! Default neutral recycling at the pump for this model
+    cryopump_power = 0.0            ! Pumping speed [m^3/s]
+
+    ! Check solver tags 1 to 10. Gmsh group 2 (OUT) maps to tag 9.
+    ! 1 Dirichlet, 2 weak Dirichlet, 50 Bohm wall, 55 pump, 56 puff.
+    bcflags = 1, 50, 1, 1, 55, 56, 50, 2, 50, 50
+/
+
+! Gaussian heating adds to Ohmic and imported heating. Set nominal full-torus powers.
+&GAUSSIAN_SOURCE_LST
+    dr = 0.0, dz = 0.0              ! Offsets from the magnetic axis [m]
+    sigmar = 0.15, sigmaz = 0.15    ! R and Z widths at 1/e of the peak [m]
+    ion_power = 0.0                 ! [W]
+    electron_power = 0.0            ! [W]
+/
+
+&UTILS_LST
+    balance_diagnostics_mode = 'summary'
+    residual_diagnostics_mode = 'summary'
+    freqsave = 1                    ! Save each accepted physical step
+/
+
+&LSSOLV_LST /                      ! Use the linear solver selected by the build
