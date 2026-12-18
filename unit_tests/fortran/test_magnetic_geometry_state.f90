@@ -201,13 +201,14 @@ CONTAINS
   END SUBROUTINE test_canonical_field_fit
 
   SUBROUTINE test_mesh_field_fit()
+    USE, INTRINSIC :: ieee_exceptions, ONLY: ieee_divide_by_zero, ieee_get_flag, ieee_set_flag
     TYPE(equilibrium_geometry_t) :: geometry
     TYPE(poloidal_field_fit_t) :: fit
     REAL*8 :: r(17), z(17), psi(17,17), br(17,17), bz(17,17)
     REAL*8 :: xy(8,2)
     INTEGER :: faces(8,2), ierr
     CHARACTER(LEN=256) :: message
-    LOGICAL :: inside(17,17)
+    LOGICAL :: inside(17,17), divided_by_zero
 
     CALL fill_circular_flux(2.d0, r, z, psi)
     CALL geometry%init(r, z, psi, ierr, message)
@@ -217,7 +218,10 @@ CONTAINS
     xy(:,2) = [-0.55d0,-0.55d0,0.55d0,0.55d0,-0.15d0,-0.15d0,0.15d0,0.15d0]
     faces(:,1) = [1,2,3,4,5,6,7,8]
     faces(:,2) = [2,3,4,1,6,7,8,5]
+    CALL ieee_set_flag(ieee_divide_by_zero, .FALSE.)
     CALL grid_inside_boundary(r, z, xy, faces, [-1.d0,1.d0], inside)
+    CALL ieee_get_flag(ieee_divide_by_zero, divided_by_zero)
+    CALL assert_true(.NOT. divided_by_zero, 'horizontal wall segments must not divide by zero')
     CALL assert_true(COUNT(inside)==112 .AND. .NOT.ANY(inside(8:10,8:10)), 'mesh cutout')
 
     CALL fill_poloidal_field(geometry, r, z, 1.d0, br, bz)

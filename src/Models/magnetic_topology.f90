@@ -657,11 +657,15 @@ CONTAINS
           s = -1.d0 + 2.d0*REAL(isample)/REAL(nsample)
           CALL evaluate_wall_position(wall_coordinates, wall_faces(iface, :), &
                reference_nodes, s, r1, z1)
-          DO iz = 1, SIZE(z)
-             IF ((z0 > z(iz)) .EQV. (z1 > z(iz))) CYCLE
-             intersection_r = r0 + (z(iz) - z0)*(r1 - r0)/(z1 - z0)
-             WHERE (r < intersection_r) inside(iz,:) = .NOT. inside(iz,:)
-          ENDDO
+          ! Horizontal segments never cross. Guard the whole loop since the
+          ! compiler can evaluate 1/(z1-z0) before the per-row crossing test.
+          IF (z1 /= z0) THEN
+             DO iz = 1, SIZE(z)
+                IF ((z0 > z(iz)) .EQV. (z1 > z(iz))) CYCLE
+                intersection_r = r0 + (z(iz) - z0)*(r1 - r0)/(z1 - z0)
+                WHERE (r < intersection_r) inside(iz,:) = .NOT. inside(iz,:)
+             ENDDO
+          ENDIF
           r0 = r1
           z0 = z1
        ENDDO
