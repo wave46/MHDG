@@ -1,75 +1,62 @@
 # Restart and solution output
 
-A saved solution can initialize a new physical transient or continue an
-existing one. Saved metadata selects the action, with the same rules for
-fixed and moving magnetic equilibrium.
-
 ## Starting from a Gmsh geometry
 
-Pass a tagged poloidal `.geo` as the first argument for a cold start. Keep
-the usual `param.txt` and physics inputs in the run directory.
+Put `param.txt` and your physics inputs in the run directory. For a cold
+start, pass a tagged poloidal geometry.
 
 ```bash
 ./MHDG-NGammaTiTeNeutral-serial-2D /path/to/geometry.geo
 ```
 
-The solver uses its Gmsh library to create `res/mesh_from_geometry.msh`, in
-Gmsh 2.2 ASCII format. It uses the geometry again if mesh repair or adaptivity
-is active. The geometry's element order applies unless `set_2d_order` is
-enabled, in which case `order_2d` applies to the generated mesh.
+Use physical surface 4 for the plasma and one physical group per exterior
+curve. Tag the inner boundary 1, outer wall 2, limiter 3, pump 5 and puff 6.
+Set the boundary conditions in `bcflags`, usually `bcflags(5) = 55` for the
+pump and `bcflags(6) = 56` for the puff.
 
-Use a triangular poloidal mesh, physical surface 4 for the domain, and one
-physical group per exterior curve. The supported curve tags are 1 for the
-inner boundary, 2 for the outer wall, 3 for the limiter, 5 for pump, and 6
-for puff. Boundary conditions still come from `bcflags` in the input deck.
-The usual pump and puff boundary conditions are `bcflags(5) = 55` and
-`bcflags(6) = 56`.
+Gmsh writes `res/mesh_from_geometry.msh` in 2.2 ASCII format. Set
+`set_2d_order = .true.` to use `order_2d` or keep the geometry's
+[triangular order (P1–P8)](configuration.md#choose-the-triangular-mesh-order).
+Keep the geometry for mesh repair and adaptation.
 
 ## Starting from a saved solution
 
-Configure `param.txt`, then supply the saved solution as the second argument.
-For example, from the executable's working directory:
+Pass the mesh first and the checkpoint second.
 
 ```bash
 ./MHDG-NGammaTiTeNeutral-serial-2D /path/to/mesh.msh checkpoint.h5
 ```
 
-Full filenames are preferred; legacy mesh and solution stems remain accepted.
-To use the mesh stored in the solution, set `readMeshFromSol = .true.` in
-`SWITCH_LST`; the first command-line argument is still required. Otherwise
-supply the matching mesh. Projection onto a different mesh through an
-additional command-line argument is unsupported.
+With `readMeshFromSol = .true.` in `SWITCH_LST`, the solver uses the saved
+mesh and polynomial degree regardless of `order_2d`. Keep the mesh argument.
+Otherwise, supply the matching mesh. The command line accepts legacy file
+stems but cannot project onto a different mesh.
 
-For a 3D run, retain the `Sol3D` filename prefix for a restart or `Sol2D`
-for a poloidal seed. When mesh metadata is present, the solver checks the
-poloidal coordinates in metres, ordered element connectivity, face numbering
-and Dirichlet face count. Preserve the order of boundary records in the mesh.
-Reordering them can assign the saved trace to different physical faces.
-A 3D checkpoint must also have the same toroidal angles. Older files without
-mesh metadata require manual verification. A legacy moving-equilibrium
-restart continues from the saved clock and feedback history. Set `nts` to
-the final global step, including steps already completed.
+Keep the plasma model and reference scales consistent. The solver loads
+conservative variables in solver units without rescaling them.
 
-| Saved solution | Action with an explicit physical `time_mode` |
+With an explicit physical [time mode](time-stepping.md), the solver reports
+which action it selected from the checkpoint metadata.
+
+| Saved solution | Start of the physical run |
 | --- | --- |
-| Steady or pseudo-time solution | Initialize at configured `t_start`, with numerical index zero and fresh feedback history |
-| Physical transient checkpoint | Continue the saved physical time, numerical index and active feedback state |
+| Steady or pseudo-time solution | Start at `t_start`, step zero, with fresh feedback history. |
+| Physical checkpoint, even at step 1 | Resume the saved time, step and feedback state. Changing `t_start` has no effect. |
 
-No restart-mode switch is required. A physical step-1 checkpoint continues
-normally; its index does not make it an initialization solution. Startup
-reports the selected action. Changing `t_start` does not reset a physical
-checkpoint's clock.
+For a legacy moving-equilibrium restart, set `nts` to the final global step,
+including completed steps. The saved clock and feedback history continue.
 
-Use a compatible plasma model and reference scales: conservative arrays are
-loaded in solver units, without conversion between reference normalizations.
-BDF1 continues from the loaded accepted solution; earlier BDF states are not
-reconstructed. See [time stepping](time-stepping.md) for mode configuration.
+**Mesh compatibility.** Preserve boundary record order so the saved trace
+stays on the same faces. Where metadata is available, the solver checks
+poloidal coordinates in metres, ordered connectivity, face numbering and
+the Dirichlet face count. Check older meshes manually. For 3D, keep the
+`Sol2D` filename prefix for a poloidal seed or `Sol3D` for a 3D restart.
+A 3D restart also requires matching toroidal angles.
 
-Legacy runs requesting a higher BDF order restart with BDF1, then increase
-order as accepted states accumulate. A BDF3 restart therefore uses orders
-1, 2, 3 on its first three advances. Physical time, global step and input-frame
-indexing continue from the checkpoint. Full higher-order history is not saved,
-so this startup is not identical to an uninterrupted higher-order run.
+**Time integration.** Only the last accepted state is available to BDF1.
+Legacy higher-order runs rebuild their history, so a BDF3 restart uses
+orders 1, 2 and 3 on successive advances. Results can differ from an
+uninterrupted run even though the time, step and input frames continue.
 
 ### Final time and prescribed inputs
 
