@@ -372,6 +372,11 @@ It uses generated meshes and the existing reference-node file, with no plasma
 solve or external case data. Pass the same `MODE`, model and build options as
 the current solver cache; no clean is needed when those options are unchanged.
 
+`make check-circular-mesh` runs the 2D `NGammaTiTeNeutral` solver on a
+square centred at local zero. It checks that the saved radius stays centred
+at `R0` through startup, native restart and refinement. Parallel builds use
+two ranks.
+
 `make check-adaptive-element-limit` generates small Gmsh meshes on a generic
 square. It checks unlimited, exact-cap and oversized candidates, high-order
 triangle counts, rejected-file preservation, retained mesh coordinates/fields,

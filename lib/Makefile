@@ -297,6 +297,10 @@ check-equilibrium-series : equilibrium_series.o heating_series.o
 check-moving-3d-field : MHDG
 	python3 ../unit_tests/check_moving_3d_field.py ./MHDG-$(MDL)-$(MODE)-$(DIM) $(MODE)
 
+.PHONY: check-circular-mesh
+check-circular-mesh : MHDG
+	python3 ../unit_tests/check_circular_mesh.py ./MHDG-$(MDL)-$(MODE)-$(DIM) $(MODE)
+
 .PHONY: check-gaussian-sources
 check-gaussian-sources : MHDG
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_gaussian_sources.f90 $(filter-out MHDG.o Convergence.o %_check.o,$(shell printf '%s ' *.o)) -o gaussian_sources_check $(LIB)

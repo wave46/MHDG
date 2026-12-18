@@ -182,11 +182,8 @@ CONTAINS
       CALL mesh_preprocess_serial(ierr)
       IF (ierr == 0) ERROR STOP 'Invalid boundary connectivity in adaptive mesh'
 
+      ! Transfer uses physical R,Z on both meshes. load_gmsh_mesh already applied R0.
       Mesh%X = Mesh%X*phys%lscale
-
-      IF ((switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80)) THEN
-         Mesh%X(:,1) = Mesh%X(:,1) - geom%R0
-      END IF
 
    END SUBROUTINE load_new_mesh_gmsh
 
@@ -684,21 +681,28 @@ CONTAINS
       TYPE(solver_status_t), INTENT(OUT) :: status
       TYPE(gmsh_t) :: gm
       REAL*8 :: origin(2)
-      REAL*8, ALLOCATABLE, TARGET :: local_xy(:,:)
-      REAL*8, POINTER :: coordinates(:,:)
+      REAL*8, ALLOCATABLE, TARGET :: local_xy(:,:), circular_xy(:,:)
+      REAL*8, POINTER :: coordinates(:,:), geometry_xy(:,:)
       LOGICAL :: use_bamg
 
       use_bamg = PRESENT(shape)
-      CALL open_remesh_geometry(gm,use_bamg,vertices_coordinates,width,boundary_faces,origin)
-      coordinates => vertices_coordinates
+      ! The circular CAD and its sizing field use local coordinates (R-R0,Z).
+      geometry_xy => vertices_coordinates
+      IF (switch%axisym .AND. switch%testcase >= 60 .AND. switch%testcase < 80) THEN
+         circular_xy = vertices_coordinates
+         circular_xy(:,1) = circular_xy(:,1) - geom%R0
+         geometry_xy => circular_xy
+      ENDIF
+      CALL open_remesh_geometry(gm,use_bamg,geometry_xy,width,boundary_faces,origin)
+      coordinates => geometry_xy
       IF (ANY(origin/=0.d0)) THEN
-         ALLOCATE(local_xy(SIZE(vertices_coordinates,1),2))
-         local_xy(:,1) = vertices_coordinates(:,1)-origin(1)
-         local_xy(:,2) = vertices_coordinates(:,2)-origin(2)
+         ALLOCATE(local_xy(SIZE(geometry_xy,1),2))
+         local_xy(:,1) = geometry_xy(:,1)-origin(1)
+         local_xy(:,2) = geometry_xy(:,2)-origin(2)
          coordinates => local_xy
       ENDIF
       CALL set_meshing_options(gm,use_bamg)
-      CALL set_background_view(gm,vertices_coordinates,connectivity,width,origin,shape)
+      CALL set_background_view(gm,geometry_xy,connectivity,width,origin,shape)
       CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status,coordinates,boundary_faces)
       IF (status%outcome == solve_success) CALL export_adaptive_candidate(gm,origin,p_order,status)
       CALL gm%finalize()

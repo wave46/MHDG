@@ -1698,9 +1698,6 @@ CONTAINS
     NULLIFY(X_glob, T_glob, u_glob, q_glob)
 
 #else
-    Mesh%X = Mesh%X*phys%lscale
-    Mesh%X = Mesh%X/phys%lscale
-
     ! Project the check-point solution to the new mesh
 #ifdef TOR3D
     IF (.NOT. ASSOCIATED(Mesh%toroidal)) CALL define_toroidal_discretization()
@@ -2447,10 +2444,6 @@ ENDSUBROUTINE update_delta_te
          ENDIF
       ENDIF
 
-
-      IF ((switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80)) THEN
-         Mesh%X(:,1) = Mesh%X(:,1) - geom%R0
-      END IF
       IF (adapt%shockcp_adapt .GT. 0 .AND. MPIvar%glob_id == 0) THEN
          CALL copy_file(mesh_filename,"./res/temp.msh")
       ENDIF

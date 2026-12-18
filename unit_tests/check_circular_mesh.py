@@ -1,0 +1,76 @@
+"""Check physical radii on startup, native restart and remeshing with the 2D thermal neutral solver."""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+
+import h5py
+import numpy as np
+
+
+GEOMETRY = """Point(1)={-.3,-.3,0,.3};
+Point(2)={.3,-.3,0,.3};
+Point(3)={.3,.3,0,.3};
+Point(4)={-.3,.3,0,.3};
+Line(1)={1,2};
+Line(2)={2,3};
+Line(3)={3,4};
+Line(4)={4,1};
+Curve Loop(1)={1,2,3,4};
+Plane Surface(1)={1};
+Physical Curve(2)={1,2,3,4};
+Physical Surface(4)={1};
+"""
+
+PARAMETERS = """&SWITCH_LST testcase=60, axisym=.true., read_gmsh=.true., readMeshFromSol={restart} /
+&INPUT_LST /
+&NUMER_LST nrp=8, tNR=1e-4 /
+&ADAPT_LST
+    geometry_path='inputs/square.geo', adaptivity={restart}, time_adapt={restart}
+    evaluator=1, align_mesh=.false., mesh_size_max=.12, div_adapt=.false., osc_adapt=.false.
+/
+&GEOM_LST R0=3.4, q=3.5 /
+&MAGN_LST /
+&TIME_LST dt0=.001, nts={steps} /
+&PHYS_LST bcflags(2)=1, diff_nn=2e4 /
+&UTILS_LST printint=0 /
+&LSSOLV_LST /
+&INITIAL_STATE_LST density=1e19, parallel_velocity=0., ion_temperature=30., electron_temperature=30., neutral_density=1e17 /
+"""
+
+
+def coordinates(path):
+    with h5py.File(path) as solution:
+        xy = solution["mesh/X"][:]
+        assert np.isfinite(solution["solution/u"][:]).all()
+    np.testing.assert_allclose(xy.min(axis=1), [3.1, -.3], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(xy.max(axis=1), [3.7, .3], rtol=0, atol=1e-12)
+    return xy
+
+
+def main(executable, mode):
+    launcher = shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")) + ["-n", "2"] if mode == "parall" else []
+    command = [*launcher, Path(executable).resolve(), "inputs/square.geo"]
+    env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "inputs").mkdir()
+        (root / "inputs/square.geo").write_text(GEOMETRY)
+        (root / "param.txt").write_text(PARAMETERS.format(restart=".false.", steps=1))
+        subprocess.run(command, cwd=root, env=env, check=True, timeout=60)
+        checkpoint, = root.glob("Sol2D*_0001.h5")
+        original = coordinates(checkpoint)
+        checkpoint.rename(root / "Sol2D_saved.h5")
+        (root / "param.txt").write_text(PARAMETERS.format(restart=".true.", steps=2))
+        subprocess.run([*command, "Sol2D_saved"], cwd=root, env=env, check=True, timeout=60)
+        first, = root.glob("Sol2D*_0001.h5")
+        second, = root.glob("Sol2D*_0002.h5")
+        np.testing.assert_allclose(coordinates(first), original, rtol=0, atol=1e-12)
+        assert coordinates(second).shape[1] > original.shape[1], "expected a finer mesh after transfer"
+    print("Circular mesh startup, restart and remeshing passed")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

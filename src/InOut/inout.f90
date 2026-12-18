@@ -1741,9 +1741,9 @@ CONTAINS
     Mesh%elemType = elemType
     Mesh%Nextfaces = Nextfaces
 
+    ! Native solutions store physical radii. Only translate a mesh still in local coordinates.
     xmin = MINVAL(Mesh%X(:,1))
-    ! Apply shift if axisymmetric case
-    IF ((switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80) .OR. (switch%axisym .AND. xmin < tol)) THEN
+    IF (switch%axisym .AND. xmin < tol) THEN
        IF (MPIvar%glob_id .EQ. 0) THEN
           WRITE (6, *) "*** Applying translation in axisymmetric case!"
        ENDIF
