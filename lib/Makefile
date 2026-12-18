@@ -74,7 +74,7 @@ clean:
 	$(RM) transport_region_policy_check transport_taper_check transport_pinch_check transport_relaxation_check
 	$(RM) transport_band_check transport_prescribed_check
 	$(RM) neutral_flux_limiter_check neutral_wall_flux_check neutral_wall_input_check neutral_wall_diagnostics_check
-	$(RM) me_restart_check
+	$(RM) me_restart_check gaussian_sources_check
 	$(RM) adaptivity_estimator_check adaptive_transfer_limiter_check
 	$(RM) adaptive_checkpoint_check
 	$(RM) field_repair_check adaptive_element_limit_check projection_recovery_check
@@ -297,6 +297,11 @@ check-equilibrium-series : equilibrium_series.o heating_series.o
 check-moving-3d-field : MHDG
 	python3 ../unit_tests/check_moving_3d_field.py ./MHDG-$(MDL)-$(MODE)-$(DIM) $(MODE)
 
+.PHONY: check-gaussian-sources
+check-gaussian-sources : MHDG
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_gaussian_sources.f90 $(filter-out MHDG.o Convergence.o %_check.o,$(shell printf '%s ' *.o)) -o gaussian_sources_check $(LIB)
+	python3 ../unit_tests/check_gaussian_sources.py ./gaussian_sources_check $(MODE) $(MDL) $(DIM)
+
 check-me-restart : MHDG
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_me_restart.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o me_restart_check $(LIB)
 	python3 ../unit_tests/check_me_restart.py ./me_restart_check $(MODE)
@@ -501,6 +506,12 @@ rectangular_series_io.o : rectangular_series_io.F HDF5_io.o input_files.o prec_c
 heating_series.F : $(SDIR)/Models/heating_series.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 heating_series.o : heating_series.F rectangular_series_io.o HDF5_io.o input_files.o prec_const.o
+	$(FC) -c $(FCFLAGS) $(INC) -fno-fast-math $< -o $@
+
+ADDMOD += gaussian_sources.o
+gaussian_sources.F : $(SDIR)/Models/gaussian_sources.f90
+	$(CMP) -s $< $@ || $(CP) -f $< $@
+gaussian_sources.o : gaussian_sources.F globals.o
 	$(FC) -c $(FCFLAGS) $(INC) -fno-fast-math $< -o $@
 
 external_heating.F : $(SDIR)/Models/external_heating.f90
@@ -780,7 +791,7 @@ hdg_Stabilization.o : hdg_Stabilization.F
 hdg_ComputeJacobian.F : $(SDIR)/HDG/hdg_ComputeJacobian.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-hdg_ComputeJacobian.o : hdg_ComputeJacobian.F globals.o analytical.o LinearAlgebra.o physics.o hdg_LimitingTechniques.o balance_diagnostics.o hdg_Stabilization.o transport_models_1d.o
+hdg_ComputeJacobian.o : hdg_ComputeJacobian.F gaussian_sources.o globals.o analytical.o LinearAlgebra.o physics.o hdg_LimitingTechniques.o balance_diagnostics.o hdg_Stabilization.o transport_models_1d.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
 hdg_Residual.F : $(SDIR)/HDG/hdg_Residual.f90

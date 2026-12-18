@@ -22,6 +22,8 @@ and limited to the guides listed below.
   HDF5 formats, flux reconstruction, COCOS conventions and legacy conversion.
 - [External heating input](inputs/heating.md): ion/electron power-density
   profiles, HDF5 formats, time sampling, normalization and output.
+- [Gaussian volume sources](inputs/gaussian-sources.md) covers particle
+  injection, parallel forces, heating and full-torus normalization.
 - [Source schedules and density feedback](inputs/controls.md): prescribed
   sources, measurement chords, controller selection, timing and restart history.
 

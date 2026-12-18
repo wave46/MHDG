@@ -284,6 +284,8 @@ CONTAINS
             CALL abort_on_equilibrium_error(-1, 'Ohmic heating and diffusion scaled by current require equilibrium current data')
        IF (switch%ME .AND. switch%steady) &
             CALL abort_on_equilibrium_error(-1, 'Moving 3D fields require steady=F')
+       IF (ALLOCATED(phys%gaussian_sources)) &
+            CALL abort_on_equilibrium_error(-1, 'GAUSSIAN_SOURCE_LST requires a magnetic axis, unavailable on a standalone 3D grid')
        IF (phys%initial_flux_gaussian_width > 0.d0 .OR. phys%heating_power > 0.d0 .OR. &
            switch%transport_1d .OR. switch%import_diffusion_1D) &
             CALL abort_on_equilibrium_error(-1, 'Flux Gaussian initialization, Gaussian heating and 1D profiles require surface data')

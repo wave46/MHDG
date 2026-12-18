@@ -235,7 +235,7 @@ SUBROUTINE READ_input()
 #endif
   READ (uinput, UTILS_LST)
   READ (uinput, LSSOLV_LST)
-  CALL read_prescribed_state_input(uinput, bcflags)
+  CALL read_optional_groups(uinput, bcflags)
   CALL resolve_time_defaults()
   CLOSE (uinput)
 
@@ -247,6 +247,14 @@ SUBROUTINE READ_input()
      IF (MPIvar%glob_id == 0) &
           WRITE(6,*) 'ITER testcases 80-84 and 86-89 have been removed; configure sources explicitly.'
      STOP 1
+  ENDIF
+  IF (ALLOCATED(input%gaussian_sources)) THEN
+     IF (.NOT. ((testcase >= 50 .AND. testcase <= 59) .OR. (testcase >= 70 .AND. testcase <= 79))) &
+          ERROR STOP 'GAUSSIAN_SOURCE_LST requires an equilibrium with a magnetic axis'
+#ifndef TEMPERATURE
+     IF (logrho .AND. ANY(input%gaussian_sources%particle_rate /= 0.d0)) &
+          ERROR STOP 'GAUSSIAN_SOURCE_LST particle_rate requires conservative density (logrho=F)'
+#endif
   ENDIF
 #ifdef KEQUATION
   ! The k radius is defined only for the 50-69 coordinate conventions.
@@ -1379,8 +1387,8 @@ CONTAINS
 
 END SUBROUTINE READ_input
 
-SUBROUTINE read_prescribed_state_input(unit, bcflags)
-  USE globals, ONLY: phys, bc_dirichlet_weak_form, Prescribed_state
+SUBROUTINE read_optional_groups(unit, bcflags)
+  USE globals, ONLY: phys, input, bc_dirichlet_weak_form, Prescribed_state, Gaussian_source
   USE MPI_OMP, ONLY: MPIvar
   USE solver_status, ONLY: finite_solver_values
   INTEGER, INTENT(IN) :: unit, bcflags(:)
@@ -1399,6 +1407,7 @@ SUBROUTINE read_prescribed_state_input(unit, bcflags)
   phys%initial_state = Prescribed_state()
   phys%initial_flux_gaussian_width = 0.d0
   phys%weak_boundary_state = Prescribed_state()
+  IF (ALLOCATED(input%gaussian_sources)) DEALLOCATE(input%gaussian_sources)
   ! Locate optional groups independently of the required namelist order.
   ! Reading the header first distinguishes a missing group from a truncated one.
   REWIND (unit)
@@ -1425,6 +1434,9 @@ SUBROUTINE read_prescribed_state_input(unit, bcflags)
      neutral_parallel_flux = unset
      k = unset
      SELECT CASE (group_name)
+     CASE ('GAUSSIAN_SOURCE_LST')
+        BACKSPACE (unit)
+        CALL read_gaussian_source()
      CASE ('INITIAL_STATE_LST')
         IF (phys%initial_state%active) CALL state_input_error(group_name, 'duplicate group')
         flux_gaussian_width = 0.d0
@@ -1453,6 +1465,52 @@ SUBROUTINE read_prescribed_state_input(unit, bcflags)
   END DO
 
 CONTAINS
+
+  SUBROUTINE read_gaussian_source()
+    REAL*8 :: dr, dz, sigmar, sigmaz, particle_rate, parallel_force, ion_power, electron_power
+    REAL*8 :: neutral_particle_rate, neutral_parallel_force
+    TYPE(Gaussian_source) :: source
+    NAMELIST /GAUSSIAN_SOURCE_LST/ dr, dz, sigmar, sigmaz, particle_rate, parallel_force, &
+         ion_power, electron_power, neutral_particle_rate, neutral_parallel_force
+
+    dr = 0.d0
+    dz = 0.d0
+    sigmar = 0.d0
+    sigmaz = 0.d0
+    particle_rate = 0.d0
+    parallel_force = 0.d0
+    ion_power = 0.d0
+    electron_power = 0.d0
+    neutral_particle_rate = 0.d0
+    neutral_parallel_force = 0.d0
+    READ (unit, NML=GAUSSIAN_SOURCE_LST, IOSTAT=ios, IOMSG=message)
+    IF (ios /= 0) CALL state_input_error(group_name, message)
+    IF (.NOT. finite_solver_values([dr,dz,sigmar,sigmaz,particle_rate,parallel_force,ion_power, &
+         electron_power,neutral_particle_rate,neutral_parallel_force])) &
+         CALL state_input_error(group_name, 'all source parameters must be finite')
+    IF (MIN(particle_rate,neutral_particle_rate,ion_power,electron_power) < 0.d0) &
+         CALL state_input_error(group_name, 'particle rates and powers must be nonnegative')
+    IF (ALL([particle_rate,parallel_force,ion_power,electron_power,neutral_particle_rate, &
+         neutral_parallel_force] == 0.d0)) RETURN
+    IF (MIN(sigmar,sigmaz) <= 0.d0) CALL state_input_error(group_name, 'positive sigmar and sigmaz required [m]')
+#ifndef NGAMMA
+    CALL state_input_error(group_name, 'requires plasma equations')
+#endif
+#ifndef TEMPERATURE
+    IF (ion_power /= 0.d0 .OR. electron_power /= 0.d0) &
+         CALL state_input_error(group_name, 'ion_power and electron_power require energy equations')
+#endif
+#ifndef NEUTRAL
+    IF (neutral_particle_rate /= 0.d0) CALL state_input_error(group_name, 'neutral_particle_rate requires neutral density')
+#endif
+#ifndef NEUTRALGAMMA
+    IF (neutral_parallel_force /= 0.d0) CALL state_input_error(group_name, 'neutral_parallel_force requires neutral momentum')
+#endif
+    source = Gaussian_source(dr,dz,sigmar,sigmaz,particle_rate,parallel_force,ion_power, &
+         electron_power,neutral_particle_rate,neutral_parallel_force)
+    IF (.NOT. ALLOCATED(input%gaussian_sources)) ALLOCATE(input%gaussian_sources(0))
+    input%gaussian_sources = [input%gaussian_sources,source]
+  END SUBROUTINE read_gaussian_source
 
   SUBROUTINE set_prescribed_state(state)
     TYPE(Prescribed_state), INTENT(OUT) :: state
@@ -1502,7 +1560,7 @@ CONTAINS
     IF (MPIvar%glob_id == 0) WRITE (6, '(3A)') TRIM(group), ' - ', TRIM(detail)
     STOP 1
   END SUBROUTINE state_input_error
-END SUBROUTINE read_prescribed_state_input
+END SUBROUTINE read_optional_groups
 
 SUBROUTINE read_transport_model_input()
   USE transport_models_1d_config, ONLY: tm1d_validate_relaxation, transport_model_config_t, tm1d_config_apply

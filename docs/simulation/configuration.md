@@ -35,7 +35,9 @@ For additional heating, set `external_heating = .true.` to read ion and
 electron power densities from [heating.h5](../inputs/heating.md), or set
 `heating_power` in watts for a Gaussian centred relative to the magnetic
 axis. The two sources add. Check the widths in metres and the ion fraction
-before enabling the Gaussian. Both sources start off.
+before enabling the Gaussian. Both sources start off. For independent
+particle, momentum and heating profiles, use the optional
+[Gaussian volume sources](../inputs/gaussian-sources.md).
 
 The adaptive templates try mesh recovery before reducing the timestep on
 [recoverable failures](time-stepping.md#failure-recovery). During diffusion
@@ -50,6 +52,7 @@ The main blocks used in this guide are:
 | `SWITCH_LST` | Model switches, steady/pseudo-time selection, initialization and mesh-reading options |
 | `INPUT_LST` | Equilibrium/current/heating paths, auxiliary namelists and output directory |
 | `PHYS_LST` | Diffusivities, puff, recycling, effective charge and other physical coefficients |
+| `GAUSSIAN_SOURCE_LST` | One optional group per Gaussian shape with nominal full-torus rates, forces and powers |
 | `TIME_LST` | Time units, integration scheme, intervals and stopping settings |
 | `NUMER_LST` | Newton/time-convergence tolerances, damping and numerical boundary settings |
 | `ADAPT_LST` | [Mesh adaptivity](../numerics/adaptivity.md), optional element cap and geometry path |

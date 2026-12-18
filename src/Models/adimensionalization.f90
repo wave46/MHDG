@@ -110,6 +110,7 @@ SUBROUTINE adimensionalization()
   ! Retain the old metadata value for unscaled tests and isothermal models.
   phys%Pohmic = 4.8d-14
 
+  IF (ALLOCATED(phys%gaussian_sources)) DEALLOCATE(phys%gaussian_sources)
   IF (switch%testcase < 10) THEN
      IF (MPIvar%glob_id .EQ. 0) THEN
       WRITE (6, *) "No adimensionalization needed"
@@ -187,6 +188,23 @@ SUBROUTINE adimensionalization()
   phys%heating_dz    = phys%heating_dz/L0
   phys%heating_sigmar    = phys%heating_sigmar/L0
   phys%heating_sigmaz    = phys%heating_sigmaz/L0
+
+  ! Convert nominal full-torus strengths and 1/e widths once.
+  IF (ALLOCATED(input%gaussian_sources)) THEN
+     phys%gaussian_sources = input%gaussian_sources
+     ASSOCIATE (s => phys%gaussian_sources)
+       s%dr = s%dr/L0
+       s%dz = s%dz/L0
+       s%sigmar = s%sigmar/L0
+       s%sigmaz = s%sigmaz/L0
+       s%particle_rate = s%particle_rate*t0/(n0*L0**3)
+       s%neutral_particle_rate = s%neutral_particle_rate*t0/(n0*L0**3)
+       s%parallel_force = s%parallel_force*t0/(mi*u0*n0*L0**3)
+       s%neutral_parallel_force = s%neutral_parallel_force*t0/(mi*u0*n0*L0**3)
+       s%ion_power = s%ion_power*t0/(mi*u0**2*n0*L0**3)
+       s%electron_power = s%electron_power*t0/(mi*u0**2*n0*L0**3)
+     END ASSOCIATE
+  ENDIF
 
   ! Curvature drift coefficient
   phys%dfcoef = 2*Tev*t0/(L0**2*B0)

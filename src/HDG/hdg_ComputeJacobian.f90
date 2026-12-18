@@ -20,6 +20,7 @@ SUBROUTINE HDG_computeJacobian()
   USE LinearAlgebra, only: colint, col
   USE magnetic_topology, ONLY: magnetic_region_undefined
 #endif
+  USE gaussian_sources, ONLY: Gaussian_profile, prepare_gaussian_sources, add_gaussian_sources
   USE analytical, only: body_force, analytical_solution
   USE physics
   USE hdg_stabilization, ONLY: add_tau_derivative
@@ -79,6 +80,7 @@ SUBROUTINE HDG_computeJacobian()
   REAL*8                :: Jtorel(refElPol%Nnodes2d)
   REAL*8                :: wall_source_totals_el(4)
 #endif
+  TYPE(Gaussian_profile), ALLOCATABLE :: source_profile(:)
   LOGICAL               :: diagnostics_on
   LOGICAL               :: element_diagnostics_on,face_diagnostics_on
   TYPE(balance_accumulator_type) :: thread_diagnostics
@@ -106,23 +108,12 @@ SUBROUTINE HDG_computeJacobian()
   elMat%S = 0.
   elMat%fh = 0.
 
+  CALL prepare_gaussian_sources(source_profile)
   diagnostics_on = balance_diag%enabled()
   IF (diagnostics_on) THEN
     CALL balance_diag%begin_assembly(simpar%refval_density, &
          simpar%refval_length,simpar%refval_speed,simpar%refval_mass)
   ENDIF
-
-#ifdef TEMPERATURE
-  phys%heating_amplitude = 0.d0
-  IF (switch%testcase >= 50 .AND. switch%testcase <= 59 .AND. phys%heating_power > 0.d0) THEN
-     IF (phys%r_axis+phys%heating_dr <= 0.d0) THEN
-        PRINT *, 'Active Gaussian heating requires a positive radial source centre'
-        STOP 1
-     ENDIF
-     ! Existing full-torus normalization in the large-aspect-ratio, narrow-source limit.
-     phys%heating_amplitude = phys%heating_power/2./PI**2/phys%heating_sigmar/phys%heating_sigmaz/(phys%r_axis+phys%heating_dr)
-  ENDIF
-#endif
 
 #ifdef TOR3D
   !*************************************************************
@@ -619,8 +610,9 @@ CONTAINS
     END IF
     !! end sources
 
+    IF (ALLOCATED(source_profile)) CALL add_gaussian_sources(source_profile,xy,force)
 #ifdef TEMPERATURE
-    CALL add_prescribed_heating(iel,xy,force)
+    IF (switch%external_heating) CALL add_external_heating(iel,force)
 #endif
 
     ! Loop in 2D Gauss points
@@ -1694,8 +1686,9 @@ CONTAINS
 		END IF
 		!! end sources
 
+    IF (ALLOCATED(source_profile)) CALL add_gaussian_sources(source_profile,xy,force)
 #ifdef TEMPERATURE
-    CALL add_prescribed_heating(iel,xy,force)
+    IF (switch%external_heating) CALL add_external_heating(iel,force)
 #endif
 
     Ngauss = Ng2d
@@ -2479,37 +2472,22 @@ CONTAINS
 #endif
 
 #ifdef TEMPERATURE
-  SUBROUTINE add_prescribed_heating(iel,xy,force)
+  SUBROUTINE add_external_heating(iel,force)
     INTEGER, INTENT(IN) :: iel
-    REAL*8, INTENT(IN) :: xy(:,:)
     REAL*8, INTENT(INOUT) :: force(:,:)
-    REAL*8 :: dr,dz,gaussian,ions(SIZE(xy,1)),electrons(SIZE(xy,1))
-    INTEGER :: g,first,last,npol
+    REAL*8 :: ions(Ng2d),electrons(Ng2d)
+    INTEGER :: first,last
 
-    ! In 3D each toroidal quadrature plane uses the same poloidal R-Z profile.
-    npol = SIZE(xy,1)
-    IF (phys%heating_amplitude > 1.d-10) THEN
-      DO g = 1,npol
-        dr = xy(g,1) - (phys%r_axis + phys%heating_dr)
-        dz = xy(g,2) - (phys%z_axis + phys%heating_dz)
-        IF (ABS(dr) < 3.d0*ABS(phys%heating_sigmar) .AND. ABS(dz) < 3.d0*ABS(phys%heating_sigmaz)) THEN
-          gaussian = phys%heating_amplitude*EXP(-dr**2/phys%heating_sigmar**2)*EXP(-dz**2/phys%heating_sigmaz**2)
-          force(g::npol,3) = force(g::npol,3) + phys%heating_ion_fraction*gaussian
-          force(g::npol,4) = force(g::npol,4) + (1.d0-phys%heating_ion_fraction)*gaussian
-        ENDIF
-      ENDDO
-    ENDIF
-
-    IF (switch%external_heating .AND. switch%testcase >= 50 .AND. switch%testcase <= 69) THEN
+    IF (switch%testcase >= 50 .AND. switch%testcase <= 69) THEN
       ions = MATMUL(refElPol%N2D,phys%external_heating_ions(Mesh%T(iel,:)))
       electrons = MATMUL(refElPol%N2D,phys%external_heating_electrons(Mesh%T(iel,:)))
-      DO first = 1,SIZE(force,1),npol
-        last = first + npol - 1
+      DO first = 1,SIZE(force,1),Ng2d
+        last = first + Ng2d - 1
         force(first:last,3) = force(first:last,3) + ions
         force(first:last,4) = force(first:last,4) + electrons
       ENDDO
     ENDIF
-  END SUBROUTINE add_prescribed_heating
+  END SUBROUTINE add_external_heating
 #endif
 
   SUBROUTINE setTimeIntegrationCoefficients(ktis)

@@ -428,8 +428,8 @@ general non-axisymmetric equilibrium from the raw flux array.
 
 - Raw flux alone does not define the magnetic surfaces needed for 1D
   transport profiles, Gaussian initialization (`flux_gaussian_width > 0`)
-  or Gaussian heating (`heating_power > 0`). Leave these options off for
-  standalone 3D fields.
+  or Gaussian heating (`heating_power > 0`). Standalone 3D fields also
+  lack the axis needed for [Gaussian volume sources](gaussian-sources.md).
 - Ohmic heating (`OhmicSrc`) requires equilibrium toroidal current. Use a
   compatible poloidal equilibrium with stored or reconstructed current.
 - The 3D $k$ equation requires an unperturbed axisymmetric equilibrium

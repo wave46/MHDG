@@ -227,7 +227,16 @@ MODULE types
      REAL*8 :: k = -1.d0
   END TYPE Prescribed_state
 
+  ! One axis-relative R,Z profile. Inputs retain SI units for output.
+  TYPE Gaussian_source
+     REAL*8 :: dr = 0.d0, dz = 0.d0, sigmar = 0.d0, sigmaz = 0.d0
+     REAL*8 :: particle_rate = 0.d0, parallel_force = 0.d0
+     REAL*8 :: ion_power = 0.d0, electron_power = 0.d0
+     REAL*8 :: neutral_particle_rate = 0.d0, neutral_parallel_force = 0.d0
+  END TYPE Gaussian_source
+
   TYPE Physics_type
+     TYPE(Gaussian_source), ALLOCATABLE :: gaussian_sources(:)
      INTEGER                   :: neq ! Number of equations
      INTEGER                   :: npv ! Number of physical variables
      INTEGER                   :: idx_rhon_eq = 0 ! Conservative-variable index of neutral density equation, 0 if absent
@@ -289,8 +298,7 @@ MODULE types
      REAL*8                    :: c1, c2 ! coefficients coming from the adimensionalization
      REAL*8                    :: Potfloat
      ! Coefficients for additional Gaussian heating
-     REAL*8                    :: heating_power ! total ion plus electron heating power
-     REAL*8                    :: heating_amplitude = 0.d0 ! adimensional Gaussian amplitude including integration coefficients
+     REAL*8                    :: heating_power ! nominal full-torus ion plus electron heating power
      REAL*8                    :: heating_ion_fraction = 0.d0 ! Resolved fraction of Gaussian heating assigned to ions
      REAL*8                    :: heating_dr ! displacement of the soruce from magnetic axis in r direction
      REAL*8                    :: heating_dz ! displacement of the soruce from magnetic axis in z direction
@@ -475,6 +483,7 @@ MODULE types
   ! Paths: type for storing paths to load inputs and sotre outputs
   !***************************************************************
   TYPE Inputs_type
+     TYPE(Gaussian_source), ALLOCATABLE :: gaussian_sources(:)
      CHARACTER(len=1000) :: field_path ! where do we read magnetic field from (WEST cases so far)
      CHARACTER(len=1000) :: transport_model_path ! where do we read transport model settings from
      CHARACTER(len=1000) :: impurity_model_path ! where do we read impurity radiation mixture settings from

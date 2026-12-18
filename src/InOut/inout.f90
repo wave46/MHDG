@@ -1273,6 +1273,7 @@ CONTAINS
       CALL HDF5_real_saving(group_id2, phys%heating_sigmaz, 'heating_sigmaz')
       CALL HDF5_real_saving(group_id2, phys%heating_ion_fraction, 'heating_ion_fraction')
       CALL HDF5_integer_saving(group_id2, phys%heating_equation, 'heating_equation')
+      IF (ALLOCATED(input%gaussian_sources)) CALL save_gaussian_sources(group_id2, input%gaussian_sources)
       CALL HDF5_string_saving(group_id2, phys%neutral_flux_limiter_mode, 'neutral_flux_limiter_mode')
       CALL HDF5_string_saving(group_id2, phys%neutral_flux_limiter_tn_source, 'neutral_flux_limiter_tn_source')
       CALL HDF5_real_saving(group_id2, phys%neutral_flux_limiter_tn, 'neutral_flux_limiter_tn')
@@ -2460,6 +2461,27 @@ CONTAINS
       CALL HDF5_group_close(group_id2, ierr)
     ENDIF
   END SUBROUTINE load_feedback_state
+
+  SUBROUTINE save_gaussian_sources(physics_group, sources)
+    INTEGER(HID_T), INTENT(IN) :: physics_group
+    TYPE(Gaussian_source), INTENT(IN) :: sources(:)
+    INTEGER(HID_T) :: group_id
+    INTEGER :: n, ierr
+
+    n = SIZE(sources)
+    CALL HDF5_group_create('gaussian_sources', physics_group, group_id, ierr)
+    CALL HDF5_array1D_saving(group_id, sources%dr, n, 'dr_m')
+    CALL HDF5_array1D_saving(group_id, sources%dz, n, 'dz_m')
+    CALL HDF5_array1D_saving(group_id, sources%sigmar, n, 'sigmar_m')
+    CALL HDF5_array1D_saving(group_id, sources%sigmaz, n, 'sigmaz_m')
+    CALL HDF5_array1D_saving(group_id, sources%particle_rate, n, 'particle_rate_s-1')
+    CALL HDF5_array1D_saving(group_id, sources%parallel_force, n, 'parallel_force_N')
+    CALL HDF5_array1D_saving(group_id, sources%ion_power, n, 'ion_power_W')
+    CALL HDF5_array1D_saving(group_id, sources%electron_power, n, 'electron_power_W')
+    CALL HDF5_array1D_saving(group_id, sources%neutral_particle_rate, n, 'neutral_particle_rate_s-1')
+    CALL HDF5_array1D_saving(group_id, sources%neutral_parallel_force, n, 'neutral_parallel_force_N')
+    CALL HDF5_group_close(group_id, ierr)
+  END SUBROUTINE save_gaussian_sources
 
   SUBROUTINE save_feedback_derivative_history(physics_group, name, history)
     INTEGER(HID_T), INTENT(IN) :: physics_group

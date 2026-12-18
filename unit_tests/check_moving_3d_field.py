@@ -156,7 +156,10 @@ def check_legacy_restart(directory, command, env):
         assert "phi" not in physics["feedback_derivative"]
 
     param = directory / "param.txt"
-    text = param.read_text().replace("&SWITCH_LST", "&SWITCH_LST\n  target_variable = 1")
+    original = param.read_text()
+    param.write_text(original + "\n&GAUSSIAN_SOURCE_LST sigmar=.1, sigmaz=.1, ion_power=1000 /\n")
+    solve(expected_error="GAUSSIAN_SOURCE_LST requires a magnetic axis")
+    text = original.replace("&SWITCH_LST", "&SWITCH_LST\n  target_variable = 1")
     text = text.replace("&INPUT_LST", "&INPUT_LST\n  target_density_path = 'target.h5'")
     text = text.replace("&PHYS_LST", "&PHYS_LST\n  feedback_propotional_gain = 0.1")
     param.write_text(text)
