@@ -594,8 +594,8 @@ CONTAINS
       DO j=1,SIZE(norms%rms,2)
         WRITE(destination,'(2X,A10,6(1X,ES14.5))')TRIM(phys%conVarNam(j)),norms%rms(:,j),norms%local_max(:,j)
       ENDDO
+      IF(utils%timing)WRITE(destination,'(A,ES11.3,A)') &
+           '  HDG residual calculation wall time (max rank): ',norms%evaluation_seconds,' s'
     ENDIF
-    IF(utils%timing)WRITE(destination,'(A,ES11.3,A)') &
-         '  HDG residual calculation wall time (max rank): ',norms%evaluation_seconds,' s'
   END SUBROUTINE print_residual_norms
 END MODULE hdg_residual_module

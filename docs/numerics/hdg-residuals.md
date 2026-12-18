@@ -54,7 +54,8 @@ Each peak is the largest local norm over all equations in that block;
 peaks are diagnostic, not additional stopping tests. `equations`
 also prints per-equation columns: `U RMS`, `Q RMS`, `trace RMS`, `U peak`,
 `Q peak`, `trace peak`. Here `U` means conservation and `Q` means the gradient relation.
-`dotiming` adds the maximum-rank residual evaluation time in seconds.
+In `equations` mode, `dotiming` adds the maximum residual evaluation time
+across MPI ranks in seconds. The summary always uses two lines.
 
 In MHDG, `residual_diagnostics_mode` defaults to `summary`. Select `equations`
 for detail or `off` for silent operation. Balance reporting is independent.
