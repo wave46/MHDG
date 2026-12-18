@@ -17,9 +17,10 @@ case before running:
 | [param_initial.txt](../../test/param_initial.txt) | Short Ohmic startup at high diffusion | Gmsh mesh and stationary equilibrium |
 | [param_diffred.txt](../../test/param_diffred.txt) | Successive quasi-steady states with reduced diffusion | Saved plasma, using its embedded mesh |
 | [param_steady.txt](../../test/param_steady.txt) | Steady solve at specified fixed diffusion | Saved plasma, using its embedded mesh |
+| [param_moving.txt](../../test/param_moving.txt) | Adaptive physical time with puff feedback | Saved plasma, equilibrium series and density target |
 | [param_reference.txt](../../test/param_reference.txt) | Annotated Ohmic startup with adaptive diffusion continuation | Gmsh mesh and stationary equilibrium |
 
-The three short templates use the 2D thermal neutral model with Ohmic heating.
+The four short templates use the 2D thermal neutral model with Ohmic heating.
 Check the boundary tags, recycling fractions and puff rate (initially zero).
 They enable [Newton snapshots](restart-and-output.md#output-configuration-and-filenames).
 Later steps overwrite snapshots with the same Newton iteration number.
@@ -40,7 +41,7 @@ The adaptive templates try mesh recovery before reducing the timestep on
 [recoverable failures](time-stepping.md#failure-recovery). During diffusion
 continuation the solver can also [retry a smaller diffusion cut](time-stepping.md#adaptive-diffusion-continuation).
 Growth and the Newton predictor start off. Check `dt_max` before enabling
-growth.
+growth. For a transient, choose a cap that resolves the input histories.
 
 The main blocks used in this guide are:
 
@@ -365,6 +366,22 @@ it removes intermediate solution files and keeps the latest accepted
 physical checkpoint, if any, plus the logs and namelists from every launch.
 Pending fallbacks retain all files for resume. The seed, accepted steady
 checkpoints and their logs and namelists, and `scan.json` are kept.
+
+## Advance a moving equilibrium
+
+Use `param_moving.txt` with a steady solution and its embedded mesh.
+Set the physical time window (example 0 to 0.1 s) within the coverage of
+`equilibrium_series.h5` and `target_density.h5`. The latter supplies the
+chord and two-way integrated density target for [puff feedback](../inputs/controls.md)
+(`target_variable = 1`). Review the gains and initial puff for the case.
+For a constant puff, set `target_variable = 0`, specify `puff` and omit the
+target file.
+
+```bash
+cp param_moving.txt param.txt
+# Edit param.txt for the two histories, time window and steady-state transport.
+./MHDG-NGammaTiTeNeutral-serial-2D /path/to/mesh.msh /path/to/steady_solution.h5
+```
 
 ## MPI mesh partitioning
 

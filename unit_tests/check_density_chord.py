@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
         output = result.stdout + result.stderr
         assert expected in output, output
         assert (result.returncode == 0) == expected.startswith("DENSITY_INPUT"), output
-    for reference in ("param_initial.txt", "param_reference.txt", "param_steady.txt", "param_diffred.txt"):
+    for reference in ("param_initial.txt", "param_reference.txt", "param_steady.txt", "param_diffred.txt", "param_moving.txt"):
         (root / "param.txt").write_text((Path(__file__).resolve().parents[1] / "test" / reference).read_text())
         result = subprocess.run([str(executable), "input"], cwd=root, env=env,
                                 capture_output=True, text=True, timeout=15)

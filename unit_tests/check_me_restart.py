@@ -469,11 +469,13 @@ def check_time_input(executable, build_mode):
 
 def check_template_clocks(executable, directory):
     templates = Path(__file__).resolve().parents[1] / "test"
-    for name, dt, maximum, budget in [
-        ("reference", 1e-4, 0., 5),
-        ("initial", 1e-4, 100., 5),
-        ("diffred", 100., 100., 1000),
-        ("steady", 1000., None, None),
+    # First interval, upper bound, pseudo-step budget and physical end time [s].
+    for name, dt, maximum, budget, final in [
+        ("reference", 1e-4, 0., 5, 0.),
+        ("initial", 1e-4, 100., 5, 0.),
+        ("diffred", 100., 100., 1000, 0.),
+        ("moving", 1e-3, .01, 0, .1),
+        ("steady", 1000., None, None, None),
     ]:
         (directory / "param.txt").write_text((templates / f"param_{name}.txt").read_text())
         run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
@@ -490,7 +492,8 @@ def check_template_clocks(executable, directory):
         assert state[0] == "adaptive" and state[-3:] == ["1", "0", str(budget)]
         limits = [float(re.search(rf"^TIME_{key}_STEP\s+(\S+)", run.stdout, re.M)[1])
                   for key in ("MINIMUM", "MAXIMUM")]
-        np.testing.assert_allclose(limits, [1e-6, maximum], rtol=1e-14, err_msg=name)
+        np.testing.assert_allclose([*limits, float(state[4]) * float(state[5])],
+                                   [1e-6, maximum, final], rtol=1e-14, err_msg=name)
 
 
 def check_predictor_rate_gate(executable, directory, build_mode):
