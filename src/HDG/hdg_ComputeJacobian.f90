@@ -63,7 +63,7 @@ SUBROUTINE HDG_computeJacobian()
   REAL*8,ALLOCATABLE    :: qe(:,:)
   REAL*8,ALLOCATABLE    :: qefp(:,:),qeft(:,:)
   REAL*8,ALLOCATABLE    :: qres(:,:)
-  REAL*8,ALLOCATABLE    :: Bel(:,:),fluxel(:),psiel(:),Bfl(:,:),Bfp(:,:)
+  REAL*8,ALLOCATABLE    :: Bel(:,:),psiel(:),Bfl(:,:),Bfp(:,:)
   INTEGER               :: indbe(refElTor%Nnodes3d),indbp(Mesh%Nnodesperelem),indbt(refElTor%Nfl)
   REAL*8                :: Jtorel(refElTor%Nnodes3d)
 #else
@@ -217,12 +217,12 @@ SUBROUTINE HDG_computeJacobian()
   !   Loop in elements
   !************************************
   !$OMP PARALLEL DEFAULT(SHARED) &
-  !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,fluxel,psiel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
+  !$OMP PRIVATE(itor,iel,itorg,iel3,tel,Xel,indbe,Bel,psiel,inde,qe,ue,u0e,ifa,indbp,Bfp,dd,indfp,ufp,indl)&
   !$OMP PRIVATE(uefp,qefp,iface,Xfl,indbt,Bfl,isdir,indft,uft,ueft,qeft,i,Jtorel) &
   !$OMP PRIVATE(element_diagnostics_on,thread_diagnostics)
   ALLOCATE(Xel(Mesh%Nnodesperelem,2))
   ALLOCATE(Xfl(refElPol%Nfacenodes,2))
-  ALLOCATE(Bel(refElTor%Nnodes3d,3),fluxel(refElTor%Nnodes3d),psiel(refElTor%Nnodes3d), &
+  ALLOCATE(Bel(refElTor%Nnodes3d,3),psiel(refElTor%Nnodes3d), &
        Bfl(refElTor%Nfl,3),Bfp(Mesh%Nnodesperelem,3))
   ALLOCATE(ue(refElTor%Nnodes3D,phys%Neq),u0e(refElTor%Nnodes3D,phys%Neq,time%tis))
   ALLOCATE(ufp(Mesh%Nnodesperelem,phys%Neq),uft(refElTor%Nfl,phys%Neq))
@@ -261,7 +261,6 @@ SUBROUTINE HDG_computeJacobian()
         &Mesh%Nnodes*((/(i,i=1,Np1Dtor)/) - 1)))
 
       Bel = phys%B(indbe,:)
-      fluxel = phys%magnetic_flux(indbe)
       psiel = phys%magnetic_psi(indbe)
 
       ! Ohmic heating (toroidal current)
@@ -283,7 +282,7 @@ SUBROUTINE HDG_computeJacobian()
 #ifdef PARALL
       IF (Mesh%ghostElems(iel) /= 0) element_diagnostics_on = .FALSE.
 #endif
-      CALL elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel, &
+      CALL elemental_matrices_volume(iel3,iel,Xel,tel,Bel,psiel,qe,ue,u0e,Jtorel, &
            element_diagnostics_on,thread_diagnostics)
 
       !------------- First poloidal face-----------------
@@ -381,7 +380,7 @@ SUBROUTINE HDG_computeJacobian()
     CALL balance_diag%merge(thread_diagnostics)
     !$OMP END CRITICAL(balance_diagnostics_thread_merge)
   ENDIF
-  DEALLOCATE(Xel,Xfl,Bel,fluxel,psiel,Bfl,Bfp)
+  DEALLOCATE(Xel,Xfl,Bel,psiel,Bfl,Bfp)
   DEALLOCATE(ue,u0e,ufp,uft,uefp,ueft,qe,qefp,qeft)
   !$OMP END PARALLEL
 
@@ -401,10 +400,10 @@ CONTAINS
   !***************************************************
   ! Volume computation in 3D
   !***************************************************
-  SUBROUTINE elemental_matrices_volume(iel3,iel,Xel,tel,Bel,fluxel,psiel,qe,ue,u0e,Jtorel,collect_balance,diagnostics)
+  SUBROUTINE elemental_matrices_volume(iel3,iel,Xel,tel,Bel,psiel,qe,ue,u0e,Jtorel,collect_balance,diagnostics)
     INTEGER,INTENT(IN)          :: iel3,iel
     REAL*8,INTENT(IN)           :: Xel(:,:),tel(:)
-    REAL*8,INTENT(IN)           :: Bel(:,:),fluxel(:),psiel(:),Jtorel(:)
+    REAL*8,INTENT(IN)           :: Bel(:,:),psiel(:),Jtorel(:)
     REAL*8,INTENT(IN)           :: qe(:,:)
     REAL*8,INTENT(IN)           :: ue(:,:)
     REAL*8,INTENT(IN)           :: u0e(:,:,:)
@@ -415,7 +414,7 @@ CONTAINS
     REAL*8                      :: detJ(Ng2d)
     REAL*8                      :: iJ11(Ng2d),iJ12(Ng2d)
     REAL*8                      :: iJ21(Ng2d),iJ22(Ng2d)
-    REAL*8                      :: fluxg(Ngvo),rho_pol_norm(Ngvo),topology_normal(Ng2d,2)
+    REAL*8                      :: rho_pol_norm(Ngvo),topology_normal(Ng2d,2)
     INTEGER                     :: topology_region(Ng2d)
     REAL*8                      :: xy(Ng2d,2),xy_volume(Ngvo,2),teg(Ng1dtor)
     REAL*8                      :: ueg(Ngvo,neq),upg(Ngvo,phys%npv),u0eg(Ngvo,neq,time%tis)
@@ -437,7 +436,6 @@ CONTAINS
     REAL*8                      :: bg(3),Jtor(Ngvo)
     REAL*8                      :: diff_iso_vol(Neq,Neq,Ngvo),diff_ani_vol(Neq,Neq,Ngvo)
     REAL*8                    :: neutral_limiter_phi(Ngvo)
-    REAL*8                      :: sigma,sigmax,sigmay,x0,y0,A
 #ifdef KEQUATION
     REAL*8                      :: q_cyl(Ngvo),q_cyl_pol(Ng2d),omega(Ng2d)
     REAL*8                      :: b_tor_nod(Npel),b_tor(Ngvo),gradbtor(3)
@@ -541,74 +539,8 @@ CONTAINS
     ! Physical variables at Gauss points
     CALL cons2phys(ueg,upg)
 
-    ! Constant sources
     ! Body force at the integration points
     CALL body_force(xy(:,1),xy(:,2),teg,force)
-
-#ifdef NEUTRAL
-!    ! Some neutral for WEST
-!    IF (switch%testcase .ge. 50 .and. switch%testcase .le. 59) THEN
-!      DO g = 1,Ng2d
-!        DO igtor =1,Ng1Dtor
-!          !IF (xy(g,1)*phys%lscale .gt. 2.36 .and. xy(g,2)*phys%lscale .lt. -0.69 ) THEN
-!          IF (xy(g,1)*phys%lscale .gt. 2.446 .and. xy(g,1)*phys%lscale .lt. 2.59 .and. xy(g,2)*phys%lscale .gt. -0.7964 .and. xy(g,2)*phys%lscale .lt. -0.7304 ) THEN
-!            ! Case moving equilibrium
-!            i = (igtor-1)*Ng2d+g
-!            force(i,5) = phys%puff
-!          ENDIF
-!          !x0 = 2.213
-!          !y0 = -0.6968
-!          !sigmax = 0.02
-!          !sigmay = 0.01
-!          !A = phys%lscale**2/(pi*sigmax*sigmay)
-!          !force(g,5) = phys%puff*A*exp(-((xy(g,1)*phys%lscale - x0)**2)/(2*sigmax**2) - ((xy(g,2)*phys%lscale - y0)**2)/(2*sigmay**2))
-!        ENDDO
-!      ENDDO
-!    ENDIF
-#endif
-    ! The WEST reference for case 54 has no prescribed Gaussian source.
-    IF (switch%testcase >= 51 .AND. switch%testcase <= 55 .AND. switch%testcase /= 54) THEN
-      fluxg = MATMUL(refElTor%N3D,fluxel)
-      DO g = 1,Ngvo
-        IF (switch%testcase == 51) THEN
-             IF (fluxg(g) .LE. -0.88 .AND. fluxg(g) .GE. -0.90) THEN
-            !force(g,1) = 3.20119388718018e-05
-            force(g,1) = 4.782676673609557e-05
-          END IF
-        ELSE IF (switch%testcase == 52) THEN
-          sigma = 0.1
-          x0 = 0.
-          A = (phys%lscale**2)/(2*PI*sigma**2)
-#ifndef NEUTRAL
-             force(g,1) = 0.4*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-#endif
-#ifdef TEMPERATURE
-          force(g,3) = 0.
-             force(g,4) = 30.*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-#endif
-          !IF (fluxg(g) .le. -0.90 .and. fluxg(g) .ge. -1.) THEN
-          !  force(g,1) = 9.45155008295538e-06
-          !END IF
-        ELSE IF (switch%testcase == 53) THEN
-             IF (fluxg(g) .LE. -0.90) THEN
-            force(g,1) = 7.24032211339971e-06
-          END IF
-#ifdef TEMPERATURE
-          force(g,3) = 18*force(g,1)
-          force(g,4) = force(g,3)
-#endif
-        ELSE IF (switch%testcase == 55) THEN
-             IF (fluxg(g) .LE. -0.88 .AND. fluxg(g) .GE. -0.90) THEN
-            force(g,1) = 10
-          END IF
-#ifdef TEMPERATURE
-          force(g,3) = 18*force(g,1)
-          force(g,4) = force(g,3)
-#endif
-        END IF
-      END DO
-    END IF
-    !! end sources
 
     IF (ALLOCATED(source_profile)) CALL add_gaussian_sources(source_profile,xy,force)
 #ifdef TEMPERATURE
@@ -1306,8 +1238,6 @@ CONTAINS
     ! Magnetic field of the nodes of the element
     Bel = phys%B(Mesh%T(iel,:),:)
     fluxel = phys%magnetic_flux(Mesh%T(iel,:))
-    
-    !external heating
 
     ! Normalized magnetic flux of the nodes of the element: PSI el
     psiel = phys%magnetic_psi(Mesh%T(iel,:))
@@ -1471,7 +1401,7 @@ CONTAINS
       REAL*8                        :: force(Ng2d,Neq)
       REAL*8                        :: qeg(Ng2d,neq*Ndim)
       REAL*8                        :: detJ(Ng2d),dshape_dr(Npel,Ng2d),dshape_dz(Npel,Ng2d)
-      REAL*8                        :: fluxg(Ng2d),max_flux2D,min_flux2D, Psig(Ng2d),rho_pol_norm(Ng2d)
+      REAL*8                        :: Psig(Ng2d),rho_pol_norm(Ng2d)
       REAL*8                        :: topology_normal(Ng2d,2)
       INTEGER                       :: topology_region(Ng2d)
       INTEGER*4,DIMENSION(Npel)     :: ind_ass,ind_asq
@@ -1489,10 +1419,7 @@ CONTAINS
     real*8                        :: diff_iso_vol(Neq,Neq,Ng2d),diff_ani_vol(Neq,Neq,Ng2d)
     real*8,allocatable            :: Auq(:,:,:),Auu(:,:,:),rhs(:,:)
     real*8                        :: auxdiffsc(Ng2d)
-    real*8                        :: Pi,sigma,x0,A,r
-#ifdef TEMPERATURE
-#endif
-    real*8                        :: th_n = 1.e-14
+    REAL*8, PARAMETER             :: th_n = 1.d-14
     real*8                        :: neutral_limiter_phi(Ng2d)
 
       inn = phys%idx_rhon_eq
@@ -1504,7 +1431,6 @@ CONTAINS
       g = 0
     force = 0.
     wall_source_totals_el = 0.d0
-    Pi = 3.1415926535
     !***********************************
     !    Volume computation
     !***********************************
@@ -1599,92 +1525,13 @@ CONTAINS
     ! Physical variables at Gauss points
     CALL cons2phys(ueg,upg)
 
-    ! Constant sources
     ! Body force at the integration points
     CALL body_force(xy(:,1),xy(:,2),force)
 
-    ! Some sources to limit low density and temeprauture values
-    !DO g=1, Ng2d
-    !   IF (ueg(g,1) .lt. 1.e-7) force(g,1) = 1.e-7 - ueg(g,1) !Th at n = 1.00E+12 [m^(-3)]
-    !   IF (upg(g,7) .lt. 6.e-4) force(g,3) = 3./2.*ueg(g,1)*(1.e-3 - upg(g,7)) !Th at Ti 0.03 eV
-    !   IF (upg(g,8) .lt. 6.e-4) force(g,4) = 3./2.*ueg(g,1)*(1.e-3 - upg(g,8)) !Th at Te 0.03 eV
-    !   IF (ueg(g,5) .gt. 1.e+0) force(g,5) = 1.e+0 - ueg(g,5) !Th at nEe
-    !    IF (ueg(g,3) .lt. 2.e-4) force(g,3) = 2.e-5
-    !    IF (ueg(g,4) .lt. 2.e-4) force(g,4) = 2.e-5
-    !END DO
-
-    ! Some sources for West cases
-      IF (switch%testcase .GE. 50 .AND. switch%testcase .LE. 59) THEN
-      ! Compute flux surfaces and normalise them
-         fluxg = MATMUL(refElPol%N2D,fluxel)
-         max_flux2D = MAXVAL(phys%magnetic_flux)
-         min_flux2D = MINVAL(phys%magnetic_flux)
-      fluxg = (fluxg - min_flux2D)/(max_flux2D - min_flux2D)
-      DO g = 1,Ng2d
-            IF (ueg(g,1) .LT. th_n) THEN
-          force(g,1) = th_n - ueg(g,1)
-        ENDIF
-        ! WEST CASE with analytical Gaussian sources on density and energies, no puff.
-        IF (switch%testcase == 52) THEN
-          sigma = phys%sigma_source
-          x0 = 0.
-               A = (phys%lscale**2)/SQRT((2*Pi*sigma**2))
-               IF (fluxg(g) .LE. phys%fluxg_trunc) THEN
-                  force(g,1) = phys%density_source*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-#ifdef TEMPERATURE
-                  force(g,3) = phys%ener_source_e*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-                  force(g,4) = phys%ener_source_ee*A*EXP(-((fluxg(g) - x0)**2)/(2*sigma**2))
-#endif
-          ENDIF
-!#ifdef NEUTRAL
-!        ! WEST CASE only with analytical puff. Energy source is given by JTOR.
-!        ELSE IF (switch%testcase == 54) THEN
-!          ! location of the buffer differs for the mesh 3895_P4 and for the mesh 26830_P4
-!          !IF (xy(g,1)*phys%lscale .gt. 2.36 .and. xy(g,2)*phys%lscale .lt. -0.69 ) THEN
-!          IF (xy(g,1)*phys%lscale .gt. 2.446 .and. xy(g,1)*phys%lscale .lt. 2.59 .and. xy(g,2)*phys%lscale .gt. -0.7964 .and. xy(g,2)*phys%lscale .lt. -0.7304 ) THEN
-!            force(g,5) = phys%puff
-!          ENDIF
-!        ELSE IF(switch%testcase .eq. 59) THEN
-!          ! location of the buffer differs for the mesh 3895_P4 and for the mesh 26830_P4
-!          !IF (xy(g,1)*phys%lscale .gt. 2.36 .and. xy(g,2)*phys%lscale .lt. -0.69 ) THEN
-!          IF (xy(g,1)*phys%lscale .gt. 2.446 .and. xy(g,1)*phys%lscale .lt. 2.59 .and. xy(g,2)*phys%lscale .gt. -0.7964 .and. xy(g,2)*phys%lscale .lt. -0.7304 ) THEN
-!           ! If it is a time initialization simulation, the puff is analytical (from param.txt) otherwise experimental
-!            IF(switch%time_init) THEN
-!              force(g,5) = phys%puff
-!            ELSE
-!            ENDIF
-!          ENDIF
-!#endif
-        ENDIF
-      END DO
+    ! Keep the low-density safeguard independent of prescribed sources.
+    IF (switch%testcase >= 50 .AND. switch%testcase <= 59) THEN
+      WHERE (ueg(:,1) < th_n) force(:,1) = th_n - ueg(:,1)
     END IF
-
-    ! Some sources for Circular cases
-      IF (switch%testcase .GE. 60) THEN
-      DO g=1,Ng2D
-			IF (switch%testcase==61) THEN
-               r =   SQRT ( (xy(g,1)*phys%lscale-geom%R0)**2 +(xy(g,2)*phys%lscale)**2 )
-               IF (r .LE. 0.4) THEN
-					        force(g,1) = 0. !2.838272668283863e-05
-#ifdef TEMPERATURE
-                  force(g,3) = 8*2.838272668283863e-05 !force(g,1)
-                  force(g,4) = 8*2.838272668283863e-05
-#endif
-					 END IF
-      ELSE IF (switch%testcase==62) THEN
-#ifdef TEMPERATURE
-            Pi = 3.1415926535
-            sigma = 0.3
-            x0 = geom%R0
-            A = (phys%lscale**2)/(2*Pi*sigma**2)
-            force(g,1) = 0.
-               force(g,3) = 18.*A*EXP(-((xy(g,1)*phys%lscale - x0)**2 + (xy(g,2)*phys%lscale)**2)/(2*sigma**2))
-            force(g,4) = force(g,3)
-#endif
-			END IF
-			END DO
-		END IF
-		!! end sources
 
     IF (ALLOCATED(source_profile)) CALL add_gaussian_sources(source_profile,xy,force)
 #ifdef TEMPERATURE

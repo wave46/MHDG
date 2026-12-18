@@ -34,7 +34,7 @@ SUBROUTINE READ_input()
   LOGICAL               :: driftdia,driftexb, axisym, steady,dotiming,psdtime,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt
   LOGICAL               :: ckeramp,saveNR,filter,saveTau,transport_1d,lstiming,fixdPotLim,dirivortcore,dirivortlim,convvort,logrho
   LOGICAL               :: check_neutral_positivity, saveNR_debug
-  LOGICAL               :: valid_wall_recycling
+  LOGICAL               :: valid_wall_recycling, retired_source
   INTEGER               :: thresh, difcor, tis, stab,pertini,init,order_2d
   INTEGER               :: itmax, itrace, rest, istop, sollib, kspitrace,rprecond, Nrprecond, kspitmax, kspnorm, gmresres,mglevels,mgtypeform,mgcycletype
   INTEGER               :: uinput, printint, testcase, nrp, i
@@ -248,9 +248,26 @@ SUBROUTINE READ_input()
           WRITE(6,*) 'ITER testcases 80-84 and 86-89 have been removed; configure sources explicitly.'
      STOP 1
   ENDIF
+  ! Older decks often include unused case 52 coefficients even for case 54.
+  ! Warn only where the previous model selected a retired volume source.
+#ifdef TOR3D
+  retired_source = testcase == 51 .OR. testcase == 53 .OR. testcase == 55
+#if defined(TEMPERATURE) || !defined(NEUTRAL)
+  retired_source = retired_source .OR. testcase == 52
+#endif
+#else
+  retired_source = testcase == 52 .AND. density_source /= 0.d0
+#ifdef TEMPERATURE
+  retired_source = retired_source .OR. testcase == 61 .OR. testcase == 62 .OR. &
+       (testcase == 52 .AND. (ener_source_e /= 0.d0 .OR. ener_source_ee /= 0.d0))
+#endif
+#endif
+  IF (retired_source .AND. MPIvar%glob_id == 0) WRITE(6,'(A,I0,A)') &
+       'WARNING: testcase=', testcase, ' no longer applies its legacy volume source. Configure sources explicitly.'
+
   IF (ALLOCATED(input%gaussian_sources)) THEN
-     IF (.NOT. ((testcase >= 50 .AND. testcase <= 59) .OR. (testcase >= 70 .AND. testcase <= 79))) &
-          ERROR STOP 'GAUSSIAN_SOURCE_LST requires an equilibrium with a magnetic axis'
+     IF (testcase < 50 .OR. testcase > 79) &
+          ERROR STOP 'GAUSSIAN_SOURCE_LST requires a physical toroidal testcase'
 #ifndef TEMPERATURE
      IF (logrho .AND. ANY(input%gaussian_sources%particle_rate /= 0.d0)) &
           ERROR STOP 'GAUSSIAN_SOURCE_LST particle_rate requires conservative density (logrho=F)'
@@ -841,16 +858,11 @@ SUBROUTINE READ_input()
   phys%feedback_propotional_gain_xpr = feedback_propotional_gain_xpr
   phys%feedback_integral_gain_xpr = feedback_integral_gain_xpr
   phys%feedback_derivative_gain_xpr = feedback_derivative_gain_xpr
-  phys%density_source     = density_source
-  phys%ener_source_e      = ener_source_e
-  phys%ener_source_ee     = ener_source_ee
 #ifdef KEQUATION
   phys%diff_k_min         = diff_k_min
   phys%diff_k_max         = diff_k_max
   phys%k_max              = k_max
 #endif
-  phys%sigma_source       = sigma_source
-  phys%fluxg_trunc        = fluxg_trunc
   phys%Zeff               = Zeff
   IF (Pohmic /= legacy_pohmic_unset .AND. MPIvar%glob_id == 0) WRITE(6,'(A)') &
        'WARNING: Pohmic is obsolete and ignored. Set Zeff for Ohmic heating.'
@@ -1468,13 +1480,15 @@ CONTAINS
 
   SUBROUTINE read_gaussian_source()
     REAL*8 :: dr, dz, sigmar, sigmaz, particle_rate, parallel_force, ion_power, electron_power
-    REAL*8 :: neutral_particle_rate, neutral_parallel_force
+    REAL*8 :: neutral_particle_rate, neutral_parallel_force, r_center, z_center
     TYPE(Gaussian_source) :: source
-    NAMELIST /GAUSSIAN_SOURCE_LST/ dr, dz, sigmar, sigmaz, particle_rate, parallel_force, &
+    NAMELIST /GAUSSIAN_SOURCE_LST/ dr, dz, r_center, z_center, sigmar, sigmaz, particle_rate, parallel_force, &
          ion_power, electron_power, neutral_particle_rate, neutral_parallel_force
 
-    dr = 0.d0
-    dz = 0.d0
+    dr = unset
+    dz = unset
+    r_center = unset
+    z_center = unset
     sigmar = 0.d0
     sigmaz = 0.d0
     particle_rate = 0.d0
@@ -1485,13 +1499,25 @@ CONTAINS
     neutral_parallel_force = 0.d0
     READ (unit, NML=GAUSSIAN_SOURCE_LST, IOSTAT=ios, IOMSG=message)
     IF (ios /= 0) CALL state_input_error(group_name, message)
-    IF (.NOT. finite_solver_values([dr,dz,sigmar,sigmaz,particle_rate,parallel_force,ion_power, &
+    IF (.NOT. finite_solver_values([dr,dz,r_center,z_center,sigmar,sigmaz,particle_rate,parallel_force,ion_power, &
          electron_power,neutral_particle_rate,neutral_parallel_force])) &
          CALL state_input_error(group_name, 'all source parameters must be finite')
     IF (MIN(particle_rate,neutral_particle_rate,ion_power,electron_power) < 0.d0) &
          CALL state_input_error(group_name, 'particle rates and powers must be nonnegative')
     IF (ALL([particle_rate,parallel_force,ion_power,electron_power,neutral_particle_rate, &
          neutral_parallel_force] == 0.d0)) RETURN
+    IF (r_center /= unset .OR. z_center /= unset) THEN
+       IF (r_center == unset .OR. z_center == unset) &
+            CALL state_input_error(group_name, 'specify both r_center and z_center [m]')
+       IF (dr /= unset .OR. dz /= unset) &
+            CALL state_input_error(group_name, 'use either r_center and z_center or dr and dz')
+       IF (r_center <= 0.d0) CALL state_input_error(group_name, 'positive r_center required [m]')
+    ELSE
+       r_center = 0.d0
+       z_center = 0.d0
+    ENDIF
+    IF (dr == unset) dr = 0.d0
+    IF (dz == unset) dz = 0.d0
     IF (MIN(sigmar,sigmaz) <= 0.d0) CALL state_input_error(group_name, 'positive sigmar and sigmaz required [m]')
 #ifndef NGAMMA
     CALL state_input_error(group_name, 'requires plasma equations')
@@ -1506,8 +1532,9 @@ CONTAINS
 #ifndef NEUTRALGAMMA
     IF (neutral_parallel_force /= 0.d0) CALL state_input_error(group_name, 'neutral_parallel_force requires neutral momentum')
 #endif
-    source = Gaussian_source(dr,dz,sigmar,sigmaz,particle_rate,parallel_force,ion_power, &
-         electron_power,neutral_particle_rate,neutral_parallel_force)
+    source = Gaussian_source(dr=dr, dz=dz, r_center=r_center, z_center=z_center, sigmar=sigmar, sigmaz=sigmaz, &
+         particle_rate=particle_rate, parallel_force=parallel_force, ion_power=ion_power, electron_power=electron_power, &
+         neutral_particle_rate=neutral_particle_rate, neutral_parallel_force=neutral_parallel_force)
     IF (.NOT. ALLOCATED(input%gaussian_sources)) ALLOCATE(input%gaussian_sources(0))
     input%gaussian_sources = [input%gaussian_sources,source]
   END SUBROUTINE read_gaussian_source

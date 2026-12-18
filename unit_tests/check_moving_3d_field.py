@@ -1,4 +1,5 @@
 """Cold solver check for 3D field sampling between two physical timestamps."""
+from math import erf
 import os
 from pathlib import Path
 import re
@@ -157,8 +158,19 @@ def check_legacy_restart(directory, command, env):
 
     param = directory / "param.txt"
     original = param.read_text()
-    param.write_text(original + "\n&GAUSSIAN_SOURCE_LST sigmar=.1, sigmaz=.1, ion_power=1000 /\n")
-    solve(expected_error="GAUSSIAN_SOURCE_LST requires a magnetic axis")
+    fixed = "\n&GAUSSIAN_SOURCE_LST r_center=2.3, z_center=.3, sigmar=1., sigmaz=1., ion_power=1000 /\n"
+    param.write_text(original + fixed + "&GAUSSIAN_SOURCE_LST sigmar=.1, sigmaz=.1, ion_power=1000 /\n")
+    solve(expected_error="Set r_center and z_center")
+    param.write_text(original.replace("testcase = 54", "testcase = 52") + fixed)
+    log = solve()
+    assert log.count("no longer applies its legacy volume source") == 1, log
+    with h5py.File(next(directory.glob("Sol3D_mesh_*_0001.h5"))) as h:
+        # A centred Gaussian clipped by the 0.6 x 0.6 m rectangle and toroidal span.
+        applied = 1000 * erf(.3)**2 * TOROIDAL_SPAN / (2*np.pi)
+        eq = h["diagnostics/equations"]
+        np.testing.assert_allclose(eq["nEi/physical/volume_components/prescribed_source"][:], applied, rtol=1.e-5)
+        np.testing.assert_array_equal(eq["nEe/physical/volume_components/prescribed_source"][:], 0.)
+        np.testing.assert_array_equal(eq["n/physical/volume_components/prescribed_source"][:], 0.)
     text = original.replace("&SWITCH_LST", "&SWITCH_LST\n  target_variable = 1")
     text = text.replace("&INPUT_LST", "&INPUT_LST\n  target_density_path = 'target.h5'")
     text = text.replace("&PHYS_LST", "&PHYS_LST\n  feedback_propotional_gain = 0.1")

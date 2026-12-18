@@ -1,6 +1,6 @@
-! Axis-relative, toroidally uniform Gaussian volume sources.
+! Toroidally uniform Gaussian volume sources.
 MODULE gaussian_sources
-  USE globals, ONLY: phys, switch, PI, Gaussian_source
+  USE globals, ONLY: phys, switch, geom, PI, Gaussian_source
   IMPLICIT NONE
   PRIVATE
   PUBLIC :: Gaussian_profile, prepare_gaussian_sources, add_gaussian_sources
@@ -50,8 +50,17 @@ CONTAINS
     TYPE(Gaussian_profile), INTENT(OUT) :: p
     TYPE(Gaussian_source), INTENT(IN) :: source
 
-    p%rc = phys%r_axis + source%dr
-    p%zc = phys%z_axis + source%dz
+    IF (source%r_center > 0.d0) THEN
+       p%rc = source%r_center
+       p%zc = source%z_center
+    ELSEIF (switch%testcase >= 60 .AND. switch%testcase <= 69) THEN
+       ! The analytical circular field is centred at (R0, 0) in metres.
+       p%rc = geom%R0/phys%lscale + source%dr
+       p%zc = source%dz
+    ELSE
+       p%rc = phys%r_axis + source%dr
+       p%zc = phys%z_axis + source%dz
+    ENDIF
     IF (p%rc <= 0.d0) ERROR STOP 'Gaussian source requires a positive radial centre'
     p%sigmar = source%sigmar
     p%sigmaz = source%sigmaz

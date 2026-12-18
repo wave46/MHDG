@@ -2472,6 +2472,10 @@ CONTAINS
     CALL HDF5_group_create('gaussian_sources', physics_group, group_id, ierr)
     CALL HDF5_array1D_saving(group_id, sources%dr, n, 'dr_m')
     CALL HDF5_array1D_saving(group_id, sources%dz, n, 'dz_m')
+    IF (ANY(sources%r_center > 0.d0)) THEN
+       CALL HDF5_array1D_saving(group_id, sources%r_center, n, 'r_center_m')
+       CALL HDF5_array1D_saving(group_id, sources%z_center, n, 'z_center_m')
+    ENDIF
     CALL HDF5_array1D_saving(group_id, sources%sigmar, n, 'sigmar_m')
     CALL HDF5_array1D_saving(group_id, sources%sigmaz, n, 'sigmaz_m')
     CALL HDF5_array1D_saving(group_id, sources%particle_rate, n, 'particle_rate_s-1')

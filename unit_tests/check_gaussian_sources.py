@@ -57,8 +57,9 @@ def profile(dr, dz, sr, sz):
     return g / (2 * np.pi**2 * rc * sr * sz)
 
 
-def run(groups, argument, ranks=1, threads=1, error=None, legacy=""):
+def run(groups, argument, ranks=1, threads=1, error=None, legacy="", testcase=54):
     text = base.replace("&PHYS_LST /", f"&PHYS_LST {legacy} /")
+    text = text.replace("testcase=54", f"testcase={testcase}").replace("&GEOM_LST /", "&GEOM_LST R0=2.1 /")
     text += "".join(f"&GAUSSIAN_SOURCE_LST {group} /\n" for group in groups)
     (directory / "param.txt").write_text(text)
     cmd = [str(executable), argument]
@@ -82,9 +83,25 @@ with tempfile.TemporaryDirectory(prefix="gaussian-sources-") as root:
     np.savetxt(directory / "points.txt", points, header=str(len(points)), comments="")
     assert "INACTIVE_PASS" in run([], "input")
     assert "INACTIVE_PASS" in run(["particle_rate=0"], "input")
+    retired = "no longer applies its legacy volume source"
+    old_keys = "density_source=1.59, ener_source_e=150, ener_source_ee=150, sigma_source=.05, fluxg_trunc=.2"
+    assert retired not in run([], "input", legacy=old_keys)
+    assert retired not in run([], "input", testcase=60)
+    if dimension == "3D":
+        for case in (51, 53, 55):
+            assert retired in run([], "input", testcase=case)
+        assert (retired in run([], "input", testcase=52)) == (thermal or not neutral)
+    else:
+        assert retired not in run([], "input", testcase=52)
+        assert retired in run([], "input", testcase=52, legacy=old_keys)
+        for case in (61, 62):
+            assert (retired in run([], "input", testcase=case)) == thermal
     run([first, "particle_rate=1"], "input", error="positive sigmar")
     run(["ion_power=-1"], "input", error="nonnegative")
     run(["parallel_force=NaN"], "input", error="must be finite")
+    run([first + ", r_center=2.1, z_center=.1"], "input", error="use either")
+    run([second + ", z_center=.1"], "input", error="specify both")
+    run(["r_center=0, z_center=.1, particle_rate=1"], "input", error="positive r_center")
     if not thermal:
         run([first + ", ion_power=1"], "input", error="require energy equations")
     if not neutral:
@@ -97,6 +114,17 @@ with tempfile.TemporaryDirectory(prefix="gaussian-sources-") as root:
 
     shapes = np.stack([profile(-.1, 0., .15, .22), profile(.24, .13, .32, .09)], axis=-1)
     expected = shapes @ np.array(strengths).T
+    # The first axis is (2.1, .1). A fixed centre or circular (R0, 0)
+    # with a vertical offset gives the same profile on both trials.
+    fixed = first.replace("dr=-.1", "r_center=2., z_center=.1")
+    circular = first.replace("dr=-.1", "dr=-.1, dz=.1")
+    fixed_values = shapes[0, :, 0, None] * np.array(strengths)[:, 0]
+    np.testing.assert_allclose(run([circular], "sample", testcase=62), [fixed_values]*2, rtol=2.e-13)
+    mixed = run([fixed, second], "sample")
+    np.testing.assert_allclose(mixed, fixed_values + shapes[:, :, 1, None]*np.array(strengths)[:, 1], rtol=2.e-13)
+    with h5py.File(directory / "sources.h5") as h:
+        np.testing.assert_array_equal(h["gaussian_sources/r_center_m"][:], [2., 0.])
+        np.testing.assert_array_equal(h["gaussian_sources/z_center_m"][:], [.1, 0.])
     if thermal:
         tiny = "heating_power=1.e-6, heating_sigmar=.15, heating_sigmaz=.22"
         np.testing.assert_array_equal(run([], "sample", legacy=tiny), 0.)

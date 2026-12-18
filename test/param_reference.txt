@@ -328,7 +328,10 @@
 ! Repeat for different shapes. Nominal full-torus totals add to heating_power.
 ! Tails outside the mesh or beyond three widths are lost. Omitted channels are zero.
 ! &GAUSSIAN_SOURCE_LST
-!     dr = 0.1, dz = 0.0           ! Offsets from the magnetic axis [m]
+!     dr = 0.1, dz = 0.0           ! Offsets from the axis or circular centre (R0, 0) [m]
+!     ! For a fixed centre, replace dr and dz with both coordinates below.
+!     ! Standalone 3D fields require a fixed centre.
+!     ! r_center = 2.3, z_center = -0.1  ! [m]
 !     sigmar = 0.25, sigmaz = 0.30 ! Positive 1/e widths [m]
 !     particle_rate = 1e19         ! Plasma particles/s
 !     parallel_force = -0.001      ! Signed parallel force [N]

@@ -195,6 +195,8 @@ SUBROUTINE adimensionalization()
      ASSOCIATE (s => phys%gaussian_sources)
        s%dr = s%dr/L0
        s%dz = s%dz/L0
+       s%r_center = s%r_center/L0
+       s%z_center = s%z_center/L0
        s%sigmar = s%sigmar/L0
        s%sigmaz = s%sigmaz/L0
        s%particle_rate = s%particle_rate*t0/(n0*L0**3)

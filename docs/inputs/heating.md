@@ -8,11 +8,11 @@ moving magnetic equilibrium.
 Supply power densities on a rectangular cylindrical $R,Z$ grid or prescribe
 [Gaussian volume sources](gaussian-sources.md) by their totals.
 
-In 2D and toroidal 3D NGammaTiTe models, imported heating adds to the
-testcase-specific sources in testcases 50–69. The `heating_power` Gaussian
+In 2D and toroidal 3D NGammaTiTe models, imported heating adds to other
+prescribed sources in testcases 50–69. The `heating_power` Gaussian
 applies to testcases 50–59 and requires equilibrium surface
-data, including the magnetic axis used to position the source. Use imported
-heating with standalone stored 3D field grids.
+data, including the magnetic axis used to position the source. Standalone
+3D field grids support imported heating and fixed-centre Gaussian groups.
 
 In 3D, the same poloidal heating profile is evaluated on every toroidal
 quadrature plane. Use the same Gaussian input power as in 2D. In an

@@ -227,12 +227,13 @@ MODULE types
      REAL*8 :: k = -1.d0
   END TYPE Prescribed_state
 
-  ! One axis-relative R,Z profile. Inputs retain SI units for output.
+  ! One R,Z profile. A positive r_center selects a fixed physical centre.
   TYPE Gaussian_source
      REAL*8 :: dr = 0.d0, dz = 0.d0, sigmar = 0.d0, sigmaz = 0.d0
      REAL*8 :: particle_rate = 0.d0, parallel_force = 0.d0
      REAL*8 :: ion_power = 0.d0, electron_power = 0.d0
      REAL*8 :: neutral_particle_rate = 0.d0, neutral_parallel_force = 0.d0
+     REAL*8 :: r_center = 0.d0, z_center = 0.d0
   END TYPE Gaussian_source
 
   TYPE Physics_type
@@ -346,11 +347,6 @@ MODULE types
      TYPE(Feedback_derivative_history_type) :: feedback_derivative_history_xpr
      REAL*8                    :: n_li  ! line integrated density
      REAL*8                    :: cryopump_power ! Cryopump power in [m^3/s] coefficient
-     REAL*8                    :: density_source ! Density source for WEST (2D, case 52)
-     REAL*8                    :: ener_source_e ! Ion energy source (2D, case 52)
-     REAL*8                    :: ener_source_ee ! Electron energy source (2D, case 52)
-     REAL*8                    :: sigma_source ! Width of the Gaussian sources (2D, case 52)
-     REAL*8                    :: fluxg_trunc ! Value of the NORMALISED magnetic flux at which to truncate the gaussian sources for WEST (2D, case 52), refer to Source_shape.m file
      ! Diffusion coefficients for current-dependent transport in moving equilibria
      REAL*8                    :: ME_diff_n
      REAL*8                    :: ME_diff_u
