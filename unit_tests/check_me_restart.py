@@ -11,27 +11,36 @@ import h5py
 import numpy as np
 
 
-def parameters(template, *, nts=100, me=True, full_paths=False):
-    # Legacy restart cases explicitly supply this optional compatibility switch.
-    if not re.search(r"(?im)^\s*ME\s*=", template):
-        template = template.replace("&SWITCH_LST", "&SWITCH_LST\n    ME = .false.", 1)
-    values = {"ME": ".true." if me else ".false.", "nts": str(nts),
-              "steady": ".false.", "target_variable": "1", "printint": "0", "puff": "456",
-              "field_path": "'field_0000.h5'" if full_paths else "'field'",
-              "jtor_path": "'current_0000.h5'" if full_paths else "'current'",
-              "zeff_path": "'controls.h5'"}
-    for key, value in values.items():
-        template, count = re.subn(rf"(?im)^(\s*{key}\s*=).*?$", rf"\g<1> {value}", template)
-        assert count == 1, key
-    if full_paths:
-        template = re.sub(r"(?im)^\s*(?:(?:field|jtor)_dimensions[^\n]*|"
-                          r"(?:puff|target_density|target_density_xpr|zeff)_dimension\s*=[^\n]*)\n", "", template)
-    else:
-        template = template.replace("&INPUT_LST", "&INPUT_LST\n"
-            "    field_dimensions = 1000, 1000\n    jtor_dimensions = 1000, 1000\n"
-            "    puff_dimension = 1000\n    target_density_dimension = 1000\n"
-            "    target_density_xpr_dimension = 1000\n    zeff_dimension = 1000", 1)
-    return template
+def parameters(*, nts=100, me=True, full_paths=False):
+    # Legacy restart fixtures need their own clock and feedback inputs.
+    suffix = "_0000.h5" if full_paths else ""
+    field_size = "" if full_paths else "\n    field_dimensions = 1000, 1000"
+    return f"""&SWITCH_LST
+    ME = {'.true.' if me else '.false.'}
+    read_gmsh = .true.
+    OhmicSrc = .true.
+    psdtime = .false.
+    target_variable = 1
+/
+&INPUT_LST
+    field_path = 'field{suffix}'
+    jtor_path = 'current{suffix}'{field_size}
+    zeff_path = 'controls.h5'
+    target_density_path = ''
+    external_heating_from_grid = .true.
+/
+&NUMER_LST /
+&ADAPT_LST /
+&GEOM_LST /
+&MAGN_LST /
+&TIME_LST
+    dt0 = 100
+    nts = {nts}
+/
+&PHYS_LST puff = 456 /
+&UTILS_LST printint = 0 /
+&LSSOLV_LST /
+"""
 
 
 def checkpoint(path, step, saved_me):
@@ -180,13 +189,11 @@ def check_physical_restart(executable, directory, physical, *, moving):
 
 def main():
     executable = Path(sys.argv[1]).resolve()
-    repo = Path(__file__).resolve().parents[1]
-    template = (repo / "test/param_initial.txt").read_text()
     clock = subprocess.run([str(executable), "time-clock"], text=True, capture_output=True, timeout=20)
     if clock.returncode or "PHYSICAL_CLOCK_PASS" not in clock.stdout:
         raise SystemExit(f"FAIL: physical clock/history\n{clock.stdout}{clock.stderr}")
     print("Physical endpoint selection and history growth: PASS")
-    check_time_input(executable, template, sys.argv[2] if len(sys.argv) > 2 else "serial")
+    check_time_input(executable, sys.argv[2] if len(sys.argv) > 2 else "serial")
     cases = [
         ("static_bootstrap", 1, False, 100, True, 0),
         ("me_initial", 0, True, 100, True, 0),
@@ -216,7 +223,7 @@ def main():
         for name, step, saved_me, nts, me, expected in cases:
             directory = Path(scratch) / name
             directory.mkdir()
-            text = parameters(template, nts=nts, me=me, full_paths="full_filename" in name)
+            text = parameters(nts=nts, me=me, full_paths="full_filename" in name)
             if name == "missing_full_filename":
                 text = text.replace("'field_0000.h5'", "'missing.h5'")
             if name.startswith("trajectory_"):
@@ -253,6 +260,10 @@ def main():
                 "1 2 0 0\n2 3 0 0\n3 2 1 0\n$EndNodes\n$Elements\n4\n"
                 "1 1 2 1 1 1 2\n2 1 2 2 2 2 3\n3 1 2 3 3 3 1\n"
                 "4 2 2 4 4 1 2 3\n$EndElements\n")
+            full_names = "full_filename" in name
+            if full_names:
+                # The outer edge is reversed relative to the triangle.
+                mesh_file.write_text(mesh_file.read_text().replace("2 1 2 2 2 2 3", "2 1 2 2 2 3 2"))
             equilibrium_frames(directory, me)
             if name.startswith("trajectory_"):
                 frames = (0, 1) if me else (0,)
@@ -294,7 +305,6 @@ def main():
                 heat["time"], heat["grid/r"], heat["grid/z"] = [0., .04, .16], [0., .2, .5], [0., .5]
                 heat["heating/ions"] = hr+hz+87.5*ht
                 heat["heating/electrons"] = 2*(hr+hz+87.5*ht)
-            full_names = "full_filename" in name
             arguments = [str(executable), "inputs/unit_mesh_P1.msh" if full_names else "inputs/unit_mesh_P1",
                          "checkpoint.h5" if full_names else "checkpoint"]
             run = subprocess.run(arguments, cwd=directory,
@@ -349,7 +359,7 @@ def main():
     check_nodal_input(executable, sys.argv[2] if len(sys.argv) > 2 else "serial")
 
 
-def check_time_input(executable, template, build_mode):
+def check_time_input(executable, build_mode):
     fixed = "time_mode='fixed', time_units='seconds', dt0=.02, t_start=.12, t_final=.56"
     cases = [
         (fixed, None),
@@ -385,7 +395,7 @@ def check_time_input(executable, template, build_mode):
     with tempfile.TemporaryDirectory(prefix="mhdg-time-input-") as scratch:
         directory = Path(scratch)
         for values, error in cases:
-            text = parameters(template, me=False)
+            text = parameters(me=False)
             text = re.sub(r"(?is)&TIME_LST\b.*?\n/", "&TIME_LST\n " + values + "\n/", text)
             (directory / "param.txt").write_text(text)
             run = subprocess.run([str(executable), "time-input"], cwd=directory,
@@ -421,14 +431,15 @@ def check_time_input(executable, template, build_mode):
             raise SystemExit(f"FAIL: physical clock initialization\n{run.stdout}{run.stderr}")
         np.testing.assert_allclose(list(map(float, match[1].split())), [.12, .02, 0., 16.], rtol=1e-14)
         check_predictor_rate_gate(executable, directory, build_mode)
-        pseudo = (Path(__file__).resolve().parents[1] / "test/param_diffred.txt").read_text()
-        pseudo = pseudo.replace("!time_mode =", "time_mode =").replace("!dt_min =", "dt_min =")
-        pseudo = pseudo.replace("!dt_grow_on_easy =", "dt_grow_on_easy =").replace("!dt_max =", "dt_max =")
-        # Reproduce a commented-out mode with active timestep controls.
-        (directory / "param.txt").write_text(pseudo.replace("time_mode = 'adaptive'", "!time_mode = 'adaptive'"))
+        check_template_clocks(executable, directory)
+        # Keep legacy normalized inputs independent of the examples in seconds.
+        pseudo = parameters(nts=10, me=False).replace(
+            "psdtime = .false.", "psdtime = .true.\n    diffred = 0.6"
+        ).replace("dt0 = 100", "dt0 = 3e9, dt_min = 3e7, dt_grow_on_easy = .true., dt_max = 3e9")
+        (directory / "param.txt").write_text(pseudo)
         run = subprocess.run([str(executable), "time-input"], cwd=directory, text=True, capture_output=True, timeout=20)
         assert run.returncode and "Set time_mode='adaptive' in TIME_LST" in run.stdout, run.stdout
-        pseudo = pseudo.replace("!newton_predictor =", "newton_predictor =")
+        pseudo = pseudo.replace("&TIME_LST", "&TIME_LST time_mode='adaptive', newton_predictor=.true.")
         bad_diffred = re.sub(r"(?mi)^(\s*diffred\s*=).*$", r"\1 NaN", pseudo)
         (directory / "param.txt").write_text(bad_diffred)
         run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
@@ -448,6 +459,35 @@ def check_time_input(executable, template, build_mode):
                 assert state[:2] == ["adaptive", "normalized"] and state[-3:] == ["1", "1", "10"]
                 check_predictor_rate_gate(executable, directory, build_mode)
     print(f"Time input checks: {len(cases)} cases and physical initialization PASS")
+
+
+def check_template_clocks(executable, directory):
+    templates = Path(__file__).resolve().parents[1] / "test"
+    # First interval, upper bound, pseudo-step budget and physical end time [s].
+    for name, dt, maximum, budget, final in [
+        ("reference", 1e-4, 0., 5, 0.),
+        ("initial", 1e-4, 100., 5, 0.),
+        ("diffred", 100., 100., 1000, 0.),
+        ("moving", 1e-3, .01, 0, .1),
+        ("steady", 1000., None, None, None),
+    ]:
+        (directory / "param.txt").write_text((templates / f"param_{name}.txt").read_text())
+        run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
+                             text=True, capture_output=True, timeout=20)
+        assert run.returncode == 0, (name, run.stdout, run.stderr)
+        state = re.search(r"^TIME_INPUT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
+        initial = re.search(r"^TIME_INIT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
+        assert state[1] == "seconds", name
+        np.testing.assert_allclose(float(initial[1]), dt, rtol=1e-14, err_msg=name)
+        if name == "steady":
+            assert initial[-1] == "1"
+            assert state[-3:-1] == ["0", "0"]
+            continue
+        assert state[0] == "adaptive" and state[-3:] == ["1", "0", str(budget)]
+        limits = [float(re.search(rf"^TIME_{key}_STEP\s+(\S+)", run.stdout, re.M)[1])
+                  for key in ("MINIMUM", "MAXIMUM")]
+        np.testing.assert_allclose([*limits, float(state[4]) * float(state[5])],
+                                   [1e-6, maximum, final], rtol=1e-14, err_msg=name)
 
 
 def check_predictor_rate_gate(executable, directory, build_mode):

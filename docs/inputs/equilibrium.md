@@ -14,8 +14,8 @@ rules described here do not apply to them.
 
 ## Configuration
 
-For an experimental-equilibrium case using a rectangular grid, set the following
-entries in the existing `INPUT_LST` block of `param.txt`:
+The default `testcase = 54` uses the experimental equilibrium. For a
+rectangular grid, configure `INPUT_LST` in `param.txt` as follows.
 
 ```fortran
 &INPUT_LST
@@ -118,17 +118,18 @@ the number of added triangles and the final field discrepancy.
 ### Checking the initial mesh
 
 With `field_direction_from_element_flux = .true.`, MHDG checks the initial
-or restart mesh even with adaptivity off. By default, a poloidal-field error
-above 5% prints a warning and the run continues. An invalid mapping, invalid
-field or physically impossible poloidal fraction stops the run before assembly.
+or restart mesh even with adaptivity off. In temperature models, a poloidal-field
+error above 5% triggers one startup repair by default. Supply the matching
+Gmsh geometry in `geometry_path`. A failed repair stops the run.
 
-To allow one-time repair, set `repair_initial_mesh = .true.` in `ADAPT_LST`
-and point `geometry_path` to the matching Gmsh geometry. If repair fails, the
-run stops. Use `readMeshFromSol = .true.` to resume from a repaired checkpoint.
+Set `repair_initial_mesh = .false.` in `ADAPT_LST` to continue with a warning
+for a large interpolation error. An invalid mapping, invalid field or
+physically impossible poloidal fraction still stops the run. Use `readMeshFromSol = .true.` to resume from a repaired checkpoint.
 
 ## Single-file HDF5 format
 
-The same layout represents fixed and moving equilibria. The shapes below are
+The rectangular R–Z layout represents fixed and moving equilibria. For
+3D field data see [stored 3D magnetic fields](#stored-3d-magnetic-fields). The shapes below are
 those seen from Python/HDF5: `nt` time frames, `nr` radial grid points and `nz`
 vertical grid points.
 
@@ -269,6 +270,9 @@ these component formulas.
 
 ### Selecting the reconstruction coefficients
 
+The poloidal fit compares supplied components with flux derivatives at
+equilibrium grid points inside the computational mesh.
+
 Usable reference fields take precedence over the declaration. A paired
 $B_R,B_Z$ reference determines $\alpha_B$; a current reference determines
 $\alpha_J$ when ohmic heating is enabled. With one usable reference and a
@@ -390,6 +394,49 @@ MPI partitions read the same global file and select nodes through the mesh
 mapping. Separate per-rank equilibrium files are not used. Nodal input
 retains its separate legacy current and frame-reading path.
 
+## Stored 3D magnetic fields
+
+For a stored 3D magnetic field, use `testcase = 54`, `field_from_grid = .true.`
+and `compute_from_flux = .false.` with a 3D build. The reader infers the
+grid dimensions from HDF5. It treats the toroidal angles as samples over one
+full revolution. A stationary file with legacy `Br3D`, `Bz3D`, `Bphi3D`,
+and `flux3D` arrays has shape `(phi,R,Z)`. An auxiliary time vector in
+such a stationary file has no effect on a run.
+
+### 3D time series
+
+A 3D field series contains:
+
+| Dataset | Contents |
+| --- | --- |
+| `time` | Increasing timestamps, in seconds |
+| `grid/phi`, `grid/r`, `grid/z` | Common axes, in radians and metres |
+| `equilibrium/Br`, `equilibrium/Bz`, `equilibrium/Bphi` | Stored components in tesla, in HDF5 order `(time,phi,R,Z)` |
+| `equilibrium/psi` | Raw flux on the same grid, in the input's convention |
+
+With explicit physical stepping, a numbered stem or `_0000.h5` anchor also
+selects contiguous numbered 3D snapshots. Each snapshot supplies one
+scalar `time`, with the same spatial axes and datasets as a stationary file.
+If an older deck uses the legacy numbered clock with `ME = .true.` and
+`steady = .false.`, each numbered snapshot also supplies scalar `dt`.
+
+### Physics available with stored 3D fields
+
+Supply all three magnetic components for stationary and time-dependent
+fields. The solver interpolates them directly. It cannot reconstruct a
+general non-axisymmetric equilibrium from the raw flux array.
+
+- Raw flux alone does not define the magnetic surfaces needed for 1D
+  transport profiles, Gaussian initialization (`flux_gaussian_width > 0`)
+  or legacy Gaussian heating (`heating_power > 0`). For standalone 3D
+  fields, use [Gaussian volume sources](gaussian-sources.md) with fixed
+  `r_center` and `z_center` coordinates in metres.
+- Ohmic heating (`OhmicSrc`) requires equilibrium toroidal current. Use a
+  compatible poloidal equilibrium with stored or reconstructed current.
+- The 3D $k$ equation requires an unperturbed axisymmetric equilibrium
+  grid for its cylindrical safety factor `q_cyl`. The closure excludes
+  non-axisymmetric fields, including ripple and RMP perturbations.
+
 ## Converting legacy files
 
 The [converter](../../tools/convert_equilibrium.py) needs Python with NumPy
@@ -417,6 +464,10 @@ reconstruct, retime or regrid the equilibrium. All frames, including separate
 current files, must share identical rectangular coordinates to fit the
 single-file layout. A legacy current file on another grid needs regridding
 outside this converter.
+
+The same tool can pack numbered 3D snapshots with matching `phi`, R,
+and Z axes. Omit `--jtor` for 3D input. A stationary 3D field file
+produces one frame at time zero.
 
 Moving frames require increasing finite timestamps and matching paired-current
 timestamps. For one stationary field without a timestamp, the stored time is
@@ -446,6 +497,9 @@ comparison from a coefficient selected using convention information:
 | Dataset | Interpretation |
 | --- | --- |
 | `field_fit_valid`, `jtor_comparison_valid` | Whether a usable reference comparison was available |
+| `field_fit_sample_count` | Number of usable grid points in the poloidal fit |
+| `field_fit_full_grid_fallback` | True when fewer than four usable samples inside the mesh triggered a full-grid fit. |
+| `field_fit_relative_rms`, `field_applied_relative_rms` | Relative RMS at the fitted and selected poloidal coefficients, stored as fractions |
 | `field_fit_alpha`, `jtor_fit_alpha` | Unconstrained reference-fit coefficients |
 | `field_applied_alpha`, `jtor_applied_alpha` | Coefficients actually selected |
 | `field_alpha_convention_id` | Internal identifier of the selected field coefficient |

@@ -46,9 +46,9 @@ def reference_sample_points(
 def sample_solution(
     path: Path,
     points: np.ndarray,
-    fekete_path: Path,
+    fekete_path: Path | None,
 ) -> SampledFields:
-    """Interpolate one MHDG solution at the requested points."""
+    """Interpolate using saved reference nodes, with a fallback for legacy solutions."""
     try:
         from hdg_postprocess.api import load_solution
     except ImportError as exc:
@@ -58,10 +58,16 @@ def sample_solution(
 
     try:
         solution = load_solution(f"{path.parent}{os.sep}", path.stem)
-        order = int(solution.mesh.metadata.p_order)
-        with h5py.File(fekete_path, "r") as handle:
-            nodes = np.asarray(handle[f"P{order}"]).T
-        solution.mesh.metadata.reference_element = {"NodesCoord": nodes}
+        if not solution.mesh.metadata.reference_element:
+            order = int(solution.mesh.metadata.p_order)
+            if fekete_path is None:
+                from tools.export_fekete_nodes import triangle_fekete_nodes
+
+                nodes = triangle_fekete_nodes(order)
+            else:
+                with h5py.File(fekete_path, "r") as handle:
+                    nodes = np.asarray(handle[f"P{order}"]).T
+            solution.mesh.metadata.reference_element = {"NodesCoord": nodes}
         solution.sample.define_interpolators()
         locator = solution.mesh.geometry.element_locator
         inside = np.fromiter(
@@ -254,14 +260,15 @@ def _validate_sample_shapes(
 def compare_adaptive_files(
     reference_path: Path,
     candidate_path: Path,
-    fekete_path: Path,
+    fekete_path: Path | None = None,
     samples_per_element: int = 4,
     tolerances: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Interpolate two files at common points and compare their fields."""
     reference_path = require_file(reference_path, "reference")
     candidate_path = require_file(candidate_path, "candidate")
-    fekete_path = require_file(fekete_path, "Fekete-node")
+    if fekete_path is not None:
+        fekete_path = require_file(fekete_path, "Fekete-node")
     points = reference_sample_points(reference_path, samples_per_element)
     reference = sample_solution(reference_path, points, fekete_path)
     candidate = sample_solution(candidate_path, points, fekete_path)
@@ -274,7 +281,7 @@ def compare_adaptive_files(
     report["files"] = {
         "reference": str(reference_path),
         "candidate": str(candidate_path),
-        "fekete_nodes": str(fekete_path),
+        "fekete_nodes": str(fekete_path) if fekete_path is not None else None,
     }
     return report
 

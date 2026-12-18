@@ -556,8 +556,14 @@ CONTAINS
         CALL check_report_lines(0)
       CASE(2)
         CALL check_report_lines(2)
+        utils%timing=.TRUE.
+        CALL check_report_lines(2)
+        utils%timing=.FALSE.
       CASE(3)
         CALL check_report_lines(5)
+        utils%timing=.TRUE.
+        CALL check_report_lines(6)
+        utils%timing=.FALSE.
       END SELECT
     ENDDO
     ! Beginning another solve must suppress stale output until evaluation.

@@ -2,6 +2,8 @@ PROGRAM test_equilibrium_series
   USE prec_const, ONLY: float
   USE heating_series, ONLY: heating_series_t, heating_sample_t
   USE equilibrium_series, ONLY: equilibrium_series_t, equilibrium_sample_t
+  USE rectangular_series_io, ONLY: rectangular_series_t
+  USE HDF5_io_module, ONLY: HDF5_frame_reading
   IMPLICIT NONE
   TYPE(equilibrium_series_t) :: series, other
   TYPE(equilibrium_sample_t) :: sample
@@ -15,6 +17,10 @@ PROGRAM test_equilibrium_series
   CALL get_command_argument(2, mode)
   IF (INDEX(mode, 'heating') == 1) THEN
      CALL check_heating_input()
+     STOP
+  ENDIF
+  IF (mode == '3d_field') THEN
+     CALL check_3d_field_plane()
      STOP
   ENDIF
   CALL get_command_argument(3, current_filename)
@@ -158,6 +164,32 @@ CONTAINS
     CALL heating%clear()
     WRITE(*,'(A)') 'EQUILIBRIUM_SERIES_PASS'
   END SUBROUTINE check_heating_input
+
+  SUBROUTINE check_3d_field_plane()
+    TYPE(rectangular_series_t) :: input
+    REAL(float) :: plane(3,4), actual_time, weight
+    INTEGER :: left, right
+
+    CALL input%open(filename, 'equilibrium', ierr, message)
+    CALL require(ierr == 0, message)
+    CALL input%grid(r, z)
+    CALL input%bracket(.05_float, left, right, actual_time, weight, ierr, message)
+    CALL require(ierr == 0 .AND. left == 1 .AND. right == 2, '3D field time bracket')
+    CALL require(ABS(weight-.25_float) < 1.e-12_float, '3D field time interpolation weight')
+    CALL HDF5_frame_reading(input%file(), 'equilibrium/Br', 3, plane, ierr, time_frame=2)
+    CALL require(ierr == 0, 'read (Z,R) plane at requested phi and time')
+    DO i = 1, SIZE(r)
+       DO j = 1, SIZE(z)
+          CALL require(ABS(plane(j,i)-(3 + 2*r(i) + 3*z(j) + 7*.2_float)) < 1.e-12_float, '3D field data order')
+       ENDDO
+    ENDDO
+    CALL HDF5_frame_reading(input%file(), 'equilibrium/Br', 3, plane, ierr, time_frame=3)
+    CALL require(ierr /= 0, 'reject a time index beyond the file')
+    CALL HDF5_frame_reading(input%file(), 'equilibrium/Br', 6, plane, ierr, time_frame=2)
+    CALL require(ierr /= 0, 'reject a toroidal index beyond the file')
+    CALL input%clear()
+    WRITE(*,'(A)') 'EQUILIBRIUM_SERIES_PASS'
+  END SUBROUTINE check_3d_field_plane
 
   SUBROUTINE open_input(input)
     TYPE(equilibrium_series_t), INTENT(INOUT) :: input

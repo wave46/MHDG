@@ -37,6 +37,9 @@ CONTAINS
 
     u = 0.
     up = 0.
+#ifdef NEUTRALGAMMA
+    up(:,inn_pv) = 1.d-8
+#endif
     a = 2*pi
     b = 2*pi
     N2D = SIZE(x, 1)
@@ -94,11 +97,8 @@ CONTAINS
              up(ind, 1) = 1.
              up(ind, 3) = 18.
              up(ind, 4) = 18.
-#ifdef NEUTRAL
-             up(ind,inn_pv) = 0.
 #ifdef KEQUATION
              up(ind,ik_pv) = 1.8e-5
-#endif
 #endif
           CASE (64)
              up(ind, 1) = 1.
@@ -147,6 +147,10 @@ CONTAINS
     ymin = Mesh%ymin
     xm = 0.5*(xmax + xmin)
     ym = 0.5*(ymax + ymin)
+    ! Additional constant fields have zero conservative gradients.
+    ux = 0.d0
+    uy = 0.d0
+    ut = 0.d0
     upx = 0.
     upy = 0.
     upt = 0.

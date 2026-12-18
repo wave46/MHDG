@@ -13,6 +13,9 @@ undamped volume update to satisfy `tNR`, with at least one update on this mesh.
 State admissibility and continuation rules are described in the
 [solver flow](../simulation/solver-flow.md#assembly-solve-and-acceptance).
 
+MHDG supports these stopping and reporting modes in toroidal 3D with either
+the absolute or incremental Newton formulation.
+
 ## Evaluation and output
 
 Let the current complete state be $X_k=(U_k,Q_k,\widehat U_k)$. The MHDG
@@ -33,8 +36,8 @@ passes `tNR`; the printed $r_k$ still belongs to $X_k$. With `residual` or
 `both`, it accepts $X_k$ in step 3, so the printed norm belongs to the saved state.
 Each new nonlinear solve starts with its own $r_0$. Refinement within that solve
 keeps the original $r_0$ and target, even if the transfer increases the residual.
-The manufactured-solution `Convergence` driver monitors residuals but retains
-its existing update-based stopping test.
+The 2D manufactured-solution `Convergence` driver can report residuals
+alongside its update-based stopping test.
 
 `residual_diagnostics_mode='summary'` in `UTILS_LST` prints two lines:
 
@@ -51,10 +54,11 @@ Each peak is the largest local norm over all equations in that block;
 peaks are diagnostic, not additional stopping tests. `equations`
 also prints per-equation columns: `U RMS`, `Q RMS`, `trace RMS`, `U peak`,
 `Q peak`, `trace peak`. Here `U` means conservation and `Q` means the gradient relation.
-`dotiming` adds the maximum-rank residual evaluation time in seconds.
+In `equations` mode, `dotiming` adds the maximum residual evaluation time
+across MPI ranks in seconds. The summary always uses two lines.
 
-The residual monitor owns `residual_diagnostics_mode`: `off` (default),
-`summary`, or `equations`. Balance diagnostics has its own independent mode.
+In MHDG, `residual_diagnostics_mode` defaults to `summary`. Select `equations`
+for detail or `off` for silent operation. Balance reporting is independent.
 With residual reporting off, `update` skips residual evaluation; `residual` and
 `both` still evaluate silently. When $r_0=0$, the absolute tolerance governs.
 
@@ -104,13 +108,17 @@ Owned elements count once. Neighbouring trace contributions are added before
 norm evaluation; ghost elements supply contributions to owned faces. Prescribed
 traces enter through the `dir` offsets and have no unknown trace rows. Face
 orientations and periodic paired-column mappings follow production assembly.
+In 3D, the gradient block includes all three components. Lateral faces use
+the swept surface measure, including the cylindrical radius in axisymmetry.
+Faces normal to the toroidal direction use the poloidal area and join adjacent
+prisms, including the periodic seam.
 
 ## Implementation and cost
 
 `hdg_Residual.f90` provides a residual-monitor type owning geometry caches,
 norms, convergence history and reporting policy. The pure element evaluator
 reads the existing matrix/state containers and an element index; it writes only
-that element's three residual vectors. Newton assembly and the
+that element's three residual vectors. Newton assembly and the 2D
 `Convergence` driver call its evaluation/report methods; boundary assembly and
 physical balance reporting have no residual dependency.
 

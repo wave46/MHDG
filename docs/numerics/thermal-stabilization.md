@@ -6,7 +6,7 @@ TOR3D (other models use model-specific selectors):
 | Value | Coefficients |
 |---|---|
 | 1 | Prescribed per-equation values from `tau(:)` |
-| 2 | Automatic convection and diffusion coefficients |
+| 2 (default) | Automatic convection and diffusion coefficients |
 
 Automatic stabilization combines the convective spectral radius,
 perpendicular diffusion and parallel thermal conduction. For each energy equation,
@@ -19,9 +19,11 @@ perpendicular diffusion and parallel thermal conduction. For each energy equatio
 
 Here $n$ is the outward unit normal. On 2D and TOR3D side faces, $p/h_e$
 is the poloidal degree divided by the stored element size (the shortest vertex
-edge for triangles). On TOR3D cross-section faces it is
-$p_{\mathrm{tor}}/(R\Delta\varphi)$, where $\Delta\varphi$ is the toroidal
-cell angle and $R$ is in solver coordinates. The magnetic vector
+edge for triangles). On TOR3D cross-section faces, the perpendicular term
+also uses the poloidal scale. The parallel heat penalty uses
+$p_{\mathrm{tor}}/(R/N_{\mathrm{tor}})$, following revival's removal of
+`tmax` from this factor. Here $N_{\mathrm{tor}}$ is the number of toroidal
+elements and $R$ is in solver coordinates. The magnetic vector
 $b_{\mathrm{active}}$ contains the poloidal components in 2D and all three
 components in TOR3D.
 The wrapper passes $p/h_e$ as `length_factor`; it stays fixed during each
@@ -124,3 +126,19 @@ tie the velocity branch is selected. Temperature derivatives vanish below
 or at their floor and above their cap; the uncapped derivative is used at the
 cap. At the singular zero of the square-root spectral estimate, its derivative
 is held at zero. The tangent remains finite at this singular state.
+
+## Isothermal automatic stabilization
+
+For `NGamma`, `stab=2` uses the normal spectral radius of the isothermal
+flux and the same poloidal diffusion scale. For conservative density,
+the density and momentum coefficients are
+
+```math
+\tau_j=|b\cdot n|\bigl(|u_\parallel|+\sqrt{a}\bigr)+\frac{p}{h_e}D_{\perp,j}.
+```
+
+Here $a$ is `phys%a` in solver units. With logarithmic density the
+spectral radius follows the logarithmic-density flux Jacobian. Both
+poloidal and toroidal faces use the poloidal diffusion scale. The solver
+holds these isothermal coefficients fixed during Newton linearization.
+For `NGammaNeutral` the neutral row retains its existing $D_{nn}$ penalty.

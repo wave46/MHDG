@@ -103,7 +103,8 @@ def check_adaptive_size_bounds(scratch, command, environment, geometry_size):
         GEOMETRY + f"Mesh.MeshSizeMin = {geometry_size};\nMesh.MeshSizeMax = {geometry_size};\n"
     )
     param = scratch / "param.txt"
-    param.write_text(re.sub(r"(?m)^( *mesh_size_(?:min|max) *=) [^!\n]*", r"\1 0.025 ", param.read_text()))
+    param.write_text(param.read_text().replace(
+        "&ADAPT_LST", "&ADAPT_LST\n    mesh_size_min = 0.025, mesh_size_max = 0.025", 1))
     subprocess.run(command, cwd=scratch, env=environment, check=True,
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
     for candidate in ("cap_mesh_n1.msh", "cap_mesh_n2.msh"):
@@ -116,13 +117,14 @@ def main():
     repository = Path(__file__).resolve().parents[1]
     environment = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     template = (repository / "test/param_initial.txt").read_text()
-    template = re.sub(r"(?m)^ *(?:alignment_max_stretch|align_mesh|gradient_fields|gradient_spacing_ratio|max_boundary_repairs) *=[^\n]*\n", "", template)
+    # Each mesh fixture specifies its own sizing controls and tests omitted defaults.
+    template = re.sub(r"(?is)&ADAPT_LST\b.*?\n/", "&ADAPT_LST\n/", template, count=1)
     mesh_options = {"aligned": "align_mesh = .true.\n    alignment_max_stretch = 3\n    max_boundary_repairs = 0",
                     "native": "align_mesh = .true.\n    gradient_fields = 6",
                     "cap1": "align_mesh = .true.\n    alignment_max_stretch = 1",
                     "off": "align_mesh = .false.\n    alignment_max_stretch = 6"}
     gradient_sizing = "\n    gradient_spacing_ratio = 0.10\n    gradient_fields = 8"
-    mesh_options["gradient_aligned"] = "align_mesh = .true." + gradient_sizing
+    mesh_options["gradient_aligned"] = "align_mesh = .true.\n    alignment_max_stretch = 10" + gradient_sizing
     mesh_options["combined"] = mesh_options["gradient_aligned"]
     for mode in ("cap1", "off"):
         mesh_options[f"gradient_{mode}"] = mesh_options[mode] + gradient_sizing
@@ -149,19 +151,14 @@ def main():
                 if mode.startswith("curve_"):
                     geometry = curved_wall(0.098 if mode in ("curve_exhausted", "curve_extended") else 0.085)
                 (scratch / "square.geo").write_text(geometry)
-                (scratch / "positionFeketeNodesTri2D.h5").symlink_to(
-                    repository / "test/positionFeketeNodesTri2D.h5"
-                )
                 if mode in mesh_options:
                     evaluator = 3 if mode.startswith("gradient_") else 1
-                    params = template
+                    options = mesh_options[mode]
                     if mode == "combined":
                         evaluator = 4
-                        params = re.sub(r"(?m)^( *param_est\s*=).*", r"\1 1", params)
-                        params = re.sub(r"(?m)^( *tol_est\s*=).*", r"\1 1e-10", params)
-                    params = re.sub(r"(?m)^(\s*evaluator\s*=\s*)0", rf"\g<1>{evaluator}", params)
-                    (scratch / "param.txt").write_text(params.replace("&ADAPT_LST",
-                                                       "&ADAPT_LST\n    " + mesh_options[mode], 1))
+                        options += "\n    param_est = 1\n    tol_est = 1e-10"
+                    params = template.replace("&ADAPT_LST", f"&ADAPT_LST\n    evaluator = {evaluator}\n    {options}", 1)
+                    (scratch / "param.txt").write_text(params)
                 if mode in ("reject", "periodic", "curve_cap", "curve_exhausted", "curve_disabled", "curve_limited", "curve_iso_disabled"):
                     (scratch / "res/temp.msh").write_text("preserve previous candidate\n")
                 run = subprocess.run([*launcher, str(executable), mode], cwd=scratch,
@@ -225,7 +222,8 @@ def main():
                     geometry_size = 0.0125 if mode == "gradient_aligned" else 0.05
                     check_adaptive_size_bounds(scratch, [*launcher, str(executable), mode], environment, geometry_size)
                 if mode == "gradient_off" and not index:
-                    (scratch / "param.txt").write_text(params)
+                    invalid_params = params.replace("gradient_spacing_ratio = 0.10", "gradient_spacing_ratio = 0")
+                    (scratch / "param.txt").write_text(invalid_params)
                     invalid = subprocess.run([str(executable), mode], cwd=scratch, env=environment,
                                              capture_output=True, text=True, timeout=60)
                     assert invalid.returncode != 0

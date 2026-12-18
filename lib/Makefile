@@ -7,6 +7,7 @@ include Make.inc/arch.make
 
 HEAT_FLUX_OBJECTS = heat_fluxes.o heat_flux_classical.o heat_flux_core_corrections.o heat_flux_free_streaming.o
 HEAT_CONDUCTION_OBJECTS = $(HEAT_FLUX_OBJECTS) flux_surface_geometry.o magnetic_topology.o interpolation.o
+TRANSPORT_1D_DIR = $(SDIR)/Models/NGammaTiTe/transport_1d
 PHYSICS_CHECK_OBJECTS = neutral_wall_physics_check.o globals.o neutral_flux_limiter.o $(HEAT_CONDUCTION_OBJECTS)
 
 BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
@@ -14,18 +15,20 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 	balance_diagnostics_bc.o \
 	balance_diagnostics_reporting.o balance_diagnostics_output.o
 
-.PHONY : clean check-magnetic-topology check-magnetic-geometry check-transport-region-policy check-transport-taper check-transport-pinch check-transport-relaxation check-neutral-flux-limiter check-neutral-wall-flux check-neutral-wall-input check-neutral-wall-diagnostics check-me-restart
-.PHONY : check-transport-band
+.PHONY : MHDG clean check-magnetic-topology check-magnetic-geometry check-transport-region-policy check-transport-taper check-transport-pinch check-transport-relaxation check-neutral-flux-limiter check-neutral-wall-flux check-neutral-wall-input check-neutral-wall-diagnostics check-me-restart
+.PHONY : check-transport-band check-transport-prescribed
 .PHONY : check-adaptivity-estimator check-adaptive-transfer-limiter
 .PHONY : check-adaptive-checkpoint
 .PHONY : check-field-repair
 .PHONY : check-adaptive-element-limit
 .PHONY : check-projection-recovery
 .PHONY : check-divergence-refinement
-.PHONY : check-equilibrium-series
+.PHONY : check-equilibrium-series check-moving-3d-field
 .PHONY : check-linear-solve-status
+.PHONY : check-petsc-coo check-petsc-multigrid
 .PHONY : check-newton-damping
 .PHONY : check-bdf-coefficients
+.PHONY : check-toroidal-gradient check-toroidal-trace
 .PHONY : check-strong-dirichlet
 .PHONY : check-amjuel-extrapolation
 .PHONY : check-neutral-energy-source
@@ -40,6 +43,7 @@ BALANCE_DIAGNOSTICS_OBJECTS = balance_diagnostics.o \
 .PHONY : check-initial-profile
 .PHONY : check-smooth-transition
 .PHONY : check-linear-algebra
+.PHONY : check-triangle-fekete-nodes
 .PHONY : check-density-chord
 
 all : allseq
@@ -52,11 +56,6 @@ allseq : MHDG
 default : MHDG
 
 MHDG : MHDG-$(MDL)-$(MODE)-$(DIM)
-	@echo ' '
-	@echo '===================================================='
-	@echo ' Executable done : $<'
-	@echo '===================================================='
-	@echo ' '
 
 Convergence : Convergence-$(MDL)-$(DIM)
 	@echo ' '
@@ -69,18 +68,21 @@ Convergence : Convergence-$(MDL)-$(DIM)
 clean:
 	@echo "Cleaning *.o *.mod *.F"
 	$(RM) *.o *.mod *.smod *.kmo  *.F *.f90 *.F90
+	$(RM) $(METIS_CONFIG_FILE) $(METIS_CONFIG_FILE).tmp
 	$(RM) MHDG-* Convergence *~
 	$(RM) magnetic_topology_check magnetic_geometry_check density_chord_check
 	$(RM) transport_region_policy_check transport_taper_check transport_pinch_check transport_relaxation_check
-	$(RM) transport_band_check
+	$(RM) transport_band_check transport_prescribed_check
 	$(RM) neutral_flux_limiter_check neutral_wall_flux_check neutral_wall_input_check neutral_wall_diagnostics_check
-	$(RM) me_restart_check
+	$(RM) me_restart_check gaussian_sources_check
 	$(RM) adaptivity_estimator_check adaptive_transfer_limiter_check
 	$(RM) adaptive_checkpoint_check
 	$(RM) field_repair_check adaptive_element_limit_check projection_recovery_check
 	$(RM) divergence_refinement_check
 	$(RM) bdf_coefficients_check linear_solve_status_check
+	$(RM) petsc_coo_check
 	$(RM) newton_damping_check hdg_residual_check
+	$(RM) toroidal_gradient_check toroidal_trace_check
 	$(RM) strong_dirichlet_check
 	$(RM) amjuel_extrapolation_check
 	$(RM) neutral_energy_source_check
@@ -93,6 +95,7 @@ clean:
 	$(RM) ohmic_source_check
 	$(RM) initial_profile_check
 	$(RM) linear_algebra_check smooth_transition_check
+	$(RM) triangle_fekete_nodes_check
 
 check-smooth-transition : smooth_transition.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all -ffpe-trap=invalid,zero,overflow ../unit_tests/fortran/test_smooth_transition.f90 smooth_transition.o -o smooth_transition_check
@@ -102,6 +105,40 @@ check-smooth-transition : smooth_transition.o
 check-linear-algebra : LinearAlgebra.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all -ffpe-trap=invalid,zero,overflow ../unit_tests/fortran/test_linear_algebra.f90 LinearAlgebra.o -o linear_algebra_check $(shell $(MHDG_PKG_CONFIG) --libs $(MHDG_BLAS_PACKAGES))
 	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./linear_algebra_check
+
+check-triangle-fekete-nodes : reference_element.o globals.o types.o prec_const.o MPI_OMP.o LinearAlgebra.o PrintUtils.o HDF5_io.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_triangle_fekete_nodes.f90 $^ -o triangle_fekete_nodes_check $(LIB)
+	@set -e; dir=$$(mktemp -d); trap 'rm -f "$$dir/expected.h5"; rmdir "$$dir"' EXIT; \
+	python3 ../tools/export_fekete_nodes.py "$$dir/expected.h5"; \
+	cd "$$dir"; "$(CURDIR)/triangle_fekete_nodes_check" expected.h5
+
+ifeq ($(PETSC),$(LIB_YES))
+PETSC_CHECK_OBJECTS = solve_petsc.o globals.o MPI_OMP.o prec_const.o types.o mod_splines.o matrices_types.o reference_element.o LinearAlgebra.o PrintUtils.o HDF5_io.o
+
+check-petsc-coo : $(PETSC_CHECK_OBJECTS)
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_petsc_coo.f90 $^ -o petsc_coo_check $(LIB)
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./petsc_coo_check
+else
+check-petsc-coo :
+	@echo '$@ requires PETSC=yes' >&2
+	@exit 1
+endif
+
+ifeq ($(PETSC),$(LIB_YES))
+ifeq ($(DIM),3D)
+PETSC_MULTIGRID_TEST = ../unit_tests/fortran/test_petsc_multigrid_3d.f90
+else
+PETSC_MULTIGRID_TEST = ../unit_tests/fortran/test_petsc_multigrid.f90
+endif
+
+check-petsc-multigrid : $(PETSC_MULTIGRID_TEST) $(PETSC_CHECK_OBJECTS)
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all $^ -o petsc_multigrid_check $(LIB)
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./petsc_multigrid_check
+else
+check-petsc-multigrid :
+	@echo '$@ requires PETSC=yes' >&2
+	@exit 1
+endif
 
 bdf_coefficients_routine.F : $(SDIR)/HDG/hdg_ComputeJacobian.f90
 	sed -n '/^  SUBROUTINE setTimeIntegrationCoefficients(/,/^  ENDSUBROUTINE setTimeIntegrationCoefficients/p' $< > $@
@@ -114,6 +151,21 @@ check-bdf-coefficients : MHDG bdf_coefficients_routine.F
 	printf '%s\n' "$$output" | grep -Fxq 'BDF1-6 coefficients, fresh/restart history and reseeding: PASS' || { \
 	  printf '%s\n' 'BDF check exited without reaching its completion marker' >&2; exit 1; \
 	}
+
+ifeq ($(DIM),$(DIM_3D))
+check-toroidal-gradient : compute_element_solution.o MPI_OMP.o globals.o types.o mod_splines.o matrices_types.o prec_const.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_toroidal_gradient.f90 $^ -o toroidal_gradient_check
+	OMP_NUM_THREADS=1 ./toroidal_gradient_check
+	OMP_NUM_THREADS=2 ./toroidal_gradient_check
+
+check-toroidal-trace : hdg_Assembly.o LinearAlgebra.o MPI_OMP.o globals.o types.o mod_splines.o matrices_types.o prec_const.o
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fcheck=all ../unit_tests/fortran/test_toroidal_trace_assembly.f90 $^ -o toroidal_trace_check $(shell $(MHDG_PKG_CONFIG) --libs $(MHDG_BLAS_PACKAGES))
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./toroidal_trace_check
+else
+check-toroidal-gradient check-toroidal-trace :
+	@echo '$@ requires DIM=3D' >&2
+	@exit 1
+endif
 
 check-strong-dirichlet : MHDG
 	python3 ../unit_tests/extract_strong_dirichlet.py $(SDIR)/HDG/hdg_ComputeJacobian.f90 $(SDIR)/HDG/hdg_BC.f90
@@ -153,6 +205,10 @@ check-transport-relaxation : MHDG
 check-transport-band : MHDG
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_transport_band.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o transport_band_check $(LIB)
 	python3 ../unit_tests/check_transport_band.py ./transport_band_check
+
+check-transport-prescribed : MHDG
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_transport_prescribed.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o transport_prescribed_check $(LIB)
+	python3 ../unit_tests/check_transport_prescribed.py ./transport_prescribed_check
 
 check-neutral-flux-limiter : neutral_flux_limiter.o
 	$(FC) $(FCFLAGS) $(INC) -I. ../unit_tests/fortran/test_neutral_flux_limiter.f90 neutral_flux_limiter.o -o neutral_flux_limiter_check
@@ -238,6 +294,18 @@ check-equilibrium-series : equilibrium_series.o heating_series.o
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_equilibrium_series.f90 equilibrium_series.o heating_series.o rectangular_series_io.o HDF5_io.o input_files.o prec_const.o -o equilibrium_series_check $(LIB)
 	python3 ../unit_tests/check_equilibrium_series.py ./equilibrium_series_check
 
+check-moving-3d-field : MHDG
+	python3 ../unit_tests/check_moving_3d_field.py ./MHDG-$(MDL)-$(MODE)-$(DIM) $(MODE)
+
+.PHONY: check-circular-mesh
+check-circular-mesh : MHDG
+	python3 ../unit_tests/check_circular_mesh.py ./MHDG-$(MDL)-$(MODE)-$(DIM) $(MODE)
+
+.PHONY: check-gaussian-sources
+check-gaussian-sources : MHDG
+	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_gaussian_sources.f90 $(filter-out MHDG.o Convergence.o %_check.o,$(shell printf '%s ' *.o)) -o gaussian_sources_check $(LIB)
+	python3 ../unit_tests/check_gaussian_sources.py ./gaussian_sources_check $(MODE) $(MDL) $(DIM)
+
 check-me-restart : MHDG
 	$(FC) $(FCFLAGS) $(INC) -I. -O0 -fno-fast-math -fcheck=all ../unit_tests/fortran/test_me_restart.f90 time_stepping.o newton_predictor.o $(filter-out MHDG.o Convergence.o %_check.o time_stepping.o newton_predictor.o,$(wildcard *.o)) -o me_restart_check $(LIB)
 	python3 ../unit_tests/check_me_restart.py ./me_restart_check $(MODE)
@@ -301,6 +369,7 @@ check-initial-profile : MHDG
 	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./initial_profile_check
 
 include Make.inc/build_provenance.mk
+include Make.inc/metis.mk
 
 mod_splines.F : $(SDIR)/Spline/mod_splines.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
@@ -342,6 +411,12 @@ smooth_transition.F : $(SDIR)/Utils/smooth_transition.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 smooth_transition.o : smooth_transition.F prec_const.o
+	$(FC) -c $(FCFLAGS) $(INC) $< -o $@
+
+neutral_wall_reflection.F : $(SDIR)/Models/neutral_wall_reflection.f90
+	$(CMP) -s $< $@ || $(CP) -f $< $@
+
+neutral_wall_reflection.o : neutral_wall_reflection.F interpolation.o
 	$(FC) -c $(FCFLAGS) $(INC) $< -o $@
 
 bohm_boundary.F : $(SDIR)/Models/bohm_boundary.f90
@@ -400,7 +475,7 @@ density_diagnostics.F : $(SDIR)/Utils/Diagnostics/density_diagnostics.f90
 density_diagnostics.o : density_diagnostics.F globals.o MPI_OMP.o interpolation.o magnetic_geometry_state.o HDF5_io.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
-magnetic_field.o : magnetic_field.F adaptivity_field.o flux_surface_geometry.o globals.o prec_const.o HDF5_io.o MPI_OMP.o interpolation.o magnetic_topology.o magnetic_geometry_state.o input_files.o equilibrium_series.o rectangular_series_io.o
+magnetic_field.o : magnetic_field.F density_diagnostics.o adaptivity_field.o flux_surface_geometry.o globals.o prec_const.o HDF5_io.o MPI_OMP.o interpolation.o magnetic_topology.o magnetic_geometry_state.o input_files.o equilibrium_series.o rectangular_series_io.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
 flux_surface_geometry.F : $(SDIR)/Models/flux_surface_geometry.f90
@@ -435,6 +510,12 @@ rectangular_series_io.o : rectangular_series_io.F HDF5_io.o input_files.o prec_c
 heating_series.F : $(SDIR)/Models/heating_series.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 heating_series.o : heating_series.F rectangular_series_io.o HDF5_io.o input_files.o prec_const.o
+	$(FC) -c $(FCFLAGS) $(INC) -fno-fast-math $< -o $@
+
+ADDMOD += gaussian_sources.o
+gaussian_sources.F : $(SDIR)/Models/gaussian_sources.f90
+	$(CMP) -s $< $@ || $(CP) -f $< $@
+gaussian_sources.o : gaussian_sources.F globals.o
 	$(FC) -c $(FCFLAGS) $(INC) -fno-fast-math $< -o $@
 
 external_heating.F : $(SDIR)/Models/external_heating.f90
@@ -579,7 +660,7 @@ ifeq ($(PETSC),$(LIB_YES))
 solve_petsc.F : $(SDIR)/LinearAlgebra/solve_petsc.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-solve_petsc.o : solve_petsc.F matrices_types.o matrices_tools.o globals.o types.o initialization.o
+solve_petsc.o : solve_petsc.F matrices_types.o matrices_tools.o globals.o types.o initialization.o reference_element.o LinearAlgebra.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 endif
 
@@ -600,14 +681,14 @@ endif
 read_input.F : $(SDIR)/InOut/read_input.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-read_input.o : read_input.F transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o
-	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
+read_input.o : read_input.F $(SDIR)/InOut/namelist_defaults.inc transport_models_1d_config.o density_diagnostics.o hdg_Residual.o adimensionalization.o prec_const.o globals.o MPI_OMP.o neutral_flux_limiter.o balance_diagnostics.o solver_status.o $(METIS_CONFIG_FILE)
+	$(FC) -c $(FCFLAGS) -fno-finite-math-only -I$(SDIR)/InOut $(INC) $(METIS_DEFINES) $< -o $@
 
 reference_element.F : $(SDIR)/HDG/reference_element.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-reference_element.o : reference_element.F globals.o LinearAlgebra.o PrintUtils.o MPI_OMP.o HDF5_io.o
-	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
+reference_element.o : reference_element.F globals.o LinearAlgebra.o PrintUtils.o MPI_OMP.o HDF5_io.o $(SDIR)/HDG/triangle_fekete_nodes.inc
+	$(FC) -c $(FCFLAGS) $(INC) -I$(SDIR)/HDG $< -o $@
 
 preprocess.F : $(SDIR)/HDG/preprocess.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
@@ -615,61 +696,61 @@ preprocess.F : $(SDIR)/HDG/preprocess.f90
 preprocess.o : preprocess.F globals.o PrintUtils.o types.o MPI_OMP.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-flux_surface_transport_data.F : $(SDIR)/Models/$(RMDL)/transport_1d/flux_surface_transport_data.f90
+flux_surface_transport_data.F : $(TRANSPORT_1D_DIR)/flux_surface_transport_data.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 flux_surface_transport_data.o : flux_surface_transport_data.F globals.o MPI_OMP.o HDF5_io.o interpolation.o magnetic_geometry_state.o transport_models_1d_config.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_config.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_config.f90
+transport_models_1d_config.F : $(TRANSPORT_1D_DIR)/transport_models_1d_config.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_config.o : transport_models_1d_config.F magnetic_topology.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
-transport_models_1d_derived.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_derived.f90
+transport_models_1d_derived.F : $(TRANSPORT_1D_DIR)/transport_models_1d_derived.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_derived.o : transport_models_1d_derived.F
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d.f90
+transport_models_1d.F : $(TRANSPORT_1D_DIR)/transport_models_1d.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d.o : transport_models_1d.F transport_models_1d_config.o transport_models_1d_derived.o flux_surface_transport_data.o globals.o physics.o smooth_transition.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_update.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_update.f90
+transport_models_1d_update.F : $(TRANSPORT_1D_DIR)/transport_models_1d_update.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_update.o : transport_models_1d_update.F magnetic_geometry_state.o transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_diffusion_bohm_gyrobohm.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_diffusion_bohm_gyrobohm.f90
+transport_models_1d_diffusion_bohm_gyrobohm.F : $(TRANSPORT_1D_DIR)/transport_models_1d_diffusion_bohm_gyrobohm.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_diffusion_bohm_gyrobohm.o : transport_models_1d_diffusion_bohm_gyrobohm.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_common.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_common.f90
+transport_models_1d_common.F : $(TRANSPORT_1D_DIR)/transport_models_1d_common.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_common.o : transport_models_1d_common.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o interpolation.o magnetic_geometry_state.o MPI_OMP.o
 	$(FC) -c $(FCFLAGS) -fno-finite-math-only $(INC) $< -o $@
 
-transport_models_1d_io.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_io.f90
+transport_models_1d_io.F : $(TRANSPORT_1D_DIR)/transport_models_1d_io.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_io.o : transport_models_1d_io.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
-	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
+	$(FC) -c $(FCFLAGS) $(INC) -fno-fast-math $< -o $@
 
-transport_models_1d_runtime.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_runtime.f90
+transport_models_1d_runtime.F : $(TRANSPORT_1D_DIR)/transport_models_1d_runtime.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_runtime.o : transport_models_1d_runtime.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o interpolation.o magnetic_geometry_state.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-transport_models_1d_pinch.F : $(SDIR)/Models/$(RMDL)/transport_1d/transport_models_1d_pinch.f90
+transport_models_1d_pinch.F : $(TRANSPORT_1D_DIR)/transport_models_1d_pinch.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
 transport_models_1d_pinch.o : transport_models_1d_pinch.F transport_models_1d.o flux_surface_transport_data.o globals.o physics.o
@@ -696,7 +777,7 @@ newton_predictor.o : newton_predictor.F
 initialization.F : $(SDIR)/HDG/initialization.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-initialization.o : initialization.F analytical.o globals.o physics.o MPI_OMP.o PrintUtils.o
+initialization.o : initialization.F analytical.o globals.o physics.o MPI_OMP.o PrintUtils.o magnetic_geometry_state.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
 hdg_PrecalculatedFirstEquation.F : $(SDIR)/HDG/hdg_PrecalculatedFirstEquation.f90
@@ -714,7 +795,7 @@ hdg_Stabilization.o : hdg_Stabilization.F
 hdg_ComputeJacobian.F : $(SDIR)/HDG/hdg_ComputeJacobian.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-hdg_ComputeJacobian.o : hdg_ComputeJacobian.F globals.o analytical.o LinearAlgebra.o physics.o hdg_LimitingTechniques.o balance_diagnostics.o hdg_Stabilization.o
+hdg_ComputeJacobian.o : hdg_ComputeJacobian.F gaussian_sources.o globals.o analytical.o LinearAlgebra.o physics.o hdg_LimitingTechniques.o balance_diagnostics.o hdg_Stabilization.o transport_models_1d.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
 hdg_Residual.F : $(SDIR)/HDG/hdg_Residual.f90
@@ -732,7 +813,7 @@ hdg_Mapping.o : hdg_Mapping.F globals.o LinearAlgebra.o MPI_OMP.o
 hdg_BC.F : $(SDIR)/HDG/hdg_BC.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-hdg_BC.o : hdg_BC.F density_diagnostics.o globals.o analytical.o LinearAlgebra.o physics.o balance_diagnostics.o bohm_boundary.o hdg_Stabilization.o
+hdg_BC.o : hdg_BC.F density_diagnostics.o globals.o analytical.o LinearAlgebra.o physics.o balance_diagnostics.o bohm_boundary.o neutral_wall_reflection.o hdg_Stabilization.o initialization.o transport_models_1d.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
 hdg_Assembly.F : $(SDIR)/HDG/hdg_Assembly.f90
@@ -762,8 +843,8 @@ solve_global_system.o : solve_global_system.F solver_status.o globals.o Communic
 domain_decomposition.F : $(SDIR)/MPI_OMP/domain_decomposition.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
 
-domain_decomposition.o : domain_decomposition.F globals.o MPI_OMP.o preprocess.o adaptivity_common.o PrintUtils.o
-	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
+domain_decomposition.o : domain_decomposition.F globals.o MPI_OMP.o preprocess.o adaptivity_common.o PrintUtils.o $(METIS_CONFIG_FILE)
+	$(FC) -c $(FCFLAGS) $(INC) $(METIS_DEFINES) $< -o $@
 
 compute_element_solution.F : $(SDIR)/HDG/compute_element_solution.f90
 	$(CMP) -s $< $@ || $(CP) -f $< $@
@@ -897,14 +978,20 @@ Convergence.F : $(SDIR)/Convergence.f90
 Convergence.o : Convergence.F hdg_Residual.o solver_status.o read_input.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_BC.o hdg_Mapping.o hdg_Assembly.o solve_global_system.o compute_element_solution.o residual_norm.o inout.o gmsh_io.o reference_element.o MPI_OMP.o PrintUtils.o Debug.o initialization.o Postprocess.o
 	$(FC) -c $(FCFLAGS) $(INC)  $< -o $@
 
-MHDG-$(MDL)-$(MODE)-$(DIM) : newton_predictor.o solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o Main_utils.o adaptivity_transfer_limiter.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o element_mapping.o adaptivity_projection.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o solve_global_system.o compute_element_solution.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o mod_splines.o adaptivity_estimator.o adaptivity_indicator.o  domain_decomposition.o MHDG.o
-	$(FC) $(FCFLAGS) newton_predictor.o solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o Main_utils.o adaptivity_transfer_limiter.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o element_mapping.o adaptivity_projection.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  Postprocess.o $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o  solve_global_system.o compute_element_solution.o mod_splines.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o adaptivity_indicator.o adaptivity_estimator.o domain_decomposition.o MHDG.o -o MHDG-$(MDL)-$(MODE)-$(DIM) $(LIB)
+MHDG-$(MDL)-$(MODE)-$(DIM) : newton_predictor.o solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o Main_utils.o adaptivity_transfer_limiter.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o neutral_wall_reflection.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o element_mapping.o adaptivity_projection.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o solve_global_system.o compute_element_solution.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o mod_splines.o adaptivity_estimator.o adaptivity_indicator.o  domain_decomposition.o MHDG.o
+	$(FC) $(FCFLAGS) newton_predictor.o solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o Main_utils.o adaptivity_transfer_limiter.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o neutral_wall_reflection.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o element_mapping.o adaptivity_projection.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  Postprocess.o $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o  solve_global_system.o compute_element_solution.o mod_splines.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o adaptivity_indicator.o adaptivity_estimator.o domain_decomposition.o MHDG.o -o MHDG-$(MDL)-$(MODE)-$(DIM) $(LIB)
 	/bin/cp -f MHDG-$(MDL)-$(MODE)-$(DIM) ../test/
 #	/bin/cp -f MHDG-$(MDL)-$(MODE)-$(DIM) ../test_anal/
 #	/bin/cp -f MHDG-$(MDL)-$(MODE)-$(DIM) ../test_psblas/
+	@echo ' '
+	@echo '===================================================='
+	@echo ' Executable done : $@'
+	$(if $(METIS_BUILD_SUMMARY),@printf ' %s\n' '$(METIS_BUILD_SUMMARY)')
+	@echo '===================================================='
+	@echo ' '
 
-Convergence-$(MDL)-$(DIM) : solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o solve_global_system.o compute_element_solution.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o adaptivity_estimator.o adaptivity_indicator.o mod_splines.o Convergence.o
-	$(FC) $(FCFLAGS) $(OBJS) solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  Postprocess.o $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o  solve_global_system.o compute_element_solution.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o adaptivity_estimator.o adaptivity_indicator.o mod_splines.o Convergence.o -o Convergence-$(MDL)-$(MODE)-$(DIM) $(LIB)
+Convergence-$(MDL)-$(DIM) : solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o neutral_wall_reflection.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o solve_global_system.o compute_element_solution.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o adaptivity_estimator.o adaptivity_indicator.o mod_splines.o Convergence.o
+	$(FC) $(FCFLAGS) $(OBJS) solver_status.o equilibrium_series.o heating_series.o rectangular_series_io.o input_files.o hdg_Residual.o residual_norm.o MPI_OMP.o $(BALANCE_DIAGNOSTICS_OBJECTS) density_diagnostics.o bohm_boundary.o neutral_wall_reflection.o smooth_transition.o matrices_types.o interpolation.o magnetic_topology.o magnetic_geometry_state.o PrintUtils.o prec_const.o types.o globals.o adimensionalization.o Debug.o LinearAlgebra.o flux_surface_geometry.o $(HEAT_FLUX_OBJECTS) adaptivity_field.o magnetic_field.o external_heating.o $(IMPURITY_RADIATION_OBJECT) neutral_flux_limiter.o physics.o physics_stabilization.o read_input.o HDF5_io.o $(BUILD_PROVENANCE_OBJECT) flux_surface_transport_data.o transport_models_1d_config.o transport_models_1d_derived.o transport_models_1d.o transport_models_1d_update.o transport_models_1d_diffusion_bohm_gyrobohm.o transport_models_1d_common.o transport_models_1d_pinch.o transport_models_1d_io.o transport_models_1d_runtime.o inout.o gmsh_io.o gmsh.o reference_element.o preprocess.o analytical.o initialization.o time_stepping.o hdg_PrecalculatedFirstEquation.o hdg_ComputeJacobian.o hdg_Stabilization.o  Postprocess.o $(ADDMOD) hdg_Mapping.o hdg_BC.o hdg_Assembly.o  solve_global_system.o compute_element_solution.o adaptivity_mesher.o field_repair_geometry.o field_repair_topology.o field_repair_mesh.o field_repair_motion.o field_repair.o startup_field_repair.o adaptivity_alignment.o adaptivity_general.o adaptivity_common.o adaptivity_estimator.o adaptivity_indicator.o mod_splines.o Convergence.o -o Convergence-$(MDL)-$(MODE)-$(DIM) $(LIB)
 	/bin/cp -f Convergence-$(MDL)-$(MODE)-$(DIM) ../test/
 #	/bin/cp -f Convergence-$(MDL)-$(MODE)-$(DIM) ../test_anal/
 

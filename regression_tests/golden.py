@@ -26,12 +26,21 @@ from .suites import run_suite, assess_result, reusable_result
 ROOT = Path(__file__).resolve().parent
 
 
-def _recipe(case_id, root, catalog):
+def _recipe(case_id, root, catalog, recipe=None):
     case = load_case_definition(case_id, root / "cases", catalog=catalog)
     document = load_json(root / "golden.json", "golden producers")
     declaration = document.get("cases", {}).get(case_id)
     if not declaration:
         raise BundleError(f"no golden producers declared for {case_id}")
+    if recipe is not None:
+        declaration = declaration.get("recipes", {}).get(recipe)
+        if not declaration:
+            raise BundleError(f"unknown golden recipe {recipe!r} for {case_id}")
+    inputs = {}
+    for role, name in declaration.get("inputs", {}).items():
+        if role not in case["bundle_files"]:
+            raise BundleError(f"unknown golden input role: {role}")
+        inputs[role] = artifact_path(root, name, f"golden input {role}")
     layouts = load_layouts(root / "layouts.json", catalog=catalog)
     producers = []
     for name in declaration["producers"]:
@@ -54,7 +63,7 @@ def _recipe(case_id, root, catalog):
                                  for item in producers))
     for check in checks:
         requirements.update(required_builds(case, check["workflow_ids"], [layouts[name] for name in check["layouts"]]))
-    return case, producers, checks, requirements
+    return case, producers, checks, requirements, inputs
 
 
 def _record(path, base=None):
@@ -68,11 +77,11 @@ def _verify_record(base, record):
     return path
 
 
-def refresh(case_id, settings, workspace, jobs=None, *, catalog_root=None):
+def refresh(case_id, settings, workspace, jobs=None, *, catalog_root=None, recipe=None):
     """Generate a reviewable candidate; never publish or resume a campaign."""
     root = catalog_root or ROOT
     catalog = {}
-    case, producers, checks, requirements = _recipe(case_id, root, catalog)
+    case, producers, checks, requirements, recipe_inputs = _recipe(case_id, root, catalog, recipe)
     source = Path(settings["MHDG_REGRESSION_DATA_ROOT"]).resolve()
     manifest = load_manifest(source, root / "cases", case_id=case_id)
     validate_bundle_root(source, root / "cases", manifest=manifest, catalog=catalog)
@@ -87,6 +96,7 @@ def refresh(case_id, settings, workspace, jobs=None, *, catalog_root=None):
                  if (source / manifest["artifacts"][artifact]["path"]).is_file()}
     # Outputs scheduled for replacement must come from this refresh, not old data.
     available.difference_update(role for producer in producers for role in producer["roles"])
+    available.update(recipe_inputs)
     if dependency is not None:
         available.add("bootstrap")
     for producer in producers:
@@ -113,9 +123,11 @@ def refresh(case_id, settings, workspace, jobs=None, *, catalog_root=None):
                          "manifest": _record(source / "manifest.json")},
               "catalogs": [_record(root / name, root) for name in
                            (f"cases/{case_id}.json", "workflows.json", "layouts.json", "tolerances.json",
-                            "suites.json", "golden.json")]}
+                            "suites.json", "golden.json")] + [_record(p, root) for p in recipe_inputs.values()]}
+    if recipe is not None:
+        report["recipe"] = recipe
     path = workspace / "refresh.json"
-    input_overrides = {}
+    input_overrides = dict(recipe_inputs)
     if dependency is not None:
         pin_path = workspace / "bootstrap.json"
         write_json_atomic(pin_path, dependency, "moving bootstrap dependency")
@@ -332,6 +344,7 @@ def _publication_summary(workspace, report):
     return {
         "refresh_report": file_identity(workspace / "refresh.json"),
         "candidate_manifest": file_identity(workspace / "candidate/manifest.json"),
+        **({"recipe": report["recipe"]} if "recipe" in report else {}),
         "build": {"build_id": build["build_id"],
                   "repository": {key: build["repository"][key] for key in ("revision", "dirty")
                                  if key in build["repository"]},
@@ -392,7 +405,7 @@ def publish(workspace, output, bundle_version, reason, provenance, *, catalog_ro
     for record in report["catalogs"]:
         _verify_record(catalog_root, record)
     catalog = {}
-    case, producers, checks, _ = _recipe(report["case_id"], catalog_root, catalog)
+    case, producers, checks, _, _ = _recipe(report["case_id"], catalog_root, catalog, report.get("recipe"))
     expected = [(item["workflow"], item["layout"]) for item in producers]
     if [(item["workflow_id"], item["layout_id"]) for item in report["producers"]] != expected:
         raise BundleError("refresh is missing required producers")

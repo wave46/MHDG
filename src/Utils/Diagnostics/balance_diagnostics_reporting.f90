@@ -60,33 +60,45 @@ CONTAINS
          &balances(balance_equation_count), total_particles, total_energy
     TYPE(plasma_heating_summary_type) :: heating
 
-    heating = plasma_heating_summary(this)
     WRITE(6,'(A)') 'Balance diagnostics (summary)'
     CALL print_content(balances,total_particles,total_energy)
 
     WRITE(6,'(A)') '  External sources'
-    WRITE(6,'(A,3(2X,A,1X,ES11.2))') '    particles [particles/s]', &
-         &'puff in',external_puff_input(this), &
-         &'pump out',external_pump_output(this), &
-         &'neutral wall absorption',section_value(this,equation_nn, &
-         &term_neutral_wall_absorption,section_bc)
-    WRITE(6,'(A,2(2X,A,1X,ES11.2))') '      volume', &
-         &'n',prescribed_source(this,equation_n), &
-         &'n_n',prescribed_source(this,equation_nn)
+    IF (has_neutral_equation) THEN
+       WRITE(6,'(A,3(2X,A,1X,ES11.2))') '    particles [particles/s]', &
+            &'puff in',external_puff_input(this), &
+            &'pump out',external_pump_output(this), &
+            &'neutral wall absorption',section_value(this,equation_nn, &
+            &term_neutral_wall_absorption,section_bc)
+       WRITE(6,'(A,2(2X,A,1X,ES11.2))') '      volume', &
+            &'n',prescribed_source(this,equation_n), &
+            &'n_n',prescribed_source(this,equation_nn)
+    ELSE
+       WRITE(6,'(A,2X,A,1X,ES11.2)') '    particles [particles/s]', &
+            &'n',prescribed_source(this,equation_n)
+    ENDIF
     WRITE(6,'(A,2X,A,1X,ES11.2)') '    momentum [N]', &
          &'nu',prescribed_source(this,equation_nu)
-    WRITE(6,'(A,3(2X,A,1X,ES11.2))') '    plasma heating [W]', &
-         &'total',heating%total, &
-         &'ions',heating%ion, &
-         &'electrons',heating%electron
-    WRITE(6,'(A,2(2X,A,1X,ES11.2))') '      components', &
-         &'Ohmic',heating%ohmic, &
-         &'external',heating%external
+    IF (has_energy_equations) THEN
+       heating = plasma_heating_summary(this)
+       WRITE(6,'(A,3(2X,A,1X,ES11.2))') '    plasma heating [W]', &
+            &'total',heating%total, &
+            &'ions',heating%ion, &
+            &'electrons',heating%electron
+       WRITE(6,'(A,2(2X,A,1X,ES11.2))') '      components', &
+            &'Ohmic',heating%ohmic, &
+            &'external',heating%external
+    ENDIF
 
     WRITE(6,'(A)') '  Balances'
-    WRITE(6,'(A,2(2X,A,1X,ES11.2))') '    physical imbalance', &
-         &'total particles [particles/s]',total_particles%physical_imbalance, &
-         &'total plasma energy [W]',total_energy%physical_imbalance
+    IF (has_energy_equations) THEN
+       WRITE(6,'(A,2(2X,A,1X,ES11.2))') '    physical imbalance', &
+            &'total particles [particles/s]',total_particles%physical_imbalance, &
+            &'total plasma energy [W]',total_energy%physical_imbalance
+    ELSE
+       WRITE(6,'(A,2X,A,1X,ES11.2)') '    physical imbalance', &
+            &'total particles [particles/s]',total_particles%physical_imbalance
+    ENDIF
   END SUBROUTINE print_summary
 
   REAL*8 FUNCTION prescribed_source(this, equation) RESULT(value)
@@ -110,18 +122,22 @@ CONTAINS
     WRITE(6,'(A)') '  Particle equations'
     CALL print_equation_header('particles','particles/s')
     CALL print_equation_row(this,'n',equation_n,balances(equation_n))
-    CALL print_equation_row(this,'n_n',equation_nn,balances(equation_nn))
-    CALL print_derived_row('total_n',total_particles)
+    IF (has_neutral_equation) THEN
+       CALL print_equation_row(this,'n_n',equation_nn,balances(equation_nn))
+       CALL print_derived_row('total_n',total_particles)
+    ENDIF
 
     WRITE(6,'(A)') '  Momentum equation'
     CALL print_equation_header('kg m s^-1','N')
     CALL print_equation_row(this,'nu',equation_nu,balances(equation_nu))
 
-    WRITE(6,'(A)') '  Energy equations'
-    CALL print_equation_header('J','W')
-    CALL print_equation_row(this,'nEi',equation_nEi,balances(equation_nEi))
-    CALL print_equation_row(this,'nEe',equation_nEe,balances(equation_nEe))
-    CALL print_derived_row('total_E',total_energy,total_energy_bc_residual(this))
+    IF (has_energy_equations) THEN
+       WRITE(6,'(A)') '  Energy equations'
+       CALL print_equation_header('J','W')
+       CALL print_equation_row(this,'nEi',equation_nEi,balances(equation_nEi))
+       CALL print_equation_row(this,'nEe',equation_nEe,balances(equation_nEe))
+       CALL print_derived_row('total_E',total_energy,total_energy_bc_residual(this))
+    ENDIF
   END SUBROUTINE print_equation_tables
 
   SUBROUTINE print_equation_header(content_units, rate_units)
@@ -191,16 +207,17 @@ CONTAINS
     WRITE(6,'(A)') &
          &'    volume + physical boundary inward - temporal = imbalance'
     DO equation = equation_n,equation_nn
+       IF (.NOT. active_balance_equations(equation)) CYCLE
        WRITE(6,'(A)') '    '//TRIM(balance_equation_name(equation))//' ['// &
             &TRIM(balance_equation_rate_units(equation))//']'
        CALL print_physical_aggregate(balances(equation))
        CALL print_volume_components(this,equation)
        CALL print_physical_boundary_components(this,equation)
-       IF (equation == equation_n) CALL print_particle_exchange(this)
+       IF (has_neutral_equation .AND. equation == equation_n) CALL print_particle_exchange(this)
     ENDDO
-    CALL print_physical_total('n+n_n','particles/s',total_particles)
-    CALL print_physical_total('nEi+nEe','W',total_energy)
-    CALL print_energy_exchange_cancellation(this)
+    IF (has_neutral_equation) CALL print_physical_total('n+n_n','particles/s',total_particles)
+    IF (has_energy_equations) CALL print_physical_total('nEi+nEe','W',total_energy)
+    IF (has_energy_equations) CALL print_energy_exchange_cancellation(this)
   END SUBROUTINE print_physical_balances
 
   SUBROUTINE print_physical_aggregate(balance)
@@ -345,13 +362,14 @@ CONTAINS
     WRITE(6,'(A)') &
          &'    equation boundary + tau stabilization = numerical boundary'
     DO equation = equation_n,equation_nn
+       IF (.NOT. active_balance_equations(equation)) CYCLE
        WRITE(6,'(A)') '    '//TRIM(balance_equation_name(equation))//' ['// &
             &TRIM(balance_equation_rate_units(equation))//']'
        CALL print_discrete_aggregate(balances(equation))
        CALL print_equation_boundary_components(this,equation)
     ENDDO
-    CALL print_discrete_total('n+n_n','particles/s',total_particles)
-    CALL print_discrete_total('nEi+nEe','W',total_energy)
+    IF (has_neutral_equation) CALL print_discrete_total('n+n_n','particles/s',total_particles)
+    IF (has_energy_equations) CALL print_discrete_total('nEi+nEe','W',total_energy)
   END SUBROUTINE print_discrete_equations
 
   SUBROUTINE print_discrete_aggregate(balance)
@@ -426,9 +444,10 @@ CONTAINS
 
     WRITE(6,'(A)') '  Independent boundary-condition checks'
     DO equation = equation_n,equation_nn
+       IF (.NOT. active_balance_equations(equation)) CYCLE
        CALL print_bc_components(this,equation)
     ENDDO
-    CALL print_total_energy_bc_components(this)
+    IF (has_energy_equations) CALL print_total_energy_bc_components(this)
   END SUBROUTINE print_independent_bc_checks
 
   SUBROUTINE print_bc_components(this, equation)
@@ -579,16 +598,23 @@ CONTAINS
          &balances(balance_equation_count), total_particles, total_energy
 
     WRITE(6,'(A)') '  Content'
-    WRITE(6,'(A,3(2X,A,1X,ES11.2))') '    particles [particles]', &
-         &'n',balances(equation_n)%content, &
-         &'n_n',balances(equation_nn)%content, &
-         &'n+n_n',total_particles%content
+    IF (has_neutral_equation) THEN
+       WRITE(6,'(A,3(2X,A,1X,ES11.2))') '    particles [particles]', &
+            &'n',balances(equation_n)%content, &
+            &'n_n',balances(equation_nn)%content, &
+            &'n+n_n',total_particles%content
+    ELSE
+       WRITE(6,'(A,2X,A,1X,ES11.2)') '    particles [particles]', &
+            &'n',balances(equation_n)%content
+    ENDIF
     WRITE(6,'(A,2X,A,1X,ES11.2)') '    momentum [kg m s^-1]', &
          &'nu',balances(equation_nu)%content
-    WRITE(6,'(A,3(2X,A,1X,ES11.2))') '    plasma energy [J]', &
-         &'nEi',balances(equation_nEi)%content, &
-         &'nEe',balances(equation_nEe)%content, &
-         &'nEi+nEe',total_energy%content
+    IF (has_energy_equations) THEN
+       WRITE(6,'(A,3(2X,A,1X,ES11.2))') '    plasma energy [J]', &
+            &'nEi',balances(equation_nEi)%content, &
+            &'nEe',balances(equation_nEe)%content, &
+            &'nEi+nEe',total_energy%content
+    ENDIF
   END SUBROUTINE print_content
 
   SUBROUTINE print_transport_boundary_components(this, equation, energy, title)

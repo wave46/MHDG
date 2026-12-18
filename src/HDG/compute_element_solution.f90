@@ -75,7 +75,7 @@ SUBROUTINE compute_element_solution
 #endif
 
   !$OMP PARALLEL DEFAULT(SHARED) &
-  !$OMP PRIVATE(itor,iel,iel3d,ind_ue,ind_uf,Fe,dd,delta,ifa)
+  !$OMP PRIVATE(itor,iel,iel3d,ind_ue,ind_uf,ind_ug,Fe,dd,delta,ifa,i)
   !$OMP DO
   DO itor = 1, ntorloc
     DO iel = 1, N2d
@@ -107,7 +107,7 @@ SUBROUTINE compute_element_solution
       ind_ug = (iel3d-1)*neq*Np*Ndim + (/(i, i=1, Neq*Np*Ndim)/)
 
       ! elemental solutions
-      sol%q(ind_ug) = matmul(elMat%LL(:, :, iel), sol%u_tilde(ind_uf)) + elMat%L0(:, iel)
+      sol%q(ind_ug) = matmul(elMat%LL(:, :, iel3d), sol%u_tilde(ind_uf)) + elMat%L0(:, iel3d)
     END DO
   END DO
   !$OMP END DO

@@ -58,7 +58,7 @@ CONTAINS
     active(equation_n) = .TRUE.
     active(equation_nu) = include_momentum
     active(equation_nEi:equation_nEe) = include_energy
-    active(equation_nn) = .TRUE.
+    active(equation_nn) = neutral_state_index > 0
     state_index = (/equation_n,equation_nu,equation_nEi, &
          &equation_nEe,neutral_state_index/)
   END SUBROUTINE select_active_equations
@@ -118,16 +118,18 @@ CONTAINS
          &-recombination,rate_coefficient(equation_n))
     CALL add_volume_component(this,equation_n,term_prescribed_source, &
          &prescribed_source(equation_n),rate_coefficient(equation_n))
-    CALL add_volume_component(this,equation_nn,term_ionization,-ionization, &
-         &rate_coefficient(equation_nn))
-    CALL add_volume_component(this,equation_nn,term_recombination, &
-         &recombination,rate_coefficient(equation_nn))
-    CALL add_volume_component(this,equation_nn,term_prescribed_source, &
-         &prescribed_source(neutral_state_index),rate_coefficient(equation_nn))
-    IF (stores_detailed_components(this)) &
-         &CALL add_value(this,equation_n,term_charge_exchange, &
-         &section_physical,atomic%ionization_density* &
-         &atomic%charge_exchange_rate_coefficient*rate_coefficient(equation_n))
+    IF (neutral_state_index > 0) THEN
+       CALL add_volume_component(this,equation_nn,term_ionization,-ionization, &
+            &rate_coefficient(equation_nn))
+       CALL add_volume_component(this,equation_nn,term_recombination, &
+            &recombination,rate_coefficient(equation_nn))
+       CALL add_volume_component(this,equation_nn,term_prescribed_source, &
+            &prescribed_source(neutral_state_index),rate_coefficient(equation_nn))
+       IF (stores_detailed_components(this)) &
+            &CALL add_value(this,equation_n,term_charge_exchange, &
+            &section_physical,atomic%ionization_density* &
+            &atomic%charge_exchange_rate_coefficient*rate_coefficient(equation_n))
+    ENDIF
   END SUBROUTINE add_particle_volume_terms
 
   SUBROUTINE add_momentum_volume_terms(this, atomic, momentum, &
@@ -303,7 +305,7 @@ CONTAINS
          &flux_jacobian,pinch_matrix,gradient,normal, &
          &magnetic_direction,magnetic_normal,diffusion_iso,diffusion_ani, &
          &coefficient(equation_nu),plasma%momentum_split_diffusive_flux,0.d0)
-    IF (plasma%energy_enabled) THEN
+    IF (has_energy_equations) THEN
        CALL add_plasma_equation_flux(this,equation_nEi,trace_state, &
             &flux_jacobian,pinch_matrix,gradient,normal,magnetic_direction, &
             &magnetic_normal,diffusion_iso,diffusion_ani, &
@@ -317,11 +319,10 @@ CONTAINS
             &plasma%electron_energy_split_diffusive_flux, &
             &plasma%electron_parallel_conductive_flux)
     ENDIF
-    CALL add_neutral_particle_flux(this,trace_state, &
+    IF (neutral%state_index > 0) CALL add_neutral_particle_flux(this,trace_state, &
          &flux_jacobian,gradient,normal,magnetic_direction,magnetic_normal, &
          &diffusion_iso,diffusion_ani,coefficient(equation_nn),neutral)
-    CALL select_active_equations(active,state_index,equation_nn,.TRUE., &
-         &plasma%energy_enabled)
+    CALL select_active_equations(active,state_index,neutral%state_index,.TRUE.,has_energy_equations)
     CALL add_face_tau(this,trace_state,element_state,tau,coefficient,active, &
          &state_index)
   END SUBROUTINE accumulate_face
@@ -379,11 +380,11 @@ CONTAINS
     TYPE(balance_neutral_face_type), INTENT(IN) :: neutral
     REAL*8 :: diffusion, pressure, convection
 
-    diffusion = perpendicular_diffusive_flux(equation_nn,gradient,normal, &
+    diffusion = perpendicular_diffusive_flux(neutral%state_index,gradient,normal, &
          &magnetic_direction,magnetic_normal,diffusion_iso,diffusion_ani)* &
          &coefficient
     pressure = neutral%pressure_diffusive_flux*coefficient
-    convection = -DOT_PRODUCT(flux_jacobian(equation_nn,:),state)* &
+    convection = -DOT_PRODUCT(flux_jacobian(neutral%state_index,:),state)* &
          &magnetic_normal*coefficient
     CALL add_value(this,equation_nn,term_equation_boundary_inward, &
          &section_physical,diffusion+pressure+convection)

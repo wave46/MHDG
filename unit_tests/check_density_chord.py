@@ -33,7 +33,7 @@ def check_report(output, integral, lcfs_average, reinitialized=False):
 
 with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
     root = Path(scratch)
-    for mode, expected in [("measure", None), ("reset", None), ("steady", None),
+    for mode, expected in [("measure", None), ("midplane", None), ("reset", None), ("steady", None),
                            ("different", None), ("same", None), ("reversed", None),
                            ("missing", None), ("partial", None),
                            ("miss", "does not cross"), ("coverage", "mesh does not cover")]:
@@ -48,6 +48,13 @@ with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
             if mode == "different":
                 assert "; each uses its own chord" in output, output
             with h5py.File(root / "density.h5") as stream:
+                if mode in ("different", "same", "reversed"):
+                    feedback = stream["feedback_chord"]
+                    assert set(feedback) == {"endpoints_m"}
+                    z = {"different": .125, "same": .25, "reversed": -.25}[mode]
+                    np.testing.assert_array_equal(feedback["endpoints_m"][:], [.5, -z, .5, z])
+                else:
+                    assert "feedback_chord" not in stream
                 d = stream["density_chord"]
                 expected_values = {"measurement_time_seconds": .25,
                                    "full_integral_m-2": 2.997, "mesh_length_m": .5, "lcfs_length_m": .25}
@@ -57,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
                 check_report(output, expected_values["full_integral_m-2"], 11.988,
                              reinitialized=mode == "reset")
                 np.testing.assert_allclose(d["endpoints_m"][...].reshape(-1),
-                                           [.5, -.25, .5, .25])
+                                           [.25, 0, .75, 0] if mode == "midplane" else [.5, -.25, .5, .25])
             if mode == "reset":
                 with h5py.File(root / "density_reset.h5") as stream:
                     assert "density_chord" not in stream, list(stream)
@@ -71,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
     cases = [({}, "DENSITY_INPUT F"),
              ({"INPUT_LST": "density_chord=.5,-.25,.5,.25",
                "UTILS_LST": "line_integrated_density_diagnostics=.true."}, "DENSITY_INPUT T"),
-             ({"UTILS_LST": "line_integrated_density_diagnostics=.true."}, "requires density_chord"),
+             ({"UTILS_LST": "line_integrated_density_diagnostics=.true."}, "DENSITY_INPUT T"),
              ({"INPUT_LST": "density_chord=.5,-.25"}, "requires four finite"),
              ({"INPUT_LST": "density_chord=.5,0,.5,0"}, "endpoints must be distinct"),
              ({"INPUT_LST": "density_chord=.5,NaN,.5,1"}, "requires four finite")]
@@ -85,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix="mhdg-density-") as scratch:
         output = result.stdout + result.stderr
         assert expected in output, output
         assert (result.returncode == 0) == expected.startswith("DENSITY_INPUT"), output
-    for reference in ("param_initial.txt", "param_reference.txt", "param_steady.txt", "param_diffred.txt"):
+    for reference in ("param_initial.txt", "param_reference.txt", "param_steady.txt", "param_diffred.txt", "param_moving.txt"):
         (root / "param.txt").write_text((Path(__file__).resolve().parents[1] / "test" / reference).read_text())
         result = subprocess.run([str(executable), "input"], cwd=root, env=env,
                                 capture_output=True, text=True, timeout=15)

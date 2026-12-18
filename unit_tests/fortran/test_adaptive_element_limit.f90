@@ -39,12 +39,12 @@ PROGRAM test_adaptive_element_limit
      CALL read_input()
      CALL init_sim(nts,dt)
      IF (mode=='aligned') THEN
-        IF (SIZE(adapt%gradient_fields)/=3) ERROR STOP 'default field count for neutral model'
-        IF (ANY(adapt%gradient_fields/=[7,8,11])) ERROR STOP 'default temperature and neutral fields'
+        IF (SIZE(adapt%gradient_fields)/=4) ERROR STOP 'default field count for neutral model'
+        IF (ANY(adapt%gradient_fields/=[1,7,8,11])) ERROR STOP 'default density and temperature fields'
      ENDIF
      IF (adapt%align_mesh .NEQV. (mode=='aligned' .OR. mode=='native' .OR. mode=='combined' .OR. mode=='gradient_aligned' .OR. &
           (INDEX(mode,'curve_')==1 .AND. INDEX(mode,'curve_iso')/=1))) ERROR STOP 'wrong mesh mode from ADAPT_LST'
-     IF (mode=='native' .AND. adapt%alignment_max_stretch/=10.d0) ERROR STOP 'default stretch'
+     IF (mode=='native' .AND. adapt%alignment_max_stretch/=20.d0) ERROR STOP 'default stretch'
      DEALLOCATE(adapt%n_quant_ind)
   END SELECT
   ! These mesher fixtures supply synthetic nodal fields without a background flux grid.
@@ -152,6 +152,8 @@ PROGRAM test_adaptive_element_limit
      IF (status%outcome/=solve_success) ERROR STOP 'isotropic remesh from input'
   ELSEIF (mode == 'generate') THEN
      IF (adapt%max_elements /= 0) ERROR STOP 'limit must be optional by default'
+     ! Both local spellings must produce numbered copies in res/.
+     mesh_name = 'cap_mesh'
      CALL adaptively_refine_mesh(mesh_name,1,order,status)
      IF (status%outcome /= solve_success) ERROR STOP 'unlimited candidate rejected'
      IF (MPIvar%glob_id == 0) THEN
@@ -166,6 +168,7 @@ PROGRAM test_adaptive_element_limit
      CALL MPI_BCAST(candidate_count,1,MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
      IF (candidate_count <= 1) ERROR STOP 'fixture must exceed one triangle'
      adapt%max_elements = candidate_count
+     mesh_name = './cap_mesh'
      CALL adaptively_refine_mesh(mesh_name,2,8,status)
      IF (status%outcome /= solve_success) ERROR STOP 'exact-cap high-order candidate rejected'
      IF (MPIvar%glob_id == 0) THEN
@@ -319,7 +322,7 @@ CONTAINS
     END DO
 #endif
     CALL checkpoint_vertex_shapes(shape)
-    IF (MAXVAL(ABS(shape-SPREAD([0.01d0,0.d0,1.d0],2,4)))>1.d-12) ERROR STOP 'checkpoint axes or ghost ownership'
+    IF (MAXVAL(ABS(shape-SPREAD([0.0025d0,0.d0,1.d0],2,4)))>1.d-12) ERROR STOP 'checkpoint axes or ghost ownership'
     adapt%evaluator = 2
     adapt%param_est = [6]
     adapt%tol_est = 1.d-4
@@ -334,8 +337,8 @@ CONTAINS
     saved_q(2,4,:,2) = 0.d0
     CALL checkpoint_vertex_shapes(shape)
     IF (MAXVAL(ABS(shape(:,[1,3])-SPREAD([1.d0,0.d0,1.d0],2,2)))>1.d-12) ERROR STOP 'shared corner mean'
-    IF (MAXVAL(ABS(shape(:,2)-[0.01d0,0.d0,1.d0]))>1.d-12) ERROR STOP 'first cell corner'
-    IF (MAXVAL(ABS(shape(:,4)-[1.d0,0.d0,0.01d0]))>1.d-12) ERROR STOP 'second cell corner'
+    IF (MAXVAL(ABS(shape(:,2)-[0.0025d0,0.d0,1.d0]))>1.d-12) ERROR STOP 'first cell corner'
+    IF (MAXVAL(ABS(shape(:,4)-[1.d0,0.d0,0.0025d0]))>1.d-12) ERROR STOP 'second cell corner'
   END SUBROUTINE
 
   SUBROUTINE assert_cap_rejection(rejection)

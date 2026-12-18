@@ -21,6 +21,7 @@ MODULE adaptivity_projection_module
   TYPE, PUBLIC :: mesh_transfer_t
      PRIVATE
      INTEGER :: nodes_per_element = 0, old_points = 0, new_points = 0
+     INTEGER :: toroidal_shape(2) = [1,1], gradient_dim = 2
      INTEGER, ALLOCATABLE :: element_offsets(:), point_indices(:)
      REAL*8, ALLOCATABLE :: weights(:,:)
    CONTAINS
@@ -28,7 +29,7 @@ MODULE adaptivity_projection_module
      PROCEDURE :: apply => apply_mesh_transfer
      PROCEDURE :: apply_to_pointers => apply_mesh_transfer_to_pointers
      PROCEDURE :: clear => clear_mesh_transfer
-     PROCEDURE, PRIVATE :: apply_fields => apply_mesh_transfer_fields
+     PROCEDURE, PRIVATE :: apply_field => apply_mesh_transfer_field
   END TYPE mesh_transfer_t
 
 CONTAINS
@@ -58,19 +59,28 @@ CONTAINS
     CALL transfer%apply(u1, u2, q1, q2)
   END SUBROUTINE projectSolutionDifferentMeshes_general_arrays
 
-  SUBROUTINE build_mesh_transfer(this, old_connectivity, old_coordinates, new_connectivity, new_coordinates, parents)
+  SUBROUTINE build_mesh_transfer(this, old_connectivity, old_coordinates, new_connectivity, new_coordinates, parents, toroidal_shape)
     CLASS(mesh_transfer_t), INTENT(INOUT) :: this
     INTEGER, INTENT(IN) :: old_connectivity(:,:), new_connectivity(:,:)
     REAL*8, INTENT(IN) :: old_coordinates(:,:), new_coordinates(:,:)
-    REAL*8 :: target_points(SIZE(new_connectivity),2), reference_points(SIZE(new_connectivity),2)
-    INTEGER :: point_elements(SIZE(new_connectivity)), nearest_elements(SIZE(new_connectivity))
-    REAL*8 :: nearest_distances(SIZE(new_connectivity)), nearest_sizes(SIZE(new_connectivity))
-    INTEGER, OPTIONAL, INTENT(IN) :: parents(:)
+    REAL*8, ALLOCATABLE :: target_points(:,:), reference_points(:,:), nearest_distances(:), nearest_sizes(:)
+    INTEGER, ALLOCATABLE :: point_elements(:), nearest_elements(:)
+    INTEGER, OPTIONAL, INTENT(IN) :: parents(:), toroidal_shape(2)
     INTEGER, ALLOCATABLE :: exact_nodes(:)
-    INTEGER :: global_missing
+    INTEGER :: global_missing, new_points
 
     CALL this%clear()
+    IF (PRESENT(toroidal_shape)) THEN
+       IF (ANY(toroidal_shape < 1)) ERROR STOP 'Invalid toroidal mesh transfer shape'
+       this%toroidal_shape = toroidal_shape
+       this%gradient_dim = 3
+    ENDIF
     CALL validate_mesh_geometry(old_connectivity, old_coordinates, new_connectivity, new_coordinates)
+    ! These work arrays scale with the local mesh size. Keep them on the heap.
+    new_points = SIZE(new_connectivity)
+    ALLOCATE(target_points(new_points,2), reference_points(new_points,2))
+    ALLOCATE(point_elements(new_points), nearest_elements(new_points))
+    ALLOCATE(nearest_distances(new_points), nearest_sizes(new_points))
     CALL collect_target_points(new_connectivity, new_coordinates, target_points)
     CALL print_projection_banner()
 
@@ -114,13 +124,16 @@ CONTAINS
     REAL*8, POINTER, OPTIONAL, INTENT(IN) :: q_old(:)
     REAL*8, POINTER, OPTIONAL, INTENT(INOUT) :: q_new(:)
 
+    INTEGER :: new_values
+
+    new_values = this%new_points*phys%neq*PRODUCT(this%toroidal_shape)
     CALL validate_optional_gradient_pair(PRESENT(q_old), PRESENT(q_new))
     IF (.NOT. ASSOCIATED(u_old)) ERROR STOP 'Old projection solution is not associated'
     IF (PRESENT(q_old)) THEN
        IF (.NOT. ASSOCIATED(q_old)) ERROR STOP 'Old projection gradient is not associated'
-       CALL resize_real_pointer(q_new, this%new_points*phys%neq*2)
+       CALL resize_real_pointer(q_new, new_values*this%gradient_dim)
     ENDIF
-    CALL resize_real_pointer(u_new, this%new_points*phys%neq)
+    CALL resize_real_pointer(u_new, new_values)
     CALL this%apply(u_old, u_new, q_old, q_new)
   END SUBROUTINE apply_mesh_transfer_to_pointers
 
@@ -130,25 +143,11 @@ CONTAINS
     REAL*8, INTENT(OUT) :: u_new(:)
     REAL*8, OPTIONAL, INTENT(IN) :: q_old(:)
     REAL*8, OPTIONAL, INTENT(OUT) :: q_new(:)
-    REAL*8, ALLOCATABLE :: old_values(:,:), new_values(:,:), old_gradients(:,:,:), new_gradients(:,:,:)
 
     IF (.NOT. ALLOCATED(this%weights)) ERROR STOP 'Mesh transfer must be built before applying it'
     CALL validate_optional_gradient_pair(PRESENT(q_old), PRESENT(q_new))
-    IF (SIZE(u_old) /= this%old_points*phys%neq .OR. SIZE(u_new) /= this%new_points*phys%neq) &
-         ERROR STOP 'Projection solution arrays have invalid sizes'
-    ALLOCATE(old_values(this%old_points,phys%neq), new_values(this%new_points,phys%neq))
-    CALL unpack_flat_solution(u_old, old_values)
-    IF (PRESENT(q_old)) THEN
-       IF (SIZE(q_old) /= this%old_points*phys%neq*2 .OR. SIZE(q_new) /= this%new_points*phys%neq*2) &
-            ERROR STOP 'Projection gradient arrays have invalid sizes'
-       ALLOCATE(old_gradients(this%old_points,phys%neq,2), new_gradients(this%new_points,phys%neq,2))
-       CALL unpack_flat_gradient(q_old, old_gradients)
-       CALL this%apply_fields(old_values, new_values, old_gradients, new_gradients)
-       CALL pack_flat_gradient(new_gradients, q_new)
-    ELSE
-       CALL this%apply_fields(old_values, new_values)
-    ENDIF
-    CALL pack_flat_solution(new_values, u_new)
+    CALL this%apply_field(u_old, u_new, phys%neq)
+    IF (PRESENT(q_old)) CALL this%apply_field(q_old, q_new, phys%neq*this%gradient_dim)
   END SUBROUTINE apply_mesh_transfer
 
   SUBROUTINE clear_mesh_transfer(this)
@@ -158,6 +157,8 @@ CONTAINS
     this%nodes_per_element = 0
     this%old_points = 0
     this%new_points = 0
+    this%toroidal_shape = [1,1]
+    this%gradient_dim = 2
   END SUBROUTINE clear_mesh_transfer
 
   ! An HDG field can jump across a shared face. During local repair its parent
@@ -426,7 +427,8 @@ CONTAINS
   SUBROUTINE group_points_by_donor(this,point_elements,old_elements)
     CLASS(mesh_transfer_t), INTENT(INOUT) :: this
     INTEGER, INTENT(IN) :: point_elements(:),old_elements
-    INTEGER :: next_slot(old_elements),point,element
+    INTEGER, ALLOCATABLE :: next_slot(:)
+    INTEGER :: point,element
     ! Group targets by donor in their original order, in one pass over the points.
     ALLOCATE(this%element_offsets(old_elements+1),source=0)
     DO point = 1,this%new_points
@@ -446,32 +448,50 @@ CONTAINS
     ENDDO
   END SUBROUTINE
 
-  SUBROUTINE apply_mesh_transfer_fields(this, u_old, u_new, q_old, q_new)
+  SUBROUTINE apply_mesh_transfer_field(this, old_field, new_field, components)
     CLASS(mesh_transfer_t), INTENT(IN) :: this
-    REAL*8, INTENT(IN) :: u_old(:,:)
-    REAL*8, INTENT(OUT) :: u_new(:,:)
-    REAL*8, OPTIONAL, INTENT(IN) :: q_old(:,:,:)
-    REAL*8, OPTIONAL, INTENT(OUT) :: q_new(:,:,:)
-    INTEGER :: old_dofs(this%nodes_per_element)
-    INTEGER :: element, point, direction, first_point, last_point
+    REAL*8, INTENT(IN) :: old_field(:)
+    REAL*8, INTENT(OUT) :: new_field(:)
+    INTEGER, INTENT(IN) :: components
+    REAL*8, ALLOCATABLE :: donor_values(:,:)
+    INTEGER :: old_cells, new_cells, element_field_size, toroidal_nodes, sectors, nodes
+    INTEGER :: sector, plane, element, point, slot, first_point, last_point
+    INTEGER :: old_offset, new_offset, target_cell, target_node
 
-    u_new = 0.d0
-    IF (PRESENT(q_new)) q_new = 0.d0
-    DO element = 1, SIZE(this%element_offsets)-1
-       first_point = this%element_offsets(element)
-       last_point = this%element_offsets(element+1)-1
-       IF (last_point < first_point) CYCLE
-       old_dofs = (element-1)*this%nodes_per_element + [(point, point=1,this%nodes_per_element)]
-       u_new(this%point_indices(first_point:last_point),:) = &
-            MATMUL(TRANSPOSE(this%weights(:,first_point:last_point)),u_old(old_dofs,:))
-       IF (PRESENT(q_old)) THEN
-          DO direction = 1, SIZE(q_old,3)
-             q_new(this%point_indices(first_point:last_point),:,direction) = &
-                  MATMUL(TRANSPOSE(this%weights(:,first_point:last_point)),q_old(old_dofs,:,direction))
+    toroidal_nodes = this%toroidal_shape(1)
+    sectors = this%toroidal_shape(2)
+    IF (SIZE(old_field) /= this%old_points*components*toroidal_nodes*sectors .OR. &
+        SIZE(new_field) /= this%new_points*components*toroidal_nodes*sectors) &
+         ERROR STOP 'Projection field arrays have invalid sizes'
+
+    ! The extrusion stores (component, poloidal node, toroidal node, cell, sector).
+    ! Gather one donor element on one plane at a time and scatter its targets.
+    ! Assumed-shape fields may be strided; avoid implicit full-field contiguous copies.
+    nodes = this%nodes_per_element
+    element_field_size = components*nodes
+    old_cells = this%old_points/nodes
+    new_cells = this%new_points/nodes
+    ALLOCATE(donor_values(components,nodes))
+    DO sector = 1, sectors
+       DO plane = 1, toroidal_nodes
+          DO element = 1, SIZE(this%element_offsets)-1
+             first_point = this%element_offsets(element)
+             last_point = this%element_offsets(element+1)-1
+             IF (last_point < first_point) CYCLE
+             old_offset = element_field_size*(toroidal_nodes*((sector-1)*old_cells+element-1)+plane-1)
+             donor_values = RESHAPE(old_field(old_offset+1:old_offset+element_field_size), [components,nodes])
+             DO slot = first_point, last_point
+                point = this%point_indices(slot)-1
+                target_cell = point/nodes
+                target_node = MOD(point,nodes)
+                new_offset = element_field_size*(toroidal_nodes*((sector-1)*new_cells+target_cell)+plane-1) &
+                             + components*target_node
+                new_field(new_offset+1:new_offset+components) = MATMUL(donor_values,this%weights(:,slot))
+             ENDDO
           ENDDO
-       ENDIF
+       ENDDO
     ENDDO
-  END SUBROUTINE apply_mesh_transfer_fields
+  END SUBROUTINE apply_mesh_transfer_field
 
   SUBROUTINE collect_target_points(connectivity, coordinates, target_points)
     INTEGER, INTENT(IN)                    :: connectivity(:,:)
@@ -534,62 +554,6 @@ CONTAINS
     linear_triangle_size = MIN(SQRT(SUM((vertices(1,:)-vertices(2,:))**2)), &
          SQRT(SUM((vertices(1,:)-vertices(3,:))**2)), SQRT(SUM((vertices(2,:)-vertices(3,:))**2)))
   ENDFUNCTION linear_triangle_size
-
-  SUBROUTINE unpack_flat_solution(flat_values, values)
-    REAL*8, INTENT(IN)                     :: flat_values(:)
-    REAL*8, INTENT(OUT)                    :: values(:,:)
-    INTEGER                                :: point, first_value, last_value
-
-    DO point = 1, SIZE(values,1)
-       first_value = (point-1)*SIZE(values,2)+1
-       last_value = point*SIZE(values,2)
-       values(point,:) = flat_values(first_value:last_value)
-    ENDDO
-  ENDSUBROUTINE unpack_flat_solution
-
-  SUBROUTINE pack_flat_solution(values, flat_values)
-    REAL*8, INTENT(IN)                     :: values(:,:)
-    REAL*8, INTENT(OUT)                    :: flat_values(:)
-    INTEGER                                :: point, first_value, last_value
-
-    DO point = 1, SIZE(values,1)
-       first_value = (point-1)*SIZE(values,2)+1
-       last_value = point*SIZE(values,2)
-       flat_values(first_value:last_value) = values(point,:)
-    ENDDO
-  ENDSUBROUTINE pack_flat_solution
-
-  SUBROUTINE unpack_flat_gradient(flat_values, values)
-    REAL*8, INTENT(IN)                     :: flat_values(:)
-    REAL*8, INTENT(OUT)                    :: values(:,:,:)
-    INTEGER                                :: point, equation, direction, counter
-
-    counter = 1
-    DO point = 1, SIZE(values,1)
-       DO equation = 1, SIZE(values,2)
-          DO direction = 1, SIZE(values,3)
-             values(point,equation,direction) = flat_values(counter)
-             counter = counter+1
-          ENDDO
-       ENDDO
-    ENDDO
-  ENDSUBROUTINE unpack_flat_gradient
-
-  SUBROUTINE pack_flat_gradient(values, flat_values)
-    REAL*8, INTENT(IN)                     :: values(:,:,:)
-    REAL*8, INTENT(OUT)                    :: flat_values(:)
-    INTEGER                                :: point, equation, direction, counter
-
-    counter = 1
-    DO point = 1, SIZE(values,1)
-       DO equation = 1, SIZE(values,2)
-          DO direction = 1, SIZE(values,3)
-             flat_values(counter) = values(point,equation,direction)
-             counter = counter+1
-          ENDDO
-       ENDDO
-    ENDDO
-  ENDSUBROUTINE pack_flat_gradient
 
   SUBROUTINE resize_real_pointer(values, required_size)
     REAL*8, POINTER, INTENT(INOUT)          :: values(:)

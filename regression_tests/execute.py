@@ -13,10 +13,10 @@ from typing import Any
 from .compare_common import OUTPUT_RE, select_candidate
 from .compare_fixed import check_output_contract
 from .documents import load_json, write_json_atomic
-from .config import source_environment, verify_executable
+from .config import source_environment, verify_executable, solver_dimension
 from .support import BundleError, ComparisonError, HarnessError, utc_now
 from .files import file_identity
-from .prepare import PreparedExecution, PreparedRun, PreparedStagedRun, openmp_environment
+from .prepare import PreparedExecution, PreparedRun, PreparedStagedRun, openmp_environment, restart_path
 
 
 @dataclass(frozen=True)
@@ -156,7 +156,8 @@ def _execute_staged(prepared: PreparedStagedRun, settings: dict[str, Any]) -> Ru
             if selected_output is None:
                 raise BundleError(f"stage {stage.stage_id} has no restart source")
             try:
-                (stage.run.path / "inputs/restart.h5").symlink_to(selected_output)
+                plan = load_json(stage.run.path / "run_plan.json", "run plan")
+                (stage.run.path / restart_path(solver_dimension(plan["model"]))).symlink_to(selected_output)
             except OSError as exc:
                 raise BundleError(f"cannot link restart for {stage.run.path.name}: {exc}") from exc
         print(f"stage {index}/{len(prepared.stages)}: {stage.stage_id}", flush=True)

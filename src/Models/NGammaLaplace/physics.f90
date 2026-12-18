@@ -207,15 +207,18 @@ CONTAINS
   !*******************************************
   ! Compute the stabilization tensor tau
   !*******************************************
-  SUBROUTINE computeTauGaussPoints(up, uc, b, bmod,n, iel, ifa, isext, xy, tau)
-    REAL*8, INTENT(in)  :: up(:), uc(:), b(:), bmod, n(:), xy(:)
-    REAL, INTENT(in) :: isext
-    INTEGER, INTENT(in)  :: ifa, iel
+  SUBROUTINE computeTauGaussPoints(up, uc, b, n, iel, xy, tau, diff_iso, dtau_du, topology_region, rho)
+    REAL*8, INTENT(in)  :: up(:), uc(:), b(:), n(:), xy(:), diff_iso(:,:)
+    INTEGER, INTENT(in)  :: iel
     REAL*8, INTENT(out) :: tau(:, :)
+    REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)
+    INTEGER, OPTIONAL, INTENT(IN) :: topology_region
+    REAL*8, OPTIONAL, INTENT(IN) :: rho
     REAL*8              :: tau_aux(phys%Neq)
     REAL*8 :: xc, yc, rad, h, aux, bn, bnorm
 
-    bn = dot_PRODUCT(b, n)
+    IF (PRESENT(dtau_du)) dtau_du = 0.d0
+    bn = DOT_PRODUCT(b(1:SIZE(n)), n)
     bnorm = NORM2(b)
 
     IF (numer%stab == 2) THEN

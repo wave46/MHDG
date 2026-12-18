@@ -1,4 +1,9 @@
 &TRANSPORT_MODEL_1D_LST
+  transport_model = 'bohm_gyrobohm'  ! or 'prescribed'
+  ! For prescribed transport, supply dimensionless rho_pol and d, mu, chii, chie in m^2/s.
+  ! profile_path = 'transport_profiles.h5'
+  ! profile_operation = 'replace'  ! or 'add'
+
   ! Fraction of new raw diffusion/pinch profiles per update; finite, 0 < alpha <= 1.
   transport_1d_relaxation = 1.0
 
@@ -8,7 +13,7 @@
   rho_edge = 0.99
 
   ! Diffusion replacement is usually intended only for the confined region.
-  ! The 1D diffusion model is fully applied below
+  ! Bohm / gyro-Bohm diffusion is fully applied below
   ! rho_diffusion_model_max - rho_blend_width, then smoothly ramps to zero
   ! over that interval, and is exactly zero for
   ! rho_pol_norm >= rho_diffusion_model_max.
@@ -18,7 +23,7 @@
   ! legacy_all_regions keeps the historical behavior.
   ! core_and_main_sol excludes private flux while allowing rho_pol_norm > 1.
   ! core_only restricts reduction, diffusion, and pinch to the confined core.
-  transport_region_policy = 'legacy_all_regions'
+  transport_region_policy = 'core_only'
 
   ! Mixed Bohm / gyro-Bohm coefficients.
   ! Reference: JETTO/NTCC mixed Bohm / gyro-Bohm model description.

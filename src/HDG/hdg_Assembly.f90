@@ -19,7 +19,7 @@ CONTAINS
 !                            VERSION 3D TOROIDAL
 !
 !***********************************************************************
-SUBROUTINE HDG_assembly()
+SUBROUTINE HDG_assembly(element_trace_residual)
   USE globals
   USE matrices_types
   USE printUtils
@@ -27,6 +27,7 @@ SUBROUTINE HDG_assembly()
   USE LinearAlgebra, ONLY: tensorSumInt
   USE MPI_OMP
 
+  REAL*8, OPTIONAL, INTENT(IN) :: element_trace_residual(:,:)
   INTEGER                        :: i, j, jj, k, iel, ifa, ifl, nnz, nn, cont, ieloc, iel3, itor, itorg
   INTEGER                        :: Neq, Nf, Nfl, Nfg, Nftot, Nfaces, Nfp, Nel, Nintf, Nextf, Ndirf, Nfunk, blk, blkp, blkt, Ndim, Np
   INTEGER                        :: Np1Dpol, Np1Dtor, Np2d, Npfl, auxnn
@@ -304,7 +305,7 @@ SUBROUTINE HDG_assembly()
                  !**************************
                  ! Interior face
                  !**************************
-                 CALL getindposint(indpos, Neq, Nfp, Nf, iel, Fi)
+                 CALL getindposint(indpos, Nf, iel, Fi)
 
               ELSE
                  !**************************
@@ -312,7 +313,7 @@ SUBROUTINE HDG_assembly()
                  !**************************
                  IF (Mesh%Fdir(iel, ifa-1)) CYCLE
 
-                 CALL getindposext(indpos, Fe, Fd, Nf, Neq, Nfp)
+                 CALL getindposext(indpos)
 
               END IF
            END IF
@@ -609,7 +610,12 @@ CONTAINS
     !write(6,*) "TEST 3"
     !Kel = Kel + A_ll
     !write(6,*) "TEST 4"
-    fel(:,iel3) = -(MATMUL(A_lu, U0) + MATMUL(A_lq, L0)) + f
+    fel(:,iel3) = -(MATMUL(A_lu, U0) + MATMUL(A_lq, L0))
+    IF (PRESENT(element_trace_residual)) THEN
+       fel(:,iel3) = fel(:,iel3) - element_trace_residual(:,iel3)
+    ELSE
+       fel(:,iel3) = fel(:,iel3) + f
+    ENDIF
 
     !call HDF5_save_vector(fel,"f1")
     !stop
@@ -913,8 +919,10 @@ CONTAINS
   ! determine the assembly positions of cols and vals
   ! for toroidal interior faces
   !**************************************************
-  SUBROUTINE getindposint(indpos, Neq, Nfp, Nf, iel)
-    INTEGER :: i, j, indpos(:), ieln, blkl
+  SUBROUTINE getindposint(indpos, Nf, iel, Fi)
+    INTEGER, INTENT(IN) :: Nf, iel, Fi
+    INTEGER, INTENT(OUT) :: indpos(:)
+    INTEGER :: i, j, ieln, blkl
     INTEGER :: pos(1:Nf)
     INTEGER :: Fen(1:Nf), intface(5), qq
     LOGICAL :: Fdn(1:Nf)
@@ -1019,6 +1027,7 @@ CONTAINS
     ! face Fig
     pos = 1
     DO i = 1, Nf
+       IF (Fd(i)) CYCLE
        DO j = 1, Nf
           IF (i .EQ. j) CYCLE
           IF (Fd(j)) CYCLE
@@ -1027,9 +1036,7 @@ CONTAINS
           END IF
        END DO
     END DO
-    ! qq gives here the number of lateral faces assembled for this element
-    ! (take out Dirichlet faces)
-    qq = MAXVAL(pos)
+    qq = COUNT(.NOT. Fd)
 
     ! Filling pos_start: needed to determine the starting position of assembling
     ! the coefficients in the cols and vals vectors

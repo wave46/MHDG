@@ -18,6 +18,8 @@ MODULE magnetic_topology
   INTEGER, PARAMETER, PUBLIC :: magnetic_region_main_sol = 2
   INTEGER, PARAMETER, PUBLIC :: magnetic_region_private_flux = 3
 
+  PUBLIC :: grid_inside_boundary
+
   INTEGER, PARAMETER :: max_critical_points = 64
   INTEGER, PARAMETER :: lcfs_polygon_points = 720
   INTEGER, PARAMETER :: ray_scan_points = 512
@@ -631,10 +633,22 @@ CONTAINS
   LOGICAL FUNCTION point_inside_wall(r, z, wall_coordinates, wall_faces, reference_nodes)
     REAL*8, INTENT(IN) :: r, z, wall_coordinates(:, :), reference_nodes(:)
     INTEGER, INTENT(IN) :: wall_faces(:, :)
-    INTEGER :: iface, isample, nsample
+    LOGICAL :: inside(1,1)
+
+    CALL grid_inside_boundary([r], [z], wall_coordinates, wall_faces, reference_nodes, inside)
+    point_inside_wall = inside(1,1)
+  END FUNCTION point_inside_wall
+
+  ! Sample each curved edge once. Each crossing toggles the grid points
+  ! to its left, so inner loops cut holes regardless of their orientation.
+  SUBROUTINE grid_inside_boundary(r, z, wall_coordinates, wall_faces, reference_nodes, inside)
+    REAL*8, INTENT(IN) :: r(:), z(:), wall_coordinates(:, :), reference_nodes(:)
+    INTEGER, INTENT(IN) :: wall_faces(:, :)
+    LOGICAL, INTENT(OUT) :: inside(SIZE(z), SIZE(r))
+    INTEGER :: iface, isample, nsample, iz
     REAL*8 :: s, r0, z0, r1, z1, intersection_r
 
-    point_inside_wall = .FALSE.
+    inside = .FALSE.
     nsample = MAX(8, 3*SIZE(reference_nodes))
     DO iface = 1, SIZE(wall_faces, 1)
        CALL evaluate_wall_position(wall_coordinates, wall_faces(iface, :), &
@@ -643,15 +657,20 @@ CONTAINS
           s = -1.d0 + 2.d0*REAL(isample)/REAL(nsample)
           CALL evaluate_wall_position(wall_coordinates, wall_faces(iface, :), &
                reference_nodes, s, r1, z1)
-          IF ((z0 > z) .NEQV. (z1 > z)) THEN
-             intersection_r = r0 + (z - z0)*(r1 - r0)/(z1 - z0)
-             IF (intersection_r > r) point_inside_wall = .NOT. point_inside_wall
+          ! Horizontal segments never cross. Guard the whole loop since the
+          ! compiler can evaluate 1/(z1-z0) before the per-row crossing test.
+          IF (z1 /= z0) THEN
+             DO iz = 1, SIZE(z)
+                IF ((z0 > z(iz)) .EQV. (z1 > z(iz))) CYCLE
+                intersection_r = r0 + (z(iz) - z0)*(r1 - r0)/(z1 - z0)
+                WHERE (r < intersection_r) inside(iz,:) = .NOT. inside(iz,:)
+             ENDDO
           ENDIF
           r0 = r1
           z0 = z1
        ENDDO
     ENDDO
-  END FUNCTION point_inside_wall
+  END SUBROUTINE grid_inside_boundary
 
   SUBROUTINE build_axis_connected_lcfs(this, ierr, message)
     CLASS(equilibrium_geometry_t), INTENT(INOUT) :: this

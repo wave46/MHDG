@@ -2,7 +2,7 @@ MODULE GMSH_io_module
 
   USE MPI_OMP, only: MPIvar
   USE globals
-  USE input_files, ONLY: resolve_input_filename
+  USE input_files, ONLY: resolve_input_filename, set_mesh_order_suffix
   IMPLICIT NONE
 
 
@@ -127,6 +127,7 @@ CONTAINS
     INTEGER   ( kind = 4 ), DIMENSION(:), ALLOCATABLE :: boundaryFlag
     INTEGER ( kind = 4 ) i_Tb_IN, i_Tb_OUT, i_Tb_LIM, i_Tb_PUMP, i_Tb_PUFF,  i_T_DOM
     INTEGER ( kind = 4 ), ALLOCATABLE ::  indices(:)
+    INTEGER :: boundary_face, element, local_face
 
 
     INTEGER ( kind = 4 ) element_node(element_order,element_num)
@@ -437,25 +438,9 @@ CONTAINS
       DEALLOCATE(temp)
     ENDIF
 
-    ! Reshape Tb_IN if n_Tb_IN is not zero
+    ! Move the second Gmsh endpoint to the end of the edge.
     if ((n_Tb_IN .ne. 0) .and. (flip .eq. 1)) then
       ALLOCATE(temp(n_Tb_IN))
-      if ((switch%testcase .lt. 50) .or. (switch%testcase .gt. 59)) then
-
-        ! swap first and second column
-        temp = Tb_IN(:, 2)
-        Tb_IN(:, 2) =  Tb_IN(:, 1)
-        Tb_IN(:, 1) = temp
-
-        ! Swap elements in columns 3 to element order (p+1)
-         do j = 1, int((element_order-2)/2)
-            temp = Tb_IN(:, j + 2)
-            Tb_IN(:, j + 2) = Tb_IN(:, element_order - j + 1)
-            Tb_IN(:, element_order - j + 1) = temp
-          end do
-      endif
-
-      ! shift colomns to the left by one
       temp = Tb_IN(:, 2)
       do j = 1, element_order - 2
         Tb_IN(:, j + 1) = Tb_IN(:, j + 2)
@@ -490,6 +475,16 @@ CONTAINS
 
     CALL generate_elemface_info(T,Tb_IN, Tb_LIM, Tb_PUFF, Tb_PUMP, Tb_OUT, element_order, face_info)
     CALL generate_boundary_names(Tb_Dirichlet, Tb_LEFT, Tb_RIGHT, Tb_UP, Tb_DOWN, Tb_WALL, Tb_LIM, Tb_IN, Tb_OUT, Tb_PUFF, Tb_PUMP, Tb_ULIM, Tb, boundaryFlag, element_order)
+    IF (flip == 1) THEN
+      ! A remesher may reverse any boundary curve. Match the entire edge,
+      ! including its high-order nodes, to the adjacent triangle.
+      DO boundary_face = 1, SIZE(Tb,1)
+        element = face_info(boundary_face, 1)
+        local_face = face_info(boundary_face, 2)
+        IF (Tb(boundary_face,1) /= T(element,local_face)) &
+             Tb(boundary_face,:) = Tb(boundary_face,element_order:1:-1)
+      ENDDO
+    ENDIF
     CALL load_mesh2global_var(SIZE(node_x,1), SIZE(T,1), SIZE(Tb,1), SIZE(node_x,2), SIZE(T,2), element_order, 0, T, transpose(node_x), Tb, boundaryFlag, face_info)
     CALL create_reference_element(refEl, SIZE(node_x,1), verbose = 0)
     CALL generate_fekete_nodes(Mesh%X,Mesh%T, element_order-1, refEl)
@@ -694,6 +689,7 @@ CONTAINS
           counter = 0
 
           DO ifa = 1, n_faces
+              el_index = 0
               IF(i .eq. 1) THEN
                   nodes(1) = aux_Tb(ifa, element_order)
                   nodes(2) = aux_Tb(ifa, 1)
@@ -713,8 +709,7 @@ CONTAINS
               ENDDO
 
               IF(el_index .eq. 0) THEN
-                  PRINT *, "Error in generate_elemface_info: element not found. STOP."
-                  STOP
+                  ERROR STOP 'Gmsh boundary edge has no adjacent triangle'
               ENDIF
 
               IF (equality(T(el_index, 1),nodes(1)) .OR. (equality(T(el_index, 1),nodes(2)))) THEN
@@ -810,16 +805,10 @@ CONTAINS
     INTEGER, INTENT(IN)          :: Ndim, Nelems, Nextfaces, Nnodes, Nnodesperelem, Nnodesperface, elemType
     INTEGER, INTENT(IN)          :: T(:,:), Tb(:,:), boundaryFlag(:)
     REAL*8, INTENT(IN)           :: X(:,:)
-    CHARACTER(LEN=500)           :: fname_mod, Num
-    INTEGER                      :: i
+    CHARACTER(LEN=500)           :: fname_mod
 
     fname_mod = trim(adjustl(fname))
-
-    i = INDEX(fname_mod, 'P', .TRUE.)
-    IF(i .ne. 0) THEN
-      WRITE (Num, "(i10)") SIZE(TB,2) - 1
-      fname_mod(i+1:i+1) = TRIM(ADJUSTL(Num))
-    ENDIF
+    CALL set_mesh_order_suffix(fname_mod, SIZE(Tb,2)-1)
 
     call HDF5_create(fname_mod, file_id, ierr)
     call HDF5_integer_saving(file_id,Ndim,'Ndim')
@@ -852,7 +841,7 @@ CONTAINS
     INTEGER                      :: ierr
     INTEGER(HID_T)               :: file_id
 
-    CHARACTER(LEN=500)           :: fname_mod, Num
+    CHARACTER(LEN=500)           :: fname_mod
     INTEGER                      :: i, j
     INTEGER                      :: flipFace_int(SIZE(Mesh_in%flipFace,1),SIZE(Mesh_in%flipFace,2))
 
@@ -868,13 +857,6 @@ CONTAINS
     ENDDO
 
     fname_mod = trim(adjustl(fname))
-
-    i = INDEX(fname_mod, 'P', .TRUE.)
-    IF(i .ne. 0) THEN
-      WRITE (Num, "(i10)") Mesh_in%Nnodesperface - 1
-      fname_mod(i+1:i+1) = TRIM(ADJUSTL(Num))
-    ENDIF
-
     call HDF5_create(fname_mod, file_id, ierr)
     call HDF5_integer_saving(file_id,Mesh_in%Ndim,'Ndim')
     call HDF5_integer_saving(file_id,Mesh_in%Nnodes,'Nnodes')

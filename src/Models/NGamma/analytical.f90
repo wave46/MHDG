@@ -35,6 +35,7 @@ CONTAINS
     REAL*8 :: aux
 
     u = 0.
+    up = 0.d0
     a = 2*pi
     N2D = SIZE(x, 1)
     N1D = SIZE(t, 1)
@@ -112,6 +113,10 @@ CONTAINS
     ymin = Mesh%ymin
     xm = 0.5*(xmax + xmin)
     ym = 0.5*(ymax + ymin)
+    ! Additional constant fields have zero conservative gradients.
+    ux = 0.d0
+    uy = 0.d0
+    ut = 0.d0
     upx = 0.
     upy = 0.
     upt = 0.
@@ -494,7 +499,9 @@ CONTAINS
   !*****************************************
   ! Analytical solution
   !****************************************
-  SUBROUTINE analytical_solution(x, y, u)
+  SUBROUTINE analytical_solution(iel, x, y, u)
+    ! The shared 2D interface passes the element index. NGamma evaluates the state from x and y.
+    INTEGER, INTENT(IN) :: iel
     REAL*8, DIMENSION(:), INTENT(IN)        :: x, y
     REAL*8, DIMENSION(:, :), INTENT(OUT)     :: u
     REAL*8, DIMENSION(SIZE(u, 1), phys%npv)  :: up

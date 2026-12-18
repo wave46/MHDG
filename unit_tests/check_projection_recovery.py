@@ -14,11 +14,11 @@ def main():
     repository = Path(__file__).resolve().parents[1]
     environment = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     parameter = "projection_recovery_distance_ratio"
-    templates = ["param_reference.txt", "param_initial.txt", "param_diffred.txt", "param_steady.txt"]
+    templates = ("reference", "initial", "diffred", "steady", "moving")
     template = (repository / "test/param_initial.txt").read_text()
     omitted = re.sub(rf"(?mi)^\s*{parameter}\s*=[^\n]*\n", "", template)
-    cases = [("omitted", omitted, 0.01)]
-    cases.extend(("reference_" + name, (repository / "test" / name).read_text(), 0.03)
+    cases = [("omitted", omitted, 0.05)]
+    cases.extend((name, (repository / "test" / f"param_{name}.txt").read_text(), 0.05)
                  for name in templates)
     for name, value, expected in [("explicit", "0.03", 0.03), ("zero", "0", 0.0),
                                   ("negative", "-0.01", None), ("nan", "NaN", None),
@@ -41,7 +41,6 @@ def main():
             if not passed:
                 raise SystemExit(f"FAIL: input {name}\n{output}")
 
-        (scratch / "positionFeketeNodesTri2D.h5").symlink_to(repository / "test/positionFeketeNodesTri2D.h5")
         launchers = [[]]
         if sys.argv[2] == "parall":
             launchers.append([*shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")), "-n", "2"])

@@ -19,8 +19,20 @@ DEFAULT_MODEL = "NGammaTiTeNeutral"
 MODELS = {
     DEFAULT_MODEL: ("N-Gamma-Ti-Te-Neutral", ("rho", "Gamma", "nEi", "nEe", "rhon")),
     "NGammaTiTeNeutralGamma": ("N-Gamma-Ti-Te-NeutralGamma", ("rho", "Gamma", "nEi", "nEe", "rhon", "Gamman")),
+    "NGamma": ("N-Gamma", ("rho", "Gamma")),
+    "NGammaTiTe": ("N-Gamma-Ti-Te", ("rho", "Gamma", "nEi", "nEe")),
 }
 EXECUTIONS = {"serial": "serial", "mpi": "parall"}
+
+
+def solver_dimension(model):
+    """Dimension of each model supported by the regression catalog."""
+    return "3D" if model in ("NGamma", "NGammaTiTe") else "2D"
+
+
+def build_dimensions(artifact_keys):
+    dimensions = {solver_dimension(key.split("/", 1)[0]) for key in artifact_keys}
+    return "mixed" if len(dimensions) > 1 else dimensions.pop()
 
 
 def build_key(model, execution):
@@ -31,13 +43,14 @@ def build_key(model, execution):
 
 def executables_from_manifest(record):
     """Return model/execution executable records from current or existing manifests."""
-    if record.get("status") != "completed" or not isinstance(record.get("profile"), dict) or record["profile"].get("dimension") != "2D":
-        raise BundleError("build manifest must describe a completed 2D build")
+    profile = record.get("profile")
+    if record.get("status") != "completed" or not isinstance(profile, dict):
+        raise BundleError("build manifest must describe a completed build")
     artifacts = record.get("artifacts")
     if not isinstance(artifacts, dict) or not artifacts:
         raise BundleError("build manifest has no executables")
     if record.get("schema_version") == 2:
-        model = record["profile"].get("model")
+        model = profile.get("model")
         artifacts = {build_key(model, {"serial": "serial", "parallel": "mpi"}.get(name)): item
                      for name, item in artifacts.items()}
     elif record.get("schema_version") != 3:
@@ -46,6 +59,9 @@ def executables_from_manifest(record):
         parts = key.split("/")
         if len(parts) != 2 or build_key(*parts) != key:
             raise BundleError(f"invalid build key: {key}")
+    dimension = build_dimensions(artifacts)
+    if profile.get("dimension") != dimension:
+        raise BundleError(f"build manifest dimension does not match executable models: expected {dimension}")
     return artifacts
 MACHINE_KEYS = {
     "run_root": "MHDG_REGRESSION_RUN_ROOT",
@@ -125,13 +141,13 @@ def build_settings(path: Path) -> dict[str, Any]:
         "MHDG_SOLVER_REVISION": _text(repository.get("revision"), "repository.revision"),
         "MHDG_EXECUTABLES": {},
     }
-    runtime = _artifact(record.get("runtime_files"), RUNTIME_FILE, path.parent)
+    runtime = _runtime_artifact(record, path.parent)
     for key in artifacts:
         executable = _artifact(artifacts, key, path.parent)
         if not os.access(executable, os.X_OK):
             raise BundleError(f"build executable is not executable: {executable}")
-        if (executable.parent / RUNTIME_FILE).resolve() != runtime:
-            raise BundleError(f"Fekete data must be beside the executable: {executable}")
+        if runtime_files(executable).get(RUNTIME_FILE) != runtime:
+            raise BundleError(f"Fekete data beside the executable differs from the build manifest: {executable}")
         values["MHDG_EXECUTABLES"][key] = str(executable)
     return values
 
@@ -145,9 +161,17 @@ def verify_executable(values, model, execution, executable):
     expected = _artifact(artifacts, key, manifest.parent)
     if expected != executable.resolve():
         raise BundleError(f"selected executable does not match build {key}: {executable}")
-    _artifact(record.get("runtime_files"), RUNTIME_FILE, manifest.parent)
+    if runtime_files(executable).get(RUNTIME_FILE) != _runtime_artifact(record, manifest.parent):
+        raise BundleError(f"Fekete data beside the executable differs from the build manifest: {executable}")
     return {"build_id": record["build_id"], "git_commit": record["repository"]["revision"],
             "git_dirty": bool(record["repository"].get("dirty", False))}
+
+
+def _runtime_artifact(record, directory):
+    files = record.get("runtime_files", {})
+    if not isinstance(files, dict):
+        raise BundleError("build manifest runtime_files must be an object")
+    return _artifact(files, RUNTIME_FILE, directory) if RUNTIME_FILE in files else None
 
 
 def _artifact(records, name, directory):
@@ -302,7 +326,9 @@ def solver_executable(settings, execution, model=DEFAULT_MODEL):
 
 def runtime_files(executable: Path) -> dict[str, Path]:
     path = executable.parent / RUNTIME_FILE
-    return {RUNTIME_FILE: require_file(path, "solver runtime")}
+    if path.exists() or path.is_symlink():
+        return {RUNTIME_FILE: require_file(path, "solver runtime")}
+    return {}
 
 
 def selected_mpi_launcher(settings: dict[str, Any]) -> Path:

@@ -1,11 +1,17 @@
 # Reduced 1D transport
 
-The reduced transport model supplies particle, parallel-momentum, ion-energy
-and electron-energy diffusion coefficients, with an optional pinch, for the
-NGammaTiTe family of 2D simulations. It reduces the current plasma solution
-onto a flux-surface grid, evaluates transport there, and interpolates the
-coefficients back into the 2D equations. The plasma is still evolved by the
-2D solver.
+For the NGammaTiTe family, `transport_1d` supplies perpendicular diffusion
+for particles, parallel momentum, ion energy and electron energy. Choose
+`transport_model = 'bohm_gyrobohm'` (default) to calculate profiles from
+the flux-surface averaged plasma state, with optional pinch. Choose
+`'prescribed'` to supply diffusion profiles from a file.
+
+In 3D both modes require an unperturbed axisymmetric equilibrium with
+normalized poloidal flux and `npartor = 1`. All toroidal planes share
+the same profiles. For calculated transport the solver averages the
+conservative state and its poloidal gradients over the modeled toroidal
+span before integrating each radial shell. The saved shell volumes
+correspond to the modeled sector.
 
 ## Configuration
 
@@ -28,7 +34,37 @@ diffusion, pinch and the regions where they apply, as described below. Set
 resolved from the solver's working directory. The default filename is
 `transport_model.nml`.
 
-### Diffusion
+### Prescribed diffusion
+
+To supply an HDF5 table, use these settings in `transport_model.nml`.
+
+```fortran
+&TRANSPORT_MODEL_1D_LST
+  transport_model = 'prescribed'
+  profile_path = 'transport_profiles.h5'
+  profile_operation = 'replace'  ! or 'add'
+  transport_region_policy = 'core_only'
+/
+```
+
+The solver reads the table at startup, including on restart. Relative paths
+start in the working directory. Supply five finite, nonnegative vectors of
+equal length at the file root. Use at least two strictly increasing
+`rho_pol` samples (dimensionless, with `rho_pol = 1` at the LCFS). Give `d`, `mu`, `chii`
+and `chie` in m²/s for the four equations in the order above. If present,
+the scalar `size` must match the vector length.
+
+Within the selected regions, `replace` (default) sets the perpendicular
+diffusion coefficients to the table values. The `add` option adds those
+values to the background diffusion. To apply either operation throughout
+the mesh, set `transport_region_policy = 'legacy_all_regions'`.
+
+Interpolation is linear in `rho_pol` and holds the nearest endpoint
+outside the table. The calculated model's floors, radial cutoff, relaxation
+and pinch are inactive. The optional diffusion band and far-SOL minimum
+still apply afterwards.
+
+### Calculated diffusion
 
 Ion and electron heat diffusion combine Bohm and gyro-Bohm contributions,
 as described in the [NTCC/JETTO mixed-model reference](https://w3.pppl.gov/ntcc/JETTO/mixed_Bohm_gyro_Bohm/node4.html).
@@ -151,9 +187,11 @@ profile used per update, with finite $0<\alpha\le1$ and default $\alpha=1$:
 C_k=(1-\alpha)C_{k-1}+\alpha C_{\mathrm{model}}(U_k,Q_k).
 ```
 
-The first update uses the full proposal. Smaller values damp coefficient
-feedback while preserving its converged fixed point. The setting is saved
-at `/transport_1d/params/transport_1d_relaxation`.
+The first update uses the full proposal. The [diverted example](../../examples/diverted/README.md#4-explore-reduced-transport)
+sets $\alpha=0.5$ so later updates mix equal parts of the previous and
+proposed profiles. This can improve convergence when the transport
+coefficients oscillate between Newton iterations. The converged fixed
+point is unchanged. The setting is saved at `/transport_1d/params/transport_1d_relaxation`.
 
 ### Pinch model and equation selection
 
@@ -199,11 +237,12 @@ different, disconnected regions.
 
 | `transport_region_policy` | Included regions |
 | --- | --- |
-| `'legacy_all_regions'` | All regions; compatibility default |
+| `'legacy_all_regions'` | All regions |
 | `'core_and_main_sol'` | Axis-connected core and main scrape-off layer (SOL) |
-| `'core_only'` | Axis-connected core |
+| `'core_only'` | Axis-connected core (default) |
 
-Excluded regions retain parameter-file diffusion and receive zero 1D pinch.
+Before the optional diffusion band and far-SOL minimum, excluded regions
+retain their background diffusion and receive zero 1D pinch.
 The two topology-restricted policies require the magnetic geometry cache.
 The main-SOL profile may extend beyond `rho_pol_norm = 1`; it is not clipped
 at the LCFS. To apply modeled transport there, the corresponding radial cutoff
@@ -354,7 +393,7 @@ coordinates and widths are dimensionless except for band/far-SOL inputs in
 The mixed ion and electron diffusion profiles have a numerical lower bound
 of `1.e-10` in solver units before particle and momentum diffusion are formed.
 The physical diffusion floors specified in the namelist are applied later,
-when coefficients are interpolated and blended into the 2D equations. Pinch
+when coefficients are interpolated and blended into the solver equations. Pinch
 models 1 and 2 use the modeled `d_fs` before those assembly floors.
 
 ## Output and interpretation
@@ -369,10 +408,14 @@ HDF5 files contain the top-level group `/transport_1d`:
 | `/transport_1d/params` | Model settings, including dimensionless `transport_1d_relaxation`, normalized floors/speed, region policy and equation selection |
 | `/transport_1d/diagnostics` | Relative L2 differences between proposed and used coefficients, ordered by `coefficient_order` |
 
+For `params/transport_model = 'prescribed'`, `params/profile_operation`
+records how the table was applied and `profiles` contains only the supplied
+radial grid. The pinch and relaxation defects are zero.
+
 Plot the coefficients against the saved radial coordinate
 `/transport_1d/profiles/rho_grid`, which can extend beyond the LCFS.
 
-Saved coefficients are the reduced model profiles in solver units. Multiply
+Saved coefficients are in solver units. Multiply
 diffusion coefficients by $L_0^2/t_0$ to obtain m²/s, and `vpinch_fs` by $L_0/t_0$
 to obtain m/s. These profiles precede the local topology masks, diffusion
 floors, radial windows and blending used in assembly; they are not a map of
@@ -423,22 +466,14 @@ at `/transport_1d/params/pinch_equations`.
 
 ### Update and state
 
-The model is refreshed once per Newton–Raphson iteration before Jacobian
-assembly. The sequence in
-[Main_utils.f90](../../src/Utils/Main_utils.f90) is:
+Before each Newton assembly, [the solver](../../src/Utils/Main_utils.f90)
+updates transport according to the selected model.
 
-1. `fs_transport%build_profiles(region_policy)` reduces the current solution.
-2. `transport_model_1d%update_from_flux_surfaces(fs_transport)` copies the
-   radial grid, builds temporary thermodynamic/geometry profiles, projected
-   gradients, electron-temperature drop and collisionality, then computes
-   diffusion and pinch, then applies optional coefficient-profile relaxation.
-3. HDG assembly uses `apply_1D_diffusion(...)` and
-   `compute_1D_pinch_matrix(...)`.
-
-The transport object retains configuration, `rho_grid` and the five output
-coefficient profiles and mixing history. Thermodynamic profiles, geometry, gradients,
-collisionality, `a_minor`, `delta_te` and intermediate Bohm / gyro-Bohm values
-belong to a temporary `transport_model_derived_t` used during one update.
+- **Calculated profiles.** The solver averages the current state on flux
+  surfaces, computes diffusion and pinch and applies relaxation. It retains
+  the radial grid, coefficient profiles and mixing history between updates.
+- **Prescribed profiles.** The solver prepares the supplied diffusion
+  profiles for assembly without recomputing the plasma averages or pinch.
 
 Geometry-cache values are evaluated at quadrature points; the model does not
 interpolate nodal radius or take the square root of interpolated nodal flux
@@ -449,10 +484,8 @@ pinch at such points.
 
 ### Input defaults and checks
 
-The input reader starts from the declared transport defaults, then applies
-the entries in `TRANSPORT_MODEL_1D_LST`. Values not listed in that namelist
-keep their defaults; the supplied sample makes its choices explicit and
-differs from the defaults in several settings.
+Check that the intended file loads. The [sample](../../test/transport_model.nml)
+selects geometric pinch, while the built-in default is collisionality-dependent.
 
 | Input condition | Reader behavior |
 | --- | --- |

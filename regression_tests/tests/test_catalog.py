@@ -8,6 +8,7 @@ import pytest
 
 
 from regression_tests.catalog import load_case_definition
+from regression_tests.config import solver_dimension
 from regression_tests.support import BundleError
 
 
@@ -15,23 +16,78 @@ REGRESSION_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("case_id", ["legacy_case", "diverted_case", "moving_equilibrium"])
-def test_production_workflows_inherit_solver_defaults(case_id):
+def test_production_workflows_preserve_reference_settings(case_id):
     case = load_case_definition(case_id, REGRESSION_ROOT / "cases")
     policy = {"stab": 2, "newton_formulation": "absolute", "newton_convergence": "update",
               "flux_limiter": True, "c_fli": 0.6, "c_fle": 0.3,
               "T_fluxlim_maxi": 150000., "T_fluxlim_maxe": 150000.,
               "core_heat_conduction_mode": "mean_free_path", "recycle_plasma_diffusion": False}
     for name, workflow in case["workflows"].items():
+        overrides = workflow["parameter_overrides"]
+        assert not overrides["repair_initial_mesh"] and not overrides["limit_transfer"]
+        backtracking = name in {"bootstrap_adaptive", "bootstrap_fixed", "adaptive_aligned"}
+        assert overrides["newton_positivity_backtracking"] is backtracking, name
+        if solver_dimension(workflow["model"]) == "3D":
+            assert overrides["newton_formulation"] == "absolute"
+            assert overrides["bohm_momentum_always_include_diffusion"] is True
+            continue
         expected = dict(policy)
         if name.startswith("newton_"):
             expected["newton_formulation"] = name.removeprefix("newton_")
-        overrides = workflow["parameter_overrides"]
         assert {key: overrides[key] for key in expected} == expected, name
+        assert overrides["Re_n_pump"] == {
+            "neutral_wall_absorption": .99, "neutral_wall_absorption_pump": .95,
+        }.get(name, 1.)
+        limited = name.startswith(("neutral_limiter_", "neutral_wall_absorption"))
+        assert overrides["neutral_flux_limiter_mode"] == ("lagged_flux_limiter" if limited else "off")
+        assert overrides["align_mesh"] is (name == "adaptive_aligned")
+        if name == "adaptive_aligned":
+            assert overrides["gradient_fields"] == [7, 8, 11]
         cold = name.startswith(("bootstrap_", "cold_step_")) or name == "adaptive_source_short"
         assert overrides["bohm_momentum_always_include_diffusion"] is (cold or name == "baseline_warm")
         assert overrides["field_direction_from_element_flux"] is (name != "stored_field")
         assert all(not set(stage.get("parameter_overrides", {})) & set(policy)
                    for stage in workflow.get("stages", [])), name
+
+
+def test_full_includes_extended_checks_without_overlapping_run_directories():
+    from regression_tests.catalog import load_selection
+
+    def checks(profile):
+        return load_selection(profile, REGRESSION_ROOT / "suites.json",
+                              REGRESSION_ROOT / "layouts.json", REGRESSION_ROOT / "cases")[1]
+
+    extended = checks("routine-extended")
+    full = checks("full")
+    assert full[:len(extended)] == extended
+    # All suites in a profile share a run ID and the same output root.
+    cells = [(check["case_id"], workflow, layout) for check in full
+             for workflow in check["workflow_ids"] for layout in check["layouts"]]
+    assert len(cells) == len(set(cells))
+
+
+def test_3d_checks_extend_both_profiles_without_2d_golden_producers():
+    from regression_tests.catalog import load_selection
+    from regression_tests.golden import _recipe
+
+    def selection(profile):
+        _, checks = load_selection(profile, REGRESSION_ROOT / "suites.json",
+                                   REGRESSION_ROOT / "layouts.json", REGRESSION_ROOT / "cases")
+        return {check["suite_id"]: check for check in checks}
+
+    routine = selection("routine")
+    extended = selection("routine-extended")
+    assert set(routine) <= set(extended)
+    assert "cold_3d" not in routine
+    assert routine["warm_3d"]["layouts"] == ["mpi4_omp4"]
+    cold = extended["cold_3d"]
+    assert cold["layouts"] == ["serial_omp1", "mpi4_omp1", "mpi4_omp4"]
+    assert cold["workflow_ids"] == ["cold_3d_ngamma", "cold_3d_ngammatite"]
+    _, producers, checks, requirements, inputs = _recipe("diverted_case", REGRESSION_ROOT, {}, "3d")
+    assert [producer["workflow"] for producer in producers] == ["bootstrap_3d", "warm_3d"]
+    assert [check["suite_id"] for check in checks] == ["warm_3d"]
+    assert requirements == {("NGammaTiTe", "mpi")}
+    assert inputs["axisymmetric_3d_parameters"].is_file()
 
 
 def test_newton_pair_uses_same_restart_and_production_controls():

@@ -6,6 +6,7 @@ MODULE impurity_radiation_model
   PUBLIC :: init_impurity_radiation_model
   PUBLIC :: adimensionalize_impurity_radiation_model
   PUBLIC :: compute_impurity_cooling
+  PUBLIC :: get_impurity_cooling_limits
 
   INTEGER, PARAMETER :: cooling_coeff_count = 17
   REAL*8 :: log_energy_rate_scale = 0.d0
@@ -85,24 +86,30 @@ CONTAINS
     END DO
   END SUBROUTINE compute_impurity_cooling
 
+  SUBROUTINE get_impurity_cooling_limits(temperature_limits, log_rate_limits)
+    REAL*8, INTENT(OUT) :: temperature_limits(2), log_rate_limits(2)
+
+    temperature_limits = [1.d-1, 3.d3]/simpar%refval_temperature
+    log_rate_limits = [-100.d0, 6.d0*LOG(10.d0)] + log_energy_rate_scale
+  END SUBROUTINE get_impurity_cooling_limits
+
   SUBROUTINE evaluate_cooling_polynomial(te, coefficients, cooling, dcooling_dte)
     REAL*8, INTENT(IN) :: te, coefficients(:)
     REAL*8, INTENT(OUT) :: cooling, dcooling_dte
-    REAL*8 :: te_min, te_max, te_fit, log_cooling, log_slope
+    REAL*8 :: temperature_limits(2), log_rate_limits(2), te_fit, log_cooling, log_slope
 
-    te_min = 1.d-1/simpar%refval_temperature
-    te_max = 3.d3/simpar%refval_temperature
-    te_fit = MIN(MAX(te, te_min), te_max)
+    CALL get_impurity_cooling_limits(temperature_limits, log_rate_limits)
+    te_fit = MIN(MAX(te, temperature_limits(1)), temperature_limits(2))
 
     CALL evaluate_log_polynomial(te_fit, coefficients, log_cooling, log_slope)
     log_cooling = log_cooling + log_slope*(LOG(te) - LOG(te_fit))
 
-    IF (log_cooling > 6.d0*LOG(10.d0) + log_energy_rate_scale) THEN
+    IF (log_cooling > log_rate_limits(2)) THEN
        WRITE(6,*) 'Impurity cooling evaluation exceeded its valid range at Te = ', te
        STOP
     END IF
 
-    IF (log_cooling < -100.d0 + log_energy_rate_scale) THEN
+    IF (log_cooling < log_rate_limits(1)) THEN
        cooling = 0.d0
        dcooling_dte = 0.d0
     ELSE

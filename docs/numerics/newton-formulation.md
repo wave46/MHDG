@@ -1,9 +1,9 @@
 # Absolute and incremental Newton formulations
 
-In `NUMER_LST`, `newton_formulation='absolute'` (default) or `'incremental'`
-selects the linear unknown in the main `MHDG` driver. Incremental solves are
-supported for 2D temperature builds. The manufactured-solution `Convergence`
-driver requires `absolute`.
+In `NUMER_LST`, `newton_formulation='incremental'` (default) or `'absolute'`
+selects the linear unknown in the main `MHDG` driver. Incremental solves use
+the equations assembled by the selected model in 2D and in toroidal 3D.
+The manufactured-solution `Convergence` driver requires `absolute`.
 
 For the complete current state $X_k=(U_k,Q_k,\widehat U_k)$ and the assembled
 tangent $J_k$, the equivalent systems are
@@ -85,13 +85,15 @@ X_{k+1}=X_k+\lambda\Delta X.
 
 A failed solve or nonfinite trial restores the saved current state.
 
-The periodic assembler retains separate unknowns on paired boundary faces.
+The 2D periodic assembler retains separate unknowns on paired boundary faces.
 Their current values can differ in an initial guess, after mesh transfer, or
 during damped iteration. A copied row replaces one face column by its partner.
 If its original condensed residual is $r_a$, replacing $\widehat U_a$ by
 $\widehat U_b$ gives $r_b=r_a+K_{aa}^e(\widehat U_b-\widehat U_a)$.
 Its incremental right-hand side is therefore
 $-r_a-K_{aa}^e(\widehat U_b-\widehat U_a)$, using corresponding trace nodes.
+The 3D toroidal seam has a shared trace unknown. The two incident prisms
+contribute to the same increment row there, as on other toroidal caps.
 
 The selected formulation is printed with numerical settings and saved as
 `newton_formulation` in the HDF5 numerical-parameter group. It is independent of
@@ -99,8 +101,9 @@ The selected formulation is printed with numerical settings and saved as
 
 ## Backtracking for density and temperature positivity
 
-In 2D temperature models, set `newton_positivity_backtracking = .true.` in
-`NUMER_LST` to enable this check. Each Newton iteration
+2D temperature models enable positivity backtracking by default.
+Set `newton_positivity_backtracking = .false.` in `NUMER_LST` to disable it.
+Each Newton iteration
 tries its scheduled damping first. At every volume quadrature point, the trial
 must have finite plasma variables, positive plasma density, and positive ion
 and electron thermal energies. With `check_neutral_positivity = .true.` in
@@ -112,7 +115,7 @@ Newton direction on the same mesh. At the Newton iteration limit, legacy
 `time_init` and `diffred` runs can still write the last finite iterate
 for inspection or continuation, even when its neutral density is negative.
 
-`newton_backtrack_min` sets the absolute damping floor and defaults to 0.10.
+`newton_backtrack_min` sets the absolute damping floor and defaults to 0.01.
 It must be in (0, 1]. The solver tries the floor once if halving would cross
 it. A scheduled factor already below the floor gets one attempt at that factor.
 On success, one factor applies to the volume state, gradients and face trace.

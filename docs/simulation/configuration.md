@@ -1,191 +1,262 @@
 # Configuring and preparing a simulation
 
-This guide covers the existing parameter templates, case inputs and the
-high-diffusion initialization workflow for the 2D `NGammaTiTeNeutral` model.
-It is a starting point for preparing a case, not a catalogue of every model
-or namelist entry. Installation and basic commands remain in the
-[root README](../../README.md).
+For your own 2D `NGammaTiTeNeutral` case, [build the solver](../installation.md)
+and choose a template below. For a worked example, follow the
+[diverted plasma tutorial](../../examples/diverted/README.md).
+The [installation check](../../README.md#first-checkpoint-and-plot)
+generates its own mesh and plasma.
 
 ## Choose a starting configuration
 
-The solver reads `param.txt` from its working directory. Copy an appropriate
-template from `test/`, then set the paths and physical parameters for your
-case before running:
+Copy a template from `test/` to `param.txt` in a fresh run directory.
+Set the input paths, boundary tags and recycling fractions for your case.
+**The templates start with zero puff.** Carry your chosen `puff` in
+particles/s into each restart.
 
 | Template | Intended use | Starting state |
 | --- | --- | --- |
-| [param_initial.txt](../../test/param_initial.txt) | Short transient at high diffusion to obtain an initial plasma | Mesh, without a saved solution |
+| [param_initial.txt](../../test/param_initial.txt) | Short Ohmic startup at high diffusion | Gmsh mesh and stationary equilibrium |
 | [param_diffred.txt](../../test/param_diffred.txt) | Successive quasi-steady states with reduced diffusion | Saved plasma, using its embedded mesh |
 | [param_steady.txt](../../test/param_steady.txt) | Steady solve at specified fixed diffusion | Saved plasma, using its embedded mesh |
-| [param_reference.txt](../../test/param_reference.txt) | Steady example with mesh adaptivity and separate particle/heat diffusivities | Saved plasma, using its embedded mesh |
+| [param_moving.txt](../../test/param_moving.txt) | Adaptive physical time with puff feedback | Saved plasma, equilibrium series and density target |
+| [param_reference.txt](../../test/param_reference.txt) | Annotated Ohmic startup with adaptive diffusion continuation | Gmsh mesh and stationary equilibrium |
 
-These templates omit `time_mode` and retain legacy stepping. The reference
-template's adaptivity concerns the mesh. For a physical transient with a
-specified final time, configure [physical time stepping](time-stepping.md);
-the reference template also includes a commented example. When enabling an
-explicit `time_mode` in one of these templates, also review `target_variable`.
-The templates select recycling feedback (`2`), which requires a target-density
-file. For constant puff and recycling, select `0` and leave `puff_path` empty;
-see [controls](../inputs/controls.md).
+The four short templates enable Ohmic heating and
+[Newton snapshots](restart-and-output.md#output-configuration-and-filenames).
+Snapshots with the same iteration number are overwritten at each step.
 
-The main blocks used in this guide are:
+- For additional heating, enable `external_heating` to read
+  [heating.h5](../inputs/heating.md) or set `ion_power` and `electron_power`
+  in watts in [GAUSSIAN_SOURCE_LST](../inputs/gaussian-sources.md).
+  The powers add if you use both.
+- `flux_limiter` limits heat flux on open field lines. On closed surfaces
+  the templates use the
+  [mean-free-path correction](../models/heat-flux-limiter.md#mean-free-path-correction).
+  The [neutral limiter](#optional-neutral-limiter-and-balance-reporting)
+  uses the ion temperature with a 5 eV floor.
+- See [Changing the physics](../../examples/parameters.md) for examples
+  of sources, feedback and the legacy 50 eV conductivity ceiling.
 
-| Namelist | Contents |
+Keep the required groups in the template order, including empty groups.
+
+| Namelist | What to set |
 | --- | --- |
-| `SWITCH_LST` | Model switches, steady/pseudo-time selection, initialization and mesh-reading options |
-| `INPUT_LST` | Equilibrium/current/heating paths, auxiliary namelists and output directory |
-| `PHYS_LST` | Diffusivities, puff, recycling, effective charge and other physical coefficients |
-| `TIME_LST` | Time units, integration scheme, intervals and stopping settings |
-| `NUMER_LST` | Newton/time-convergence tolerances, damping and numerical boundary settings |
-| `ADAPT_LST` | [Mesh adaptivity](../numerics/adaptivity.md), optional element cap and geometry path |
-| `LSSOLV_LST` | Linear solver and preconditioner |
+| `SWITCH_LST` | Physics, steady or pseudo-time mode, mesh and restart options |
+| `INPUT_LST` | Paths to input files, auxiliary namelists and output directory |
+| `NUMER_LST` | Newton and time tolerances, damping and stabilization |
+| `ADAPT_LST` | [Mesh adaptation](../numerics/adaptivity.md), element cap and geometry path |
+| `GEOM_LST`, `MAGN_LST` | Geometry and magnetic perturbations |
+| `TIME_LST` | Time units, integration scheme, intervals and stopping criteria |
+| `PHYS_LST` | Transport, sources, recycling, boundary conditions and feedback gains |
 | `UTILS_LST` | Output frequency and balance diagnostics |
+| `LSSOLV_LST` | Linear solver and preconditioner |
 
-Paths are relative to the working directory unless absolute. Create the
-output directory selected by `save_folder`; retain its trailing `/`.
+The [reference input](../../test/param_reference.txt) also shows optional
+`INITIAL_STATE_LST` and `BOUNDARY_STATE_LST` groups for prescribed initial
+and weak Dirichlet states. Use one `GAUSSIAN_SOURCE_LST` per source shape.
+
+Relative paths start in the run directory. Create the directory named
+by `save_folder` and keep its trailing `/`.
 
 ## Prepare geometry and physical inputs
 
-Prepare a Gmsh geometry describing the wall and the boundary regions used
-for puffing, pumping and other boundary conditions, then generate the mesh.
-Mesh and `.geo` files can be stored anywhere: supply the mesh path on the
-command line and set `geometry_path` in `ADAPT_LST` to the corresponding
-geometry when using mesh adaptivity.
+Tag the wall, pump and puff curves in Gmsh. Pass the mesh on the command
+line and set `geometry_path` in `ADAPT_LST` to its matching `geometry.geo`
+for remeshing. You can also [start from the geometry](restart-and-output.md#starting-from-a-gmsh-geometry).
 
-Create `res/` inside the working directory used for the run:
+Check `bcflags` in `PHYS_LST`. Gmsh group 2 (`OUT`) maps to solver flag 9.
+The templates set `bcflags(9) = 50` for the Bohm wall, `bcflags(5) = 55`
+for the pump and `bcflags(6) = 56` for the puff. For ripple, set `R0` in
+`GEOM_LST` to the coil centre radius in metres.
+
+Create `res/` in each run directory for temporary meshes, even if you
+save solutions elsewhere.
 
 ```bash
 mkdir -p res
 ```
 
-The solver uses this directory for temporary mesh files during preprocessing
-and adaptation, independently of the input locations and `save_folder`.
-The regression harness creates it when preparing runs; create it yourself
-for a standalone launch.
+### Choose the triangular mesh order
 
-Mesh size is case dependent. Example sizes are roughly 1000 P8 elements as
-an adaptive starting mesh for TCV, and 10 thousand P8 elements for WEST
-without adaptivity, refined near targets and the far-SOL wall. These are
-examples, not resolution criteria; assess the mesh for your geometry and
-plasma gradients.
+Use complete Gmsh triangles of one order, **P1 through P8**.
+The startup template uses `set_2d_order = .true.` and `order_2d = 8`
+in `SWITCH_LST`. We recommend P8 for the diverted example.
 
-Configure input formats and scientific conventions using the authoritative
-guides:
-
-| Input | Configuration and conventions |
+| Starting input | How to choose the order |
 | --- | --- |
-| Magnetic equilibrium and current | [Equilibrium input](../inputs/equilibrium.md): rectangular grids, fixed/moving histories, flux reconstruction and COCOS |
-| Deposited ion/electron heating | [Heating input](../inputs/heating.md): power densities, independent time histories and normalization |
-| Puff, effective charge and density feedback | [Controls](../inputs/controls.md): constant/scheduled choices, targets, chords and gains |
-| Reduced 1D transport | [Transport model](../models/transport-1d.md): diffusion, pinch and topology settings |
+| Linear (P1) `.msh` | Set `order_2d`. The solver uses `geometry_path` to raise the order. |
+| Higher-order (P2–P8) `.msh` | Match the file (e.g. `order_2d = 4` for P4) or set `set_2d_order = .false.`. To change degree, start from P1 or regenerate from the geometry. |
+| Tagged `.geo` | Use `order_2d` or disable `set_2d_order` to keep the geometry's order. |
+| Checkpoint with `readMeshFromSol = .true.` | Keep the saved mesh and degree. |
 
-Array sizes are inferred from the HDF5 datasets. Legacy dimension entries
-remain accepted but do not set those sizes.
+### Check spatial resolution
 
-### Auxiliary model files
+The [diverted example](../../examples/diverted/README.md) used about 700 P8
+triangles initially and 1,600 at steady state after
+[anisotropic adaptation](../numerics/adaptivity.md#directional-triangles).
+Check convergence by comparing upstream profiles, target temperatures and
+peak heat fluxes on a finer mesh.
 
-Select these in `INPUT_LST`:
+### Supply the physical inputs
 
-| Path | Namelist | Used when |
-| --- | --- | --- |
-| `transport_model_path = 'transport_model.nml'` | `TRANSPORT_MODEL_1D_LST` | `transport_1d = .true.`; see the [transport guide](../models/transport-1d.md) and [sample](../../test/transport_model.nml) |
-| `impurity_model_path = 'impurity_model.nml'` | `IMPURITY_RADIATION_LST` | Required with `impurity_radiation = .true.`; see the [sample](../../test/impurity_model.nml) |
+Set file paths in `INPUT_LST`. The solver infers array sizes from HDF5.
 
-Impurity names (`'N'`, `'W'`) and concentrations are arrays, with nonnegative
-concentrations expressed as fractions of electron density. The concentration
-schedule path also belongs in this auxiliary file; its selection and feedback
-rules are in the [controls guide](../inputs/controls.md#configuration).
+| Input | What to check |
+| --- | --- |
+| [Magnetic equilibrium](../inputs/equilibrium.md) | Grid, flux convention, current and time range |
+| [Heating](../inputs/heating.md) | Ion and electron power densities in W/m³ |
+| [Puff, effective charge and feedback](../inputs/controls.md) | Schedules, density targets and measurement chords |
+| [Reduced transport](../../test/transport_model.nml) | With `transport_1d = .true.`, set `transport_model_path` to the model namelist. |
+| [Impurity radiation](../../test/impurity_model.nml) | With `impurity_radiation = .true.`, set `impurity_model_path`. Give concentrations as fractions of electron density. |
+
+Put any impurity concentration schedule in the impurity namelist.
+See [control settings](../inputs/controls.md#configuration) for feedback options.
 
 ## Obtain an initial plasma and reduce diffusion
 
-The templates use constant plasma diffusivities, with reduced 1D transport
-and imported diffusion profiles off. This workflow uses three launches. Keep
-equilibrium, sources and boundary conditions consistent between stages,
-and retain each stage's parameter file with its output.
+Start with high diffusion to smooth the initial gradients, then reduce
+it before interpreting the plasma. Keep the same wall, sources and
+normalization across restarts.
 
-1. **Initialize at high diffusion.** Start from `param_initial.txt`, a mesh
-   and no saved plasma. The template supplies 20 m²/s for `diff_n`, `diff_u`,
-   `diff_e` and `diff_ee`, with `dt0 = 1e2` in normalized time units and a
-   short legacy run. Check that the initial output is finite and physically
-   admissible before continuing.
+### Start from the mesh
 
-   From `test/`, for example:
+Use `param_initial.txt` with a [triangular mesh](#choose-the-triangular-mesh-order),
+`geometry.geo` and a stationary `equilibrium.h5`. Copy the
+[serial executable](../installation.md#serial-pastix) from `test/` into
+each run directory. For [MPI](../installation.md#running-with-mpi), use
+the parallel executable with your MPI launcher.
 
-   ```bash
-   mkdir -p res
-   cp param_initial.txt param.txt
-   # Edit param.txt for your inputs, physical parameters and output directory.
-   ./MHDG-NGammaTiTeNeutral-serial-2D /path/to/mesh.msh
-   ```
+```bash
+./MHDG-NGammaTiTeNeutral-serial-2D mesh.msh
+```
 
-2. **Reduce diffusion through quasi-steady states.** Use `param_diffred.txt`
-   and a saved plasma. With `steady = .false.` and `psdtime = .true.`, the
-   solver advances until the time-convergence criterion `tTM` is met, saves
-   that stage, then multiplies the plasma diffusivities by `diffred`.
-   The large pseudo-time intervals help approach steady states; they do not
-   represent elapsed discharge time.
+The template starts all four plasma diffusivities at 20 m²/s and allows
+five pseudo-steps starting at 0.1 ms. Within a step, `tNR` tests the Newton
+update. When the time residual falls below `tTM`, the solver saves the
+stage and tries to halve the diffusivities (`diffred = 0.5`).
+[Adaptive recovery](time-stepping.md#adaptive-diffusion-continuation) can
+reduce the timestep or the diffusion cut.
 
-   ```bash
-   cp param_diffred.txt param.txt
-   # Edit param.txt for the same case and the intended reduction settings.
-   ./MHDG-NGammaTiTeNeutral-serial-2D /path/to/mesh.msh /path/to/initial_solution.h5
-   ```
+Check the first steps on a new mesh before increasing `nts`.
+The [diverted example](../../examples/diverted/param_initial.txt) combines
+startup and reduction with `tTM = 5e-7`. Its first step is 1 s and the
+[timestep doubles](time-stepping.md#timestep-growth) after two consecutive
+easy steps. The generic template uses `tTM = 1e-8` with growth off.
 
-3. **Reconverge at the desired fixed diffusion.** Select a converged stage
-   near the desired diffusivity, use `param_steady.txt`, and set the exact
-   coefficients in `PHYS_LST`. This performs the steady solve used as the
-   starting point for subsequent scans or physical transients.
+### Continue diffusion from a saved state
 
-   ```bash
-   cp param_steady.txt param.txt
-   # Edit param.txt, including the exact desired diffusivities in PHYS_LST.
-   ./MHDG-NGammaTiTeNeutral-serial-2D /path/to/mesh.msh /path/to/reduced_stage.h5
-   ```
+Skip this step if you already have a converged stage near your target.
+Otherwise, in `param_diffred.txt` match `diff_n`, `diff_u`, `diff_e` and
+`diff_ee` to the saved stage. The solver takes these values, `dt0` and
+`diffred` from the new input. The 100 s first step suits late continuation.
+Choose a shorter step after a cold start. The 1,000-step budget includes
+completed steps discarded during recovery.
 
-The restart templates use the saved solution's embedded mesh. The mesh
-argument remains required; when `readMeshFromSol = .false.`, it must instead
-identify the mesh matching the saved solution. See
-[restart configuration](restart-and-output.md#starting-from-a-saved-solution).
+```bash
+./MHDG-NGammaTiTeNeutral-serial-2D mesh.msh /path/to/initial_solution.h5
+```
 
-For example, multiplying 20 m²/s repeatedly by `diffred = 0.6` gives a
-stage near 0.56 m²/s, followed by about 0.34 m²/s. To obtain 0.5 m²/s,
-reconverge the nearby stage with the desired fixed coefficients.
+### Select a steady restart
 
-The legacy loop limit `nts` bounds numerical iterations, not the number of
-completed quasi-steady stages. Set the final diffusivities with the fixed
-steady solve above.
+Choose a completed diffusion stage with a time residual below `tTM` in the
+log. Skip `_partial` files (budget exhausted), `_NR` files (Newton iterates)
+and numbered pseudo-steps. Check the saved diffusivities in m²/s before
+choosing the steady values.
 
-A converged reduction stage is saved before its coefficients are reduced.
-The final save after the loop can follow another reduction without a solve
-at the new coefficients. Select a converged stage output and perform the
-fixed-diffusion solve above before interpreting it as the desired steady state.
-Output names and saved metadata are described in
-[restart and output](restart-and-output.md).
+```bash
+python - /path/to/reduced_stage.h5 <<'PYTHON'
+import sys
+import h5py
 
-### Parameter scans and convergence
+with h5py.File(sys.argv[1]) as checkpoint:
+    params = checkpoint["simulation_parameters"]
+    scale = params["adimensionalization/diffusion_scale"][0]
+    for key in ("diff_n", "diff_u", "diff_e", "diff_ee"):
+        print(key, params["physics"][key][0] * scale, "m²/s")
+PYTHON
+```
 
-From the fixed-diffusion steady solution, vary quantities such as `puff`,
-`Re` or the plasma diffusivities:
+Set the four fixed diffusivities in `param_steady.txt`. The generic steady
+and moving templates use 0.5 m²/s. The [diverted example](../../examples/diverted/README.md)
+restarts from 1.25 m²/s and uses 1 m²/s for both calculations.
+The [restart](restart-and-output.md#starting-from-a-saved-solution) reads
+the embedded mesh. Keep the mesh argument and matching geometry.
 
-| Entry in `PHYS_LST` | Coefficient | Input units |
-| --- | --- | --- |
-| `diff_n` | Plasma-density diffusion | m²/s |
-| `diff_u` | Parallel-momentum diffusion | m²/s |
-| `diff_e` | Ion-energy diffusion | m²/s |
-| `diff_ee` | Electron-energy diffusion | m²/s |
+```bash
+./MHDG-NGammaTiTeNeutral-serial-2D mesh.msh /path/to/reduced_stage.h5
+```
 
-Use smaller parameter increments if Newton fails to reconverge. Damping
-controls `dumpnr_min`, `dumpnr_max`, `dumpnr_width` and `dumpnr_n0` belong
-in `NUMER_LST`; they set the Newton damping profile. Mesh changes and
-physical-time retries have their own configured recovery rules.
+Check Newton convergence, particle and power balances, upstream density
+and divertor temperatures before advancing.
 
-In the main solver, the same factor relaxes the complete Newton trial for
-the conservative variables `u`, gradients `q` and face trace `u_tilde`.
-The solver first computes the undamped trace and reconstructs the full local
-trial, then blends all three arrays with their previous iterate. Prescribed
-trace values remain imposed. A factor of one accepts the full trial; failed
-linear solves or nonfinite trials restore the previous state. This changes
-the iteration path, not the boundary conditions or the converged equations.
+## Advance a moving equilibrium
+
+Start from a steady plasma matching the magnetic topology at `t_start`.
+Check the axis, separatrix and strike points. Keep the same transport
+settings and reference scales.
+
+The generic `param_moving.txt` covers 0 to 0.1 s with a 1 ms first step.
+Keep `t_start` and `t_final` within the equilibrium and control histories.
+Choose `dt_max` to resolve their variations.
+
+- **Puff feedback** (`target_variable = 1` in the template) starts from
+  the steady puff. Supply the chord and two-way density target in m⁻² in
+  `target_density.h5`. Check the [controller gains](../inputs/controls.md#feedback-gains).
+- **Fixed puff** (`target_variable = 0` in the [diverted example](../../examples/diverted/param_moving.txt))
+  uses `puff = 4e19` particles/s with `puff_path` unset. No target file is needed.
+
+```bash
+./MHDG-NGammaTiTeNeutral-serial-2D mesh.msh /path/to/steady_solution.h5
+```
+
+Check the time, equilibrium and puff at the first accepted step.
+A [physical restart](restart-and-output.md#starting-from-a-saved-solution)
+continues the saved clock and feedback history. For IMAS export and
+readback, follow the [notebook replay](demo-data.md#run-a-short-imas-example).
+
+## Reducing the 1D transport floors
+
+Start from the steady plasma. Set `transport_1d = .true.` in `SWITCH_LST`
+and supply `transport_model.nml`. The [diverted case](../../examples/diverted/transport_model_1.nml)
+uses Bohm/gyro-Bohm transport in the core. Check the
+[geometric particle pinch](../models/transport-1d.md#pinch-model-and-equation-selection)
+(`pinch_model = 2`). The example uses `c_pinch = -1` (inward) and the
+generic model uses `c_pinch = 0.5` (outward).
+
+The four `diff_*_min_phys` values bound the calculated diffusivities
+before radial blending. The [generic model](../../test/transport_model.nml)
+sets them to 0.01 m²/s. The [diverted example](../../examples/diverted/README.md#4-explore-reduced-transport)
+lowers them together through **0.5 → 0.1 → 0.01 m²/s** while reducing
+the SOL background. To isolate the effect of the floors, keep the
+background fixed.
+
+Restart each steady solve from the previous converged solution. Check the
+transport profiles, density and target temperatures before the next cut.
+
+## Parameter scans and convergence
+
+Vary `puff`, `Re` or the background diffusivities in `PHYS_LST`. Use smaller
+increments if Newton fails to reconverge.
+
+| Entry | Diffusivity in m²/s |
+| --- | --- |
+| `diff_n` | Plasma density |
+| `diff_u` | Parallel momentum |
+| `diff_e` | Ion energy |
+| `diff_ee` | Electron energy |
+
+### Newton damping
+
+Each Newton solve starts the damping schedule afresh. The default schedule
+proposes **23%** of the correction at iteration 1, **55%** at 10 and
+**89%** at 20.
+
+`dumpnr_min = 0.1` and `dumpnr_max = 1` set the asymptotes of the tanh
+schedule. Lower `dumpnr_n0` (default 10) to move the midpoint earlier.
+Lower `dumpnr_width` (default 10) to steepen the transition.
+[Positivity backtracking](../numerics/newton-formulation.md#backtracking-for-density-and-temperature-positivity)
+can reduce the step below the printed `NR dumping factor`. The solver
+divides the update error by the accepted factor before testing `tNR`.
 
 ### Exploratory steady puff scans
 
@@ -200,44 +271,34 @@ mesh-cap rejection halves the attempted step. A direction finishes when
 it reaches its bound or rejects a step at the minimum. An unrecognized
 failure pauses the scan for log inspection.
 
-Create a Python virtual environment once and install `h5py` in it.
-On a cluster with environment modules, use the same Python module for
-setup and batch execution. Substitute your cluster's module name and
-storage paths for the examples below.
-
-```bash
-module load python/3.11.7  # Example module name.
-python3 -m venv "$WORK/venvs/hdg-scan"
-"$WORK/venvs/hdg-scan/bin/python" -m pip install --only-binary=:all: h5py
-"$WORK/venvs/hdg-scan/bin/python" -c 'import h5py; print(h5py.__version__)'
-```
-
-For Slurm runs, submit from `test/`. Keep the account, partition, task count, walltime,
-HDG modules and OpenMP settings from your working batch script. After
-loading the HDG modules, use the example
-[scan settings](../../test/puff-scan.example.ini) to prepare your local
-configuration.
+Use Python with `h5py`. From `test/`, copy the [scan settings](../../test/puff-scan.example.ini)
+and the steady input that produced your seed.
 
 ```bash
 cp puff-scan.example.ini puff-scan.local.ini
+cp /path/to/steady/param.txt scan-param.txt
 ```
 
-Set the seed path, scan directory and puff limits in your copy. Paths in
-`[scan]` are relative to the INI file and can use environment variables.
-Command-line flags still work and override the corresponding INI values.
-The batch launch can then use just the config argument.
+In `scan-param.txt`, explicitly set **both** `steady = .true.` and
+`psdtime = .false.` in `SWITCH_LST`. The scan script checks both entries.
+Use absolute paths for shared physics files and geometry because each
+attempt runs in its own directory.
+
+In `puff-scan.local.ini`, set `param = ./scan-param.txt`, the executable,
+seed, output directory and puff bounds. Choose bounds around the seed
+rate. Paths in `[scan]` are relative to the INI file and can use environment
+variables. Command-line options override the file.
+
+Preview the next puff in each direction without launching the solver.
 
 ```bash
-module load python/3.11.7 || exit 1
-cd "$SLURM_SUBMIT_DIR" || exit 1
-"$WORK/venvs/hdg-scan/bin/python" ../tools/puff_scan.py \
-    --config puff-scan.local.ini
+python ../tools/puff_scan.py --config puff-scan.local.ini --dry-run
 ```
 
-- For a login-node check, run the Python command from `test/` with
-  `--dry-run`. It reads the seed and prints the effective INI settings and
-  next puff or fallback restart in each direction without launching HDG
-  or creating an attempt directory.
+For Slurm, submit from `test/` with the modules, resources and thread
+settings from your working solver job. Run the same command without
+`--dry-run` from the submission directory.
+
 - The default uses
   `mpirun -np "$SLURM_NTASKS" --map-by slot:PE="$SLURM_CPUS_PER_TASK" --bind-to core`
   with one CPU per task if `SLURM_CPUS_PER_TASK` is unset. Use
@@ -260,12 +321,9 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
   the step mode recorded in `scan.json`.
 - Optionally add `--max-attempts 2` to cap a trial invocation at two
   HDG launches, including fallback stages. The default has no attempt limit.
-- Use your stationary steady template. For steady trials, the wrapper edits
-  `PHYS_LST/puff` and `INPUT_LST/save_folder` in the copy. Use absolute paths for active
-  shared inputs, including paths in auxiliary namelists. The wrapper links
-  `positionFeketeNodesTri2D.h5` automatically from the launch directory if
-  it is there. It also checks beside the template and executable. Use
-  `--fekete` for another location.
+- The script edits `PHYS_LST/puff` and `INPUT_LST/save_folder` in each
+  copy. For a legacy executable or custom nodes, supply
+  `--fekete /path/to/positionFeketeNodesTri2D.h5`.
 - For adaptive cases, use the embedded mesh with `readMeshFromSol=.true.`
   and set `ADAPT_LST/max_elements` in the template. With a fixed external
   mesh, supply `--mesh /path/to/mesh.msh`.
@@ -289,7 +347,8 @@ diffusion and mesh cap. Use a stationary equilibrium and heating, with
 constant impurity concentrations when impurity radiation is active.
 The physical deck selects constant puff, recycling and Zeff so that
 switching to explicit time stepping keeps the steady input coefficients.
-Set `pertini = 0` so a restart uses the saved plasma without adding a perturbation.
+Keep legacy time settings in the steady input and set `pertini = 0`
+so the restart uses the saved plasma without adding a perturbation.
 
 Choose `t_final`, `dt0`, `dt_min` and `dt_max` in seconds, with
 `0 < dt_min <= dt0 <= dt_max` and a positive horizon. The fallback uses
@@ -331,8 +390,8 @@ hard links for the solutions and copies the seed if it is on another
 filesystem. Use `--seed /path/to/seed.h5` if the original seed was moved.
 
 ```bash
-"$WORK/venvs/hdg-scan/bin/python" ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan"
-"$WORK/venvs/hdg-scan/bin/python" ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan" --prune --dry-run
+python ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan"
+python ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan" --prune --dry-run
 ```
 
 Remove `--dry-run` from the second command to apply the cleanup. It removes
@@ -343,10 +402,34 @@ physical checkpoint, if any, plus the logs and namelists from every launch.
 Pending fallbacks retain all files for resume. The seed, accepted steady
 checkpoints and their logs and namelists, and `scan.json` are kept.
 
+## MPI mesh partitioning
+
+For toroidal 3D runs, set `npartor = 1` in `NUMER_LST`. MPI divides the
+poloidal mesh, and each rank holds every toroidal sector for its part of
+that mesh. Independent toroidal partitioning is unsupported. Increase
+`ntor` to refine the toroidal grid without changing the MPI layout.
+
+`dd_metis` in `SWITCH_LST` defaults to `.true.` for initial mesh partitioning
+and repartitioning after remeshing. MPI builds with METIS use it for 2D
+meshes and the poloidal mesh of a toroidally extruded 3D case. Set `dd_metis`
+to `.false.` to select geometric partitioning. The solver also uses geometric
+partitioning if METIS is unavailable or returns an empty partition. The setting
+has no effect on one MPI rank.
+METIS keeps its cell partitions and assigns them to ranks to reduce the
+estimated peak workload from ghost elements and owned faces.
+
+The [MPI build](../installation.md#mpi-with-pastix) checks for METIS
+automatically. Check the final build summary. Use `METIS=yes` to require
+METIS or `METIS=no` to disable it. For a separate installation, set
+`METIS_DIR` to the prefix containing `include/metis.h` and `lib/` or `lib64/`.
+On [Pitagora](../installation.md#pitagora-dcgp), load the matching METIS
+module if needed.
+
 ## Linear-solver selection
 
-The selected solver must be available in the executable's build. For PETSc
-with a direct MUMPS factorization, set entries in `LSSOLV_LST`:
+If you omit `sollib` in `LSSOLV_LST`, the solver uses PaStiX (1) when
+available, then PETSc (3), then PSBLAS (2). You can select any library
+included in the build. This example uses PETSc with direct MUMPS factorization.
 
 ```fortran
   sollib = 3
@@ -356,26 +439,92 @@ with a direct MUMPS factorization, set entries in `LSSOLV_LST`:
 ```
 
 An empty `petsc_factor_solver` retains PETSc's default factorization package.
-An explicit selection requires `PCLU` and an available backend; an unavailable
-backend stops the run. See the [build instructions](../../README.md#building)
+An explicit selection requires `PCLU` and an available backend. See the [build instructions](../installation.md)
 for selecting the linked solver libraries.
+
+PETSc (`sollib = 3`) defaults to `coo_assembly = .true.` in `LSSOLV_LST`. This
+registers trace matrix coordinates once and updates the coefficients in
+subsequent Newton iterations. The solver rebuilds the coordinate pattern when
+it recreates the matrix after a mesh change. Set `coo_assembly = .false.` to
+use row-wise insertion. Other solver libraries ignore this setting.
+
+The PETSc interface does not expose optional trace-matrix permutation or
+scaling of the multigrid matrices. A factorization package can still apply
+its own ordering during LU factorization.
+
+For iterative PETSc solves, `igz = .true.` (default) starts from zero.
+With `igz = .false.`, absolute Newton uses the current trace on owned
+unknown faces, including after a restart. PETSc must then take at least
+one Krylov iteration before accepting convergence. This prevents an
+unchanged trace from passing the Newton update test. The requested
+`rtol` and `atol` keep their usual PETSc meaning. Incremental Newton starts
+from zero and `KSPPREONLY` ignores the initial guess.
+
+If FGMRES reports a nonfinite residual with an exactly satisfied initial
+guess, retry with `igz = .true.`. Forcing a first iteration can make
+PETSc 3.26 normalize a zero residual.
+
+For polynomial multigrid, a three-level example for degree four is
+
+```fortran
+  sollib = 3
+  pctype = 'PCMG'
+  kspmethd = 'KSPFGMRES'
+  kspnorm = 2
+  mglevels = 3
+  mgtypeform = 1
+  mgcycletype = 1
+  rprecond = 1
+```
+
+Leave `petsc_factor_solver` empty. Set `mglevels = 2` for one coarsening
+step. At step $i$ starting at one, each degree $p$ becomes
+$\max(1,\lfloor p/(2i)\rfloor)$, using the original fine degree.
+For example, degree four gives 4 → 2 → 1. In 3D the toroidal degree follows
+the same rule independently. Each step must reduce at least one degree.
+The mesh geometry and integration points stay fixed across levels.
+
+Choose `mgtypeform` 1 for multiplicative, 2 for additive, 3 for full
+multigrid or 4 for Kaskade. For multiplicative cycles, `mgcycletype` 1
+selects a V-cycle and 2 a W-cycle. GMRES smoothers use restricted additive
+Schwarz with one subdomain per rank and an overlap of three. Local solves
+use LU on the finest level and ILU(1) on intermediate levels. The coarsest
+level uses direct LU. Multiple MPI ranks require a distributed LU backend
+such as MUMPS for this solve. In 3D use triangular poloidal elements and
+the [poloidal MPI layout](#mpi-mesh-partitioning).
+
+The outer solver uses flexible GMRES because the Krylov smoothers can
+change the effect of a cycle from one iteration to the next. With multiple
+levels, the legacy setting `kspmethd = 'KSPGMRES'` also selects flexible
+GMRES and applies `gmresres` as its restart length (default 30).
+
+Use `rprecond = 1` to rebuild the preconditioner at every Newton update.
+With multilevel `PCMG`, `rprecond = 4` rebuilds on the first update and
+again when the previous outer iteration count reaches `kspitmax` or
+rises by at least 25% over the count at the last rebuild. All levels
+follow the same reuse decision.
 
 ## Bohm wall recycling
 
-In `PHYS_LST`, `recycle_plasma_diffusion = .false.` is the default;
-set `.true.` to restore the previous raw ion diffusion contribution.
-See the [wall recycling model](../models/wall-recycling.md) for the flux laws,
-balance interpretation, saved setting and restart behavior.
+By default, the ion flux driving recycling includes Bohm outflow and
+pinch. Set `recycle_plasma_diffusion = .true.` in `PHYS_LST` to include
+the raw ion diffusion flux as well. See the [wall recycling model](../models/wall-recycling.md)
+for the effect on particle balance and restarts.
 
 ## Optional neutral limiter and balance reporting
+
+In `PHYS_LST`, the neutral diffusion bounds default to `diff_nn_min = 1`
+and `diff_nn = 2e8` m²/s. Setting only `diff_nn` gives a lower bound of
+`10 * diff_n`.
 
 The neutral flux limiter is selected in `PHYS_LST`:
 
 | Entry | Meaning |
 | --- | --- |
-| `neutral_flux_limiter_mode` | `'off'` (default) or `'lagged_flux_limiter'` |
+| `neutral_flux_limiter_mode` | `'lagged_flux_limiter'` (default for thermal neutrals) or `'off'` |
 | `neutral_flux_limiter_tn_source` | `'ti'` (default), using local ion temperature, or `'fixed'` |
-| `neutral_flux_limiter_tn_eV` | Temperature for the free-streaming flux cap in eV. In `'ti'` it sets a lower bound on the local regularized ion temperature used by the cap (default 0). In `'fixed'` it sets the cap temperature directly and must be positive. |
+| `neutral_flux_limiter_tn_eV` | Temperature for the free-streaming flux cap in eV. In `'ti'` it sets a lower bound on the local regularized ion temperature used by the cap (default 5 eV). In `'fixed'` it sets the cap temperature directly and must be positive. |
+| `neutral_flux_limiter_fs_fraction` | Nonnegative fraction of the neutral free-streaming flux used for the cap (default 1) |
 | `neutral_flux_limiter_eps` | Nonnegative flux regularization in m⁻² s⁻¹ |
 | `neutral_flux_limiter_fs_flux_min` | Nonnegative minimum cap flux in m⁻² s⁻¹ |
 
@@ -383,10 +532,14 @@ For example, with `'ti'` and `neutral_flux_limiter_tn_eV = 2.5`, the cap uses
 2.5 eV in colder cells and follows the local ion temperature in warmer cells.
 Earlier versions ignored this setting in `'ti'` mode.
 
-`neutral_flux_limiter_save_2d = .true.` in `SWITCH_LST` saves nodal limiter
-diagnostics and can be used with the limiter off.
+`neutral_flux_limiter_save_diagnostics = .true.` in `SWITCH_LST` saves the
+nodal limiter fields in `diagnostics/neutral_flux_limiter/fields`. Each field
+has one value per elemental solution node in the same order as `solution/u`,
+including every prism in 3D. This setting also works with the limiter off.
+Existing decks can use `neutral_flux_limiter_save_2d` as an alias. If both
+keys are present, either true value enables the output.
 
-`balance_diagnostics_mode` in `UTILS_LST` defaults to `'off'`:
+Supported models default to `balance_diagnostics_mode = 'summary'` in `UTILS_LST`.
 
 | Mode | Report |
 | --- | --- |
@@ -394,14 +547,33 @@ diagnostics and can be used with the limiter off.
 | `'equations'` | Individual equation balances |
 | `'detailed'` | Physical, discrete and boundary-condition components |
 
-Enabled balance reporting requires a 2D model with plasma temperatures and
-neutrals. Physical wall reporting supports Bohm, BohmPump and BohmPuff
-boundaries; other physical boundaries produce a warning.
+Balance diagnostics cover `NGamma`, `NGammaTiTe`, `NGammaTiTeNeutral`, and
+`NGammaTiTeNeutralGamma` in 3D.
+For `NGamma` the density variable must be conservative (`logrho = .false.`).
+The 3D totals refer to the modeled toroidal span. The 2D thermal plasma and
+temperature-neutral diagnostics use the full torus for axisymmetric cases.
 
-`line_integrated_density_diagnostics = .true.` in `UTILS_LST` adds chord-density
-reporting at the same Newton assembly point as balance diagnostics, also when balances are off. Supply
-`density_chord = R1,Z1,R2,Z2` in metres in `INPUT_LST`; reporting defaults off.
-`density_chord` controls reporting only; feedback retains its HDF5 chord.
-Different chords produce a one-time warning when the feedback curve loads.
-See [chord-density reporting](../inputs/controls.md#optional-chord-density-reporting)
-for the two chord-length normalizations. Feedback is unchanged.
+Puff and pump act on the wall by default. With
+`neutral_wall_sources_in_elements = .true.`, the solver spreads them over
+the adjacent elements. The pump then uses the element neutral density
+evaluated at the wall instead of the independent HDG trace. The balance
+reports relocated rates as volume terms. Neutral absorption remains a wall
+loss when `Re_n` or `Re_n_pump` is below one. The lagged neutral flux limiter
+can be enabled with either placement.
+
+Enter puff in particles per second and pump speed in cubic metres per
+second for the full torus. The solver divides each by its corresponding
+full-torus wall area. The 3D balance integrates the resulting flux over
+the modeled sector. For an axisymmetric extrusion with an axisymmetric
+wall trace, this gives the 2D rates multiplied by `tmax/(2*pi)`.
+
+Physical wall reporting covers Bohm, BohmPump and BohmPuff boundaries. If
+the mesh has other physical boundary types, the solver warns and writes
+`diagnostics/physical_boundary_complete = false`. The physical balance and
+the independent BC residual can then have incomplete boundary coverage.
+Set `printint = 0` to keep enabled diagnostics in HDF5 without the terminal tables.
+
+For [chord-density reporting](../inputs/controls.md#optional-chord-density-reporting),
+set `line_integrated_density_diagnostics = .true.` in `UTILS_LST`.
+The default chord spans the mesh at $Z=0$. This diagnostic works with
+balances off and leaves the feedback chord unchanged.

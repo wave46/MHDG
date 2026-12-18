@@ -27,8 +27,12 @@
     },
     "bootstrap_fixed": {},
     "baseline_warm": {},
-    "transport": {},
-    "transport_short": {},
+    "transport": {
+      "transport_overrides": {"transport_region_policy": "legacy_all_regions"}
+    },
+    "transport_short": {
+      "transport_overrides": {"transport_region_policy": "legacy_all_regions"}
+    },
     "cold_step_impurity_off": {
       "impurity_configuration": null,
       "extends": "cold_step_fixed",

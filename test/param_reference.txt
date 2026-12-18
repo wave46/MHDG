@@ -1,401 +1,365 @@
-&SWITCH_LST
-    steady              = .true.       ! Is it a steady state simulation?
-                                        ! .false. = time evolving simulation
-                                        ! .true.  = steady state simulation
-    read_gmsh           = .false.	! .true. = mesh is read from msh/mesh file format
-    readMeshFromSol     = .true.	! .true. = mesh is read from solution file
-    set_2d_order	= .true.	! .true. = set the order of the 2d polynomial if not set already 
-    order_2d = 8 ! if read_gmsh = .true. and set_2d_order = .true., order of the 2d polynomial
-    axisym              = .true.        ! Is it an axisymmetric simulation?
-                                        ! true = yes (even for magnetic perturbation)
-                                        ! false = no
-    init                = 1             ! Initialization type: 1-analytical at nodes; 2-L2 projection
-    flux_limiter        = .false. ! Free-streaming heat-flux limiter on open field lines
-    external_heating    = .false.       ! True will use external from the file provided in INPUT_LST
-    impurity_radiation  = .false.        ! Enable the mixture configured in impurity_model_path
-    import_diffusion_1D = .false.        ! Import or not additional profile of diffuion in 1D as function of rho_pol, supply path to the file
-    transport_1d        = .false.       ! Use the reduced Bohm / gyro-Bohm transport and pinch model
-    neutral_perpendicular_diffusion = .false. ! Use perpendicular instead of isotropic neutral density diffusion
-    neutral_wall_sources_in_elements = .false. ! Move neutral puff/pump wall sources into adjacent element volumes
-    neutral_flux_limiter_save_2d = .false. ! Save optional HDG nodal neutral limiter diagnostics
-    driftdia            = .false.       ! Set to FALSE to ignore diamagnetic drifts terms
-    driftexb            = .false.       ! Set to FALSE to ignore ExB drifts terms
-    testcase            = 54            ! Determine the analytical solution and the body forces !!60 for circ CircLimAlign_Quads_Nel588_P6 mesh for circ case
-    OhmicSrc            = .true.        ! True to set Ohmic source of energy
-    diff_reverse_Ip     = .false.        ! True to make D=D0*I_0/I_p in moving equilibrium, where D0 is diff_n, diff_u, so on, I_0 is plasma current at flat-top (set-up below), I_p is the current plasma current
-    target_variable = 2                ! 0 prescribed/constant puff; 1 puff feedback; 2 recycling feedback
-                                        ! 3 puff feedback plus impurity feedback at the X-point
-    RMP                 = .false.       ! True to set RMP (non-axisymetrical perturbation)
-    Ripple              = .false.       ! True to set Ripple (non-axisymetrical perturbation)
-    psdtime             = .false.        ! Reduce the diffusion every time we reach the steady state
-                                        ! condition (only works if steady=.false.)
-    diffred             = 0.6  ! Reduction factor of the diffusion for psdtime simulation (set for 20*diff_x)
-    !diffred             = 0.76923076923
-    !diffred_min_decrement = 0.01       ! Smallest fractional cut; largest retry multiplier = 1 - this value
-                                        ! Default: min(0.01, 1 - diffred)
-    shockcp             = 0             ! Shock capturing option
-                                        ! 0 - No shock capturing
-                                        ! 1 - Constant in each element
-                                        ! 2 - Linear interpolation between nodes
-                                        ! 3 - Linear interpolation between nodes+save parameter
-                                        ! 0 - No limiting
-                                        ! 1 - Use a constant source in flagged elements
-                                        ! 2 - Use a constant diffusion in flagged elements
-                                        ! 3 - Use a constant source & diffusion in flagged elements
-    difcor              = 0             ! Add diffusion in corners: the value of the integer determines
-                                        ! the position of the corner
-    thresh              = 0             ! Use a threshold for limiting the min value of rho
-                                        ! 0 - No threshold
-                                        ! 1 - Threshold on conservative values (substitute with numer%thr at nodes)
-                                        ! 2 - Threshold on physical values (substitute with numer%thr or numer%thrpre at nodes)
-                                        ! 3 - Threshold with filtering (substitute with numer%thr or numer%thrpre)
-    filter              = .false.       ! Filter solution to avoid oscillation in empty zones
-    ckeramp             = .false.       ! check the error amplification in the linear system solution (for very ill-conditioned matrices)
-    saveNR              = .true.        ! Save Newton snapshots by NR iteration
-    saveNR_debug        = .false.       ! Keep each Newton snapshot by timestep, refinement and NR iteration
-    gmsh2h5		= .true.	! convert the gmsh read in input to hdf5 format
-    !***** N-Gamma-Vorticity model
-    fixdPotLim          = .false.       ! Fix potential at the floating potential on the limiter
-    dirivortcore        = .false.       ! Dirichlet boundary condition on the vorticity in the core boundary
-    dirivortlim         = .false.       ! Dirichlet boundary condition on the vorticity in the limiter boundary
-    convvort            = .false.       ! Consider the convective term in the vorticity equation
-    pertini             = 0             ! Add perturbation. 0-no perturbation; 1-sinusoidal perturbation; 2-blob
-    logrho              = .false.
-    bxgradb             = .false.       ! Consider the term in BxGradB in the vorticity equation
+! Reference for a 2D NGammaTiTeNeutral Ohmic start from a Gmsh mesh.
+! Copy to param.txt, create res/ and pass the .msh file on the command line.
+! Supply the matching geometry.geo and equilibrium.h5. Check bcflags and fuelling.
+! The example enables Gmsh input, sets the polynomial order and turns on Ohmic heating.
+! Commented assignments show alternatives or defaults that depend on the model.
 
+&SWITCH_LST
+    testcase = 54
+    axisym = .true.
+    init = 1                        ! 1 nodal initialization, 2 L2 projection
+    read_gmsh = .true.
+    set_2d_order = .true.
+    order_2d = 8
+    gmsh2h5 = .false.
+    readMeshFromSol = .false.       ! Use .true. for a restart with an embedded mesh
+    dd_metis = .true.               ! Use METIS when available, otherwise geometric partitioning
+
+    steady = .false.
+    psdtime = .true.                ! Diffusion continuation with a stationary equilibrium
+    diffred = 0.5                   ! First multiplier after reaching a quasi-steady state
+    ! diffred_min_decrement = 0.01  ! Default min(0.01, 1 - diffred)
+
+    OhmicSrc = .true.
+    external_heating = .false.
+    impurity_radiation = .false.
+    transport_1d = .false.          ! Calculated or prescribed profiles on magnetic surfaces
+    flux_limiter = .true.           ! Parallel heat flux on open field lines
+    neutral_perpendicular_diffusion = .true.
+    neutral_wall_sources_in_elements = .false.
+
+    ! Physical time. Mode 0 uses constant or scheduled puff and fixed recycling.
+    ! Feedback modes control puff (1), recycling (2), or puff and XPR impurities (3).
+    target_variable = 0
+    diff_reverse_Ip = .false.       ! Scale plasma diffusivities by I_0 / I_p during equilibrium evolution
+
+    RMP = .false.
+    Ripple = .false.
+    driftdia = .false.
+    driftexb = .false.
+    ! logrho = .false.              ! Logarithmic density in isothermal and vorticity models
+
+    ! Vorticity model
+    fixdPotLim = .false.
+    dirivortcore = .false.
+    dirivortlim = .false.
+    convvort = .false.
+    bxgradb = .false.
+    pertini = 0                     ! 0 none, 1 sinusoid, 2 blob
+
+    ! Optional output
+    ! ckeramp = .false.             ! Check error amplification with an extra PaStiX solve
+    saveNR = .false.                ! Newton snapshots
+    saveNR_debug = .false.          ! Keep snapshots by step, refinement and iteration
+    neutral_flux_limiter_save_diagnostics = .false.
 /
 
 &INPUT_LST
-    transport_model_path = 'transport_model.nml' ! Used when transport_1d = .true.
-    impurity_model_path = 'impurity_model.nml'   ! Used when impurity_radiation = .true.
-    field_path = 'path/to/equilibrium.h5'        ! Stationary equilibrium or single-file trajectory
-    ! Legacy numbered input: field_0000.h5; the old basename is also accepted.
-    field_from_grid = .true.                   ! Rectangular grid; .false. reads values on global mesh nodes
-    compute_from_flux = .true.                 ! Reconstruct Br/Bz and Jtor from psi; references set conventions
-    ! field_direction_from_element_flux = .true. ! Default for unperturbed 2D axisymmetric flux grids; .false. uses nodal directions
-    jtor_path = ''                            ! Set only for a separate legacy current file, e.g. current_0000.h5
-    ! Grid dimensions and control-series lengths are read from HDF5.
-    save_folder = 'path/where/to/save/'
-    external_heating_path = 'path/to/heating.h5' ! Used when external_heating = .true.
-    external_heating_from_grid = .true.
-    ! Physical time modes: omitted/empty puff and Zeff paths keep PHYS_LST constants.
-    puff_path = ''                            ! Optional prescribed puff for target_variable = 0 or 2
-    zeff_path = ''                            ! Optional time-dependent Zeff, independent of equilibrium evolution
-    target_density_path = ''                  ! Required for feedback: target_variable = 1, 2 or 3
-    target_density_xpr_path = ''              ! Also required for impurity feedback: target_variable = 3
-    density_chord = 0.0, 0.0, 10.0, 0.0       ! Reporting: R1,Z1,R2,Z2 [m]; illustrative midplane chord
-    diffusion_1D_path = 'path/to/diffusion.h5'  ! Used when import_diffusion_1D = .true.
+    save_folder = './'              ! Existing directory with trailing slash
+    field_path = 'equilibrium.h5'
+    field_from_grid = .true.
+    compute_from_flux = .true.      ! Derive Br, Bz and Jtor from flux using references or COCOS
+    jtor_path = ''                  ! Only for a separate current file
+
+    ! Default for unperturbed axisymmetric 2D flux grids. Omit for 3D or stored fields.
+    ! field_direction_from_element_flux = .true.
+    ! For standalone 3D grids set compute_from_flux and OhmicSrc to .false.
+    ! Ohmic heating requires a poloidal equilibrium with stored or reconstructed current.
+    ! Grid sizes come from HDF5.
+
+    transport_model_path = 'transport_model.nml'
+    impurity_model_path = 'impurity_model.nml'
+    external_heating_path = ''      ! Set to the heating HDF5 file when enabled
+    external_heating_from_grid = .false.  ! Use .true. for rectangular R,Z profiles
+
+    puff_path = ''                  ! Optional physical-time schedules replace puff and Zeff
+    zeff_path = ''
+    target_density_path = ''        ! Required for feedback. The file defines the control chord.
+    target_density_xpr_path = ''    ! Additional target for mode 3 with impurity radiation
+    ! Reporting only. Omit for the full radial mesh extent at Z = 0.
+    ! density_chord = 1.0, 0.0, 3.0, 0.0   ! R1, Z1, R2, Z2 [m]
 /
 
 &NUMER_LST
-    tau(1)              = 1.E+0         ! Stabilization parameter 1st equation
-    tau(2)              = 1.E+0         ! Stabilization parameter 2nd equation
-    tau(3)              = 1.E+0         ! Stabilization parameter 3rd equation
-    tau(4)              = 1.E+0         ! Stabilization parameter 4th equation
-    tau(5)              = 1.E-0         ! Stabilization parameter 5th equation
-    tau(6)              = 1.E-0         ! Stabilization parameter 6th equation
-    tau(7)              = 1.E-0         ! Stabilization parameter 7th equation
-    neutralp_lambda     = 0.d0           ! Neutral-pressure continuation factor
-    nrp                 = 40          ! Max number of Newton-Raphson iterations
-    tNR                 = 2e-4          ! Tolerance of the Newton-Raphson scheme
-    tTM                 = 1e-8          ! Tolerance for the steady state achievement
-    div                 = 1e5           ! Divergence of Newton-Raphon iteration
-  newton_formulation = 'absolute' ! absolute or incremental (2D temperature MHDG)
-  newton_convergence = 'update' ! update, residual or both; admissibility is separate
-  residual_atol = 1.d-6, residual_rtol = 1.d-4
-  residual_scales = 1,1,1,1,1,1,1 ! Fixed references in solver units
-    sc_coe              = 0             ! Shock capturing coefficient
-    sc_sen              = 1.4           ! Shock capturing sensibility
-    dc_coe              = 100           ! Coefficient of the diffusion to add in the corners
-    thr                 = 1.e-12        ! Min value of density allowed (works only if the switch is activated)
-    thrpre              = 1.e-12        ! Min value of pressure allowed (works only if the switch is activated)
-    stab                = 2             ! NGammaTiTe: 1 prescribed tau(:), 2 automatic; other models may differ
-    dumpnr_min          = 0.1! Dumping factor for Newton-Raphson (0<dumpnr<1, first parameter to decrease if NR fail) typical 0.1
-    dumpnr_max          = 1.
-    dumpnr_width        = 10.
-    dumpnr_n0           = 10.
-  newton_positivity_backtracking = .true. ! Backtrack inadmissible Newton trials (2D temperature models)
-  check_neutral_positivity = .true.     ! Require nonnegative raw neutral density at nodes and volume quadrature
-  newton_backtrack_min = 0.1             ! Damping floor when reducing the scheduled Newton step
-    ntor                = 3             ! Number of elements in the toroidal direction
-    ptor                = 4             ! Polynomial degree in the toroidal direction
-    tmax                = 1.5708        ! Max extention in the toroidal direction
-    npartor             = 1             ! Number of MPI partition in the toroidal direction
-    exbdump             = 1.            ! Dumping for ExB drift
+    stab = 2                        ! 2 automatic, 1 prescribed tau per equation
+    tau = 7*1.0                     ! Seven entries of 1.0 for prescribed stabilization
+    neutralp_lambda = 0.0           ! Neutral pressure continuation factor
+    exbdump = 1.0
+
+    nrp = 40                        ! Maximum Newton iterations per step
+    tNR = 2e-4                      ! Newton update tolerance
+    tTM = 1e-8                      ! Quasi-steady tolerance
+    div = 1e5                       ! Divergence threshold
+    newton_formulation = 'incremental'  ! incremental or absolute
+    newton_convergence = 'update'   ! update, residual or both
+    residual_atol = 1e-6
+    residual_rtol = 1e-4
+    residual_scales = 7*1.0         ! Per-equation references in solver units
+
+    ! Scheduled damping and admissibility checks
+    dumpnr_min = 0.1
+    dumpnr_max = 1.0
+    dumpnr_width = 10.0
+    dumpnr_n0 = 10.0
+    ! newton_positivity_backtracking = .true.  ! Default for 2D thermal models only
+    newton_backtrack_min = 0.01
+    check_neutral_positivity = .true.  ! Check nodes and volume quadrature points
+
+    ! Toroidal discretization in 3D
+    ntor = 3                        ! Elements in the simulated sector
+    ptor = 4                        ! Toroidal polynomial degree
+    tmax = 1.5708                   ! Sector angle [rad], match the field periodicity
+    npartor = 1                     ! Partition only the poloidal mesh
 /
 
 &ADAPT_LST
-    adaptivity		= .true.	! Enable or disable adaptivity [0,1]
-    shockcp_adapt       = 2             ! Oscillation sizing: 1 halve marked cells, 2 include vertex neighbours
-                                        ! In modes 3 and 4, 0 disables the indicator size request
-    evaluator		= 0		! 0 estimator + indicator, 1 indicator, 2 estimator, 3 gradient + indicator, 4 gradient + estimator + indicator
-    gradient_spacing_ratio = 0.0  ! For evaluator=3 or 4 set eta > 0 for h_short = p*eta*L (e.g. 0.1)
-    gradient_fields = 0  ! Physical IDs as in param_est; 0 selects Ti (7), Te (8) and neutral density (11) when present
-    param_est = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10		! Specify all physical variables(gradients) to which you would like to apply estimator
-    thr_ind		= 1e-20		! Catch oscillations if higher than this value (indicator)
-    quant_ind		= 1		! 1,2,3 (physical variable(s), gradient of variable(s), both)
-    n_quant_ind = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10		! Specify all physical variables(gradients) to which you would like to apply indicator
-    tol_est		= 5e-1		! Difference between p+1 and p solution (estimator)
-    difference		= 1		! Type of difference: relative, absolute [0,1]
-    velocity_local_sound = .false.  ! Normalize the velocity estimator by element RMS sound speed
-    align_mesh = .false.  ! Use BAMG for directional triangles; isotropic meshes use Delaunay
-    alignment_max_stretch = 10.0  ! Maximum requested stretch when aligned; 1 gives isotropic triangles
-    mesh_size_min = 5.0e-5            ! Minimum adaptive target length [m]
-    mesh_size_max = 0.20              ! Maximum adaptive target length [m]
-    max_elements = 0                    ! Global adaptive triangle cap; 0 = unlimited
-    max_boundary_repairs = 3  ! High-order remesh retries after the first candidate; 0 disables retries
-    time_adapt		= .true.	! Mesh refinement at timesteps; independent of timestep adaptation
-    NR_adapt		= .false.	! Refine at NR steps (pseudo or not)
-    freq_t_adapt	= 1		! Frequency of time refinement, only if time_adapt = .true.
-    freq_NR_adapt	= 5		! Frequency of NR refinement, only if NR_adapt = .true.
-    div_adapt		= .false.	! Refine if NR diverges
-    max_divergence_refinements = 4       ! Maximum divergence refinements per timestep; 0 disables retries
-    rest_adapt		= .true.	! Call adaptivity at the very beginning, only for restart simulations
-    osc_adapt		= .true.	! Refine if oscillations are higher than threshold
-    max_oscillation_refinements = 10    ! Maximum oscillation refinements per timestep; 0 allows no retries
-    osc_tol		= -2.8		! Refine if oscillations are higher than this threshold, only if osc_adapt = .true.
-    osc_check		= -3.		! Save the solution as checkpoint if the maximum value of oscillations are lower than this threshold (-100 for no oscillations at all)
-    geometry_path	= '/path/to/geo/file/from/gmsh/geometry.geo'
-    repair_initial_mesh = .false. ! Allow one startup field repair with matching geometry_path
-    limit_transfer = .false.  ! Correct transfer undershoots while preserving element means
-    projection_recovery_distance_ratio = 0.03 ! Nearest-point gap / shortest old corner edge (dimensionless)
-                                        ! Omitted: 0.01 (legacy); 0 disables off-mesh recovery.
-                                        ! Closest-point interpolation across small geometry gaps; not conservative remapping.
+    adaptivity = .true.
+    geometry_path = 'geometry.geo'
+    repair_initial_mesh = .true.    ! Allow startup repair with the matching geometry
+    max_elements = 30000            ! Global triangle cap, 0 for unlimited
+    mesh_size_min = 5e-7            ! Target lengths [m]
+    mesh_size_max = 0.20
+    align_mesh = .true.             ! Directional BAMG triangles
+    alignment_max_stretch = 20.0
+    max_boundary_repairs = 20
+    projection_recovery_distance_ratio = 0.05  ! Gap / shortest donor edge, 0 disables recovery
+    ! limit_transfer = .true.       ! Default for 2D thermal models only
+
+    ! 0 estimator + indicator, 1 indicator, 2 estimator, 3 gradient + indicator,
+    ! 4 gradient + estimator with optional indicator cuts.
+    evaluator = 3
+    gradient_spacing_ratio = 0.15
+    ! Default lists for density, Ti, Te and neutral density. Omit 11 without neutrals.
+    ! gradient_fields = 1, 7, 8, 11
+    ! n_quant_ind = 1, 7, 8, 11
+    ! param_est = 1, 7, 8, 11
+    shockcp_adapt = 2               ! Include vertex neighbours in indicator refinement
+    thr_ind = 1e-5                  ! Skip a field in a cell if its total modal energy is below this
+    quant_ind = 1                   ! 1 fields, 2 gradients, 3 both
+    tol_est = 1e-6                  ! Target L2 error between degree p and p+1 reconstructions (modes 0, 2, 4)
+    difference = 1                  ! Normalize estimator by 0 local or 1 domain RMS
+    velocity_local_sound = .false.
+
+    ! Remeshing triggers
+    div_adapt = .true.
+    max_divergence_refinements = 3
+    osc_adapt = .true.
+    max_oscillation_refinements = 4
+    ! Oscillation score = log10(fraction of modal energy in the highest degree).
+    osc_tol = -3.2                  ! Request refinement when the maximum score exceeds this
+    osc_check = -3.6                ! Keep a recovery state when the maximum is at or below this
+    rest_adapt = .false.            ! Remesh at restart
+    time_adapt = .false.
+    freq_t_adapt = 1
+    NR_adapt = .false.
+    freq_NR_adapt = 5
 /
 
 &GEOM_LST
-    R0 = 3.4
-    q  = 3.5
+    R0 = 3.4                        ! For ripple, set the actual coil centre radius [m]
+    q = 3.5
 /
 
 &MAGN_LST
-    ! ******** RMP *******
-    amp_RMP             = 5.e-5       ! amplitude RMP
-    nbCoils_RMP         = 8           ! number coils RMP (full torus)
-    torElongCoils_RMP   = 0.3926991   ! Toroidal elongation of RMP coils (rectangular coils)
-    parite              = -1          ! parite RMP (for 2 row, -1 even parite, 1 odd)
-    nbRow               = 2           ! number of rows (1,2 or 3) of RMP coils, default is 2
-    ! ****** Ripple ******
-    amp_Ripple          = 5.e-4     ! amplitude Ripple
-    nbCoils_Ripple      = 18        ! number coils Ripple (full torus)
-    triang              = 0.0       ! triangularity (0: None)
-    ellip               = 1.0       ! ellipticity (1: None)
+    ! Resonant magnetic perturbations
+    amp_RMP = 5e-5
+    nbCoils_RMP = 8                 ! Coils per row in the full torus
+    torElongCoils_RMP = 0.3926991   ! [rad]
+    parite = -1
+    nbRow = 2
+
+    ! Check that the coil contour stays outside the mesh before enabling ripple.
+    amp_Ripple = 5e-4
+    nbCoils_Ripple = 18             ! Coils in the full torus
+    triang = 0.0
+    ellip = 1.0
 /
 
-
 &TIME_LST
-    ! Omitted time_mode keeps the existing steady/pseudo-time or legacy nts-based workflow.
-    dt0 = 3e9                          ! Initial step in normalized solver units by default
-    nts = 30                           ! Legacy numerical-step limit; not a limit for physical time modes
-    tis = 1                            ! BDF1; required by fixed, prescribed and adaptive physical modes
-    ! Adaptive diffusion continuation requires steady=.false., psdtime=.true., ME=.false. and tis=1.
-    !time_mode = 'adaptive'
-    !dt_min = 3e7                       ! Retry down to this step before reducing the diffusion cut
-    !dt_grow_on_easy = .true.
-    !dt_max = 3e9                       ! Allow recovery to dt0 after easy steps
-    !newton_predictor = .true.          ! Optional after two clean steps at the same diffusion
+    time_mode = 'adaptive'
+    time_units = 'seconds'
+    tis = 1                         ! BDF1 required for physical time and adaptive diffusion continuation
+                                    ! Legacy stepping also supports BDF2 through BDF6 (tis = 2 to 6)
+    dt0 = 1e-4
+    dt_min = 1e-6
+    nts = 5                         ! Total pseudo-step budget across diffusion stages
+    dt_reduce_on_failure = .true.   ! Automatic during adaptive diffusion continuation
+    dt_grow_on_easy = .false.
+    ! dt_max = 1e-4                ! Set a positive upper bound when enabling growth
+    dt_growth_factor = 1.2
+    dt_growth_easy_steps = 2
+    newton_predictor = .false.
+    newton_predictor_rate_limit = 0.35
 
-    ! Physical time example: set steady=.false., psdtime=.false. in SWITCH_LST.
-    ! Equilibrium evolution is inferred from the file; no ME switch is needed.
-    ! Use target_variable=0 for constant or prescribed puff; 1/2/3 enable feedback.
-    ! Replace dt0 above and uncomment the following; nts is then unused.
-    ! time_mode = 'adaptive'       ! Also accepts 'fixed' or 'prescribed'
-    ! Fixed: constant dt0, omit adaptation options. Prescribed: visit frames, omit growth options.
-    ! time_units = 'seconds'       ! Applies to dt0, t_start, t_final, dt_min and dt_max
-    ! dt0 = 0.02
-    ! t_final = 0.5                ! Required; restart continues from the saved physical time
-    ! t_start = 0.0                ! Optional initial time when starting from a steady solution
-    ! dt_reduce_on_failure = .true.
-    ! dt_min = 1.e-6              ! Required when reducing failed steps
-    ! dt_grow_on_easy = .true.    ! Growth requires adaptive mode and an explicit dt_max
-    ! dt_max = 0.08
-    ! dt_growth_factor = 1.2      ! Default; convergence-based growth does not estimate time error
-    ! dt_growth_easy_steps = 2    ! Default consecutive easy steps before growth
-    ! newton_predictor = .true.   ! Optional; default is .false.
-    ! newton_predictor_rate_limit = 0.35 ! Default relative change limit between accepted rates
+    ! For adaptive physical time set psdtime = .false. and specify t_final.
+    ! The equilibrium file determines whether the field evolves. nts is unused.
+    ! t_start = 0.0                 ! Restart resumes from the saved physical time
+    ! t_final = 0.5
+    ! Other physical modes are 'fixed' (disable retries and growth) and
+    ! 'prescribed' (visit input frames, disable growth).
 /
 
 &PHYS_LST
-    ! ****** Diffusion parameters in m^2/s (start at 20*diff_x if psdtime = true)
-    diff_n = 0.26! diffusion in the continuity equation
-    diff_u =  0.26! diffusion in the momentum equation
-    diff_e =0.66667 ! perpendicular diffusion for the energy equation
-    diff_ee =   0.66667  ! perpendicular diffusion in the electron temperature equation (for the TiTe model)
-    diff_vort = 0.66667! diffusion in the vorticity equation
-    diff_nn = 2e8 ! max diffusion for neutral equation or if used DCONSTANTNEUTRALDIFF flag, then the value of neutral diffusion
-    diff_nn_min = 1. ! minimum diffusion for neutral equation
-    neutralp_ti_supp_eV = 1.d-6 ! ion-temperature suppression for neutral pressure [eV]
-    ! ****** Neutral flux limiter
-    neutral_flux_limiter_mode = 'off' ! off, lagged_flux_limiter
-    neutral_flux_limiter_tn_source = 'ti' ! Use local ion temperature ('ti') or a fixed value ('fixed')
-    neutral_flux_limiter_tn_eV = 0. ! Flux cap temperature [eV]. Minimum for 'ti', prescribed value (> 0) for 'fixed'
-    neutral_flux_limiter_eps = 0. ! Flux-magnitude regularization [m^-2 s^-1]
-    neutral_flux_limiter_fs_fraction = 1. ! Fraction of the neutral free-streaming flux
-    neutral_flux_limiter_fs_flux_min = 0. ! Minimum neutral cap flux [m^-2 s^-1]
-    I_0 = 0.3     ! [MA] Plasma current at flat-top for diffusion in moving equilibrium
-    ! external heating in the form of shifted 2D gaussian ~exp(-(r-(R0+dr)**2/sigmar**2))*exp(-(z-(Z0+dz)**2/sigmaz**2))
-    heating_power = 0.              ! [W] Total power of heating 
-    heating_dr = 0.0                 ! [m] displacement from magnetic axis alon R direction (can be positive and negative)
-    heating_dz = 0.                 ! [m] displacement from magnetic axis alon R direction (can be positive and negative)
-    heating_sigmar = 0.15             ! [m] gaussian width in r-direction
-    heating_sigmaz = 0.15             ! [m] gaussian width in z-direction
-    heating_equation = 3            ! Legacy selector: 3 ions, 4 electrons; used only if fraction is omitted
-    ! heating_ion_fraction = 0.5d0  ! Optional ion share [0,1]; electrons receive 1 minus this fraction
-    ! ****** Option for neutral equation (available only if compile with NEUTRAL)
-    ionization_ion_energy_fraction = 0.d0 ! Fraction of local ion thermal energy assigned to newly ionized particles [0,1]
-    Re                  = 0.998   ! Recycling coefficient 0.997
-    Re_pump             = 0.95    ! Recycling coefficient in the pump region
-    Re_n                = 1.d0    ! Neutral recycling coefficient [0,1]; 1 disables absorption
-    Re_n_pump           = 1.d0    ! Neutral recycling coefficient in the pump region [0,1]; inherits Re_n if omitted
-    recycle_plasma_diffusion = .false. ! Default: recycle Bohm convection/pinch only; .true. restores legacy ion diffusion
-    apply_trim          = .false.  ! if apply or not trim reflection coefficient RN*Re or RN*Re_pump
-    puff                = 4e20 ! puff coefficient (particles per second in the whole puff area)
-    feedback_propotional_gain = 10.e-21 !100.e-21  10.e-21
-    feedback_integral_gain = 200.e-22 !1000 200
-    feedback_derivative_gain = 8.e-22
-    feedback_propotional_gain_xpr = 1.e-22 
-    feedback_integral_gain_xpr = 2.e-22
-    feedback_derivative_gain_xpr = 0.5e-23
-    cryopump_power      = 10.      ! cryopump power in [m^3/s]
-    density_source      = 1.59      ! amplitude of the truncated gaussian density source for WEST with core (case 52)
-    ener_source_e       = 150.      ! amplitude of the truncated ion energy source (case 52)
-    ener_source_ee      = 150.      ! amplitude of the truncated electron energy source (case 52)
-    sigma_source        = 0.05      ! sigma of the truncated gaussian sources (case 52)
-    fluxg_trunc         = 0.2       ! value of the NORMALISED magnetic surface at which truncate the gaussian source WEST (case 52)
-    ! kequation part
-    !diff_k_min = 10.  ! minimal diffusion in the k equation
-    !diff_k_max = 10. ! maximal diffusion in the k equation
-    !k_max = 1.e10      ! maximal k
-    !puff               = 1.8e-6
-    !puff               = 2.e-5
-    ! ****** Ohmic heating: only for testcase 54 with core
-    Zeff                = 1.
-    Pohmic              = 4.8e-14       ! Ohmic Heating
-    ! ****** Background temperature in eV for isothermal model (default is 50 eV)
-    Tbg                 = 50
-    ! ****** Boundary conditions: set the correspondance between boundary flag and boundary condition
-    ! each component must be put separetly
-    ! The dimension of bcflags is set to 10, means that at most 10 different kinds of boundary
-    ! condition can exist
-    bcflags(1:4)        = 1 1 1 1
-    bcflags(5)          = 55            ! Pump
-    bcflags(6)          = 56            ! Puff
-    bcflags(7)          = 50            ! Limiter
-    bcflags(8)          = 2             ! In
-    bcflags(9)          = 50            ! Out
-    bcflags(10)         = 50            ! Upper Limiter
-    ! ****** Boundary threshold for Bohm
-    bohmth              = 0.01           ! threshold for imposing the bohm boundary condition !for circ put 0.1 0.02
-    bohm_energy_thresh  = 2e-4           ! Dimensionless nEi scale; 2e-4 at n=1e17 m^-3: Ei=0.080 eV/ion, Ti=0.053 eV at zero flow
-    bohm_momentum_always_include_diffusion = .true. ! Include full momentum diffusion in all Bohm branches
-    ! ****** Boundary coefficients for the Bohm boundary condition of the temperature equations:
-    Gmbohm              = 2.5           ! gamma for Bohm boundary condition for energy equation (usually 7) and for ions energy equation (usually 2.5)
-    Gmbohme             = 4.5           ! gamma for Bohm boundary condition for electron energy equation (usually 4.5)
-    ! ****** Coefficients used only for testcase < 10 (otherwise computed internally)
-    a                   = 25            ! Isothermal compressibility constant (p = a*rho)
-    Mref                = 12.4926       ! Non-isothermal compressibility constant
-    tie                 = -579.6657     ! temperature interchange coefficient ions-electrons
-    diff_pari           = 10            ! (3.1475e5) parallel diffusion for the ions temperature
-    diff_pare           = 20            ! (1.0492e7) parallel diffusion for the electron temperature
-    diff_pot            = 4             ! diffusion in the potential equation (only used for analytic tests)
-    ! **** Flux limiter coefficients
-    core_heat_conduction_mode = 'off' ! off, neoclassical or mean_free_path
-    c_fli               = 1e5            ! Ion free-streaming fraction on open field lines
-    c_fle               = 2e-1            ! Electron free-streaming fraction on open field lines
-    T_fluxlim_maxi      = 50.              ! Parallel-conductivity temperature ceiling [eV]
-    T_fluxlim_maxe      = 50.              ! Parallel-conductivity temperature ceiling [eV]
-    ! **** Non isothermal exponential
-    epn                 = 2.5           ! exponential of the parallel diffusion for the temperature
-    ! ***** Coefficients for the vorticity model
-    etapar              = 1e-5
-    Potfloat            = 3.
-    diagsource          = 0. 0. 0. 0. 0. 0. 0. 0. 0. 0.
+    ! Artificial startup diffusivities [m^2/s]. Reduce with diffred before interpreting results.
+    diff_n = 20.0                   ! Density
+    diff_u = 20.0                   ! Parallel momentum
+    diff_e = 20.0                   ! Ion energy
+    diff_ee = 20.0                  ! Electron energy
+    diff_vort = 20.0                ! Vorticity
+    I_0 = 0.3                       ! Reference plasma current [MA] for diff_reverse_Ip
+
+    ! Parallel heat conduction
+    epn = 2.5                       ! Temperature exponent
+    ! core_heat_conduction_mode = 'mean_free_path'  ! 2D thermal grid default, also 'off' or 'neoclassical'
+    c_fli = 0.6                     ! Ion and electron free-streaming fractions
+    c_fle = 0.3
+    T_fluxlim_maxi = 150e3          ! Conductivity temperature ceilings [eV]
+    T_fluxlim_maxe = 150e3
+
+    ! Neutral transport. Specify both diffusion bounds together [m^2/s].
+    diff_nn = 2e8
+    diff_nn_min = 1.0
+    neutralp_ti_supp_eV = 1e-6
+    ! neutral_flux_limiter_mode = 'lagged_flux_limiter'  ! Thermal neutral default, otherwise 'off'
+    neutral_flux_limiter_tn_source = 'ti'
+    neutral_flux_limiter_tn_eV = 5.0    ! Floor with 'ti', prescribed temperature with 'fixed'
+    neutral_flux_limiter_eps = 0.0      ! Flux regularization [m^-2 s^-1]
+    neutral_flux_limiter_fs_fraction = 1.0
+    neutral_flux_limiter_fs_flux_min = 0.0  ! Minimum cap [m^-2 s^-1]
+    ionization_ion_energy_fraction = 0.0
+
+    Zeff = 1.0                      ! Effective charge for Ohmic heating
+
+    ! Map solver tags 1 through 10 to boundary conditions. Check against the mesh.
+    ! 1 Dirichlet, 2 weak Dirichlet, 50 Bohm wall, 55 pump, 56 puff.
+    ! Solver tags 2 and 9 both use 50 here. Gmsh physical group 2 (OUT) maps to tag 9.
+    bcflags = 1, 50, 1, 1, 55, 56, 50, 2, 50, 50
+    bohmth = 0.01
+    bohm_energy_thresh = 2e-4
+    bohm_density_thresh = 0.01      ! Isothermal density scale in units of n_ref
+    ! With .false., the normal diffusive momentum flux vanishes on the imposed
+    ! Bohm branch and increases smoothly to its full value at free outflow.
+    ! With .true., full diffusion can shift the boundary Mach number away from its target.
+    bohm_momentum_always_include_diffusion = .false.
+    Gmbohm = 2.5                    ! Ion and electron sheath heat transmission coefficients
+    Gmbohme = 4.5
+
+    Re = 1.0                        ! Plasma recycling fractions at wall and pump
+    Re_pump = 0.95
+    Re_n = 1.0                      ! Neutral recycling fractions, 1 disables absorption
+    ! Re_n_pump = 0.95              ! Thermal neutral default, otherwise 1
+    apply_trim = .false.
+    recycle_plasma_diffusion = .false.
+    puff = 0.0                      ! Total particle rate [s^-1] on puff boundaries
+    cryopump_power = 0.0            ! Pumping speed [m^3/s]
+
+    ! Puff feedback defaults for modes 1 and 3. Recycling and XPR gains default to zero.
+    ! feedback_propotional_gain = 100.0
+    ! feedback_integral_gain = 0.0
+    ! feedback_derivative_gain = 12.0
+    ! feedback_propotional_gain_xpr = 0.0
+    ! feedback_integral_gain_xpr = 0.0
+    ! feedback_derivative_gain_xpr = 0.0
+
+    ! Other models
+    Tbg = 50.0                      ! Isothermal temperature [eV]
+    etapar = 1e-5                   ! Vorticity model
+    Potfloat = 3.0
+    diagsource = 10*0.0
+    ! k-equation builds only
+    ! diff_k_min = 10.0
+    ! diff_k_max = 10.0
+    ! k_max = 1e10
+
+    ! Manufactured tests (testcase < 10) use solver units directly.
+    ! a = 25.0                      ! Isothermal pressure coefficient
+    ! Mref = 12.4926                ! Thermal pressure coefficient
+    ! tie = -579.6657               ! Ion-electron energy exchange
+    ! diff_pari = 10.0              ! Ion parallel conductivity
+    ! diff_pare = 20.0              ! Electron parallel conductivity
+    ! diff_pot = 4.0                ! Potential diffusion in vorticity testcase 1
 /
 
+! Optional Gaussian sources. Repeat for each shape. Omitted channels are zero.
+! Gaussian heating adds to Ohmic and imported heating.
+! Specify nominal full-torus totals. Tails outside the mesh or beyond three widths are lost.
+&GAUSSIAN_SOURCE_LST
+    dr = 0.0, dz = 0.0              ! Offsets from the magnetic axis or circular centre (R0, 0) [m]
+    ! For a fixed centre, replace dr and dz with both coordinates below.
+    ! Standalone 3D fields require a fixed centre.
+    ! r_center = 2.3, z_center = -0.1  ! [m]
+    sigmar = 0.15, sigmaz = 0.15    ! Positive R and Z widths at 1/e of the peak [m]
+    ion_power = 0.0                 ! [W]
+    electron_power = 0.0            ! [W]
+    particle_rate = 0.0             ! Plasma particles/s
+    parallel_force = 0.0            ! Signed plasma force along the field [N]
+    neutral_particle_rate = 0.0     ! Neutral particles/s
+    neutral_parallel_force = 0.0    ! [N], nonzero requires neutral momentum
+/
+
+! Example of neutral injection with a separate profile
+! &GAUSSIAN_SOURCE_LST
+!     dr = 0.3, dz = -0.1
+!     sigmar = 0.10, sigmaz = 0.15
+!     neutral_particle_rate = 1e19 ! Neutral particles/s
+! /
+
 &UTILS_LST
-    line_integrated_density_diagnostics = .false. ! Optional chord-density report
-    residual_diagnostics_mode = 'off' ! off, summary, equations
-    balance_diagnostics_mode = 'summary' ! off, summary, equations, detailed
-                                        ! Enabled modes require a 2D neutral-temperature model
-    printint            = 1             ! how much info we want to print
-    dotiming            = true          ! timing of the code
-    freqdisp            = 1             ! frequency of result display
-    freqsave            = 1             ! frequency of solution save
+    balance_diagnostics_mode = 'summary'   ! off, summary, equations, detailed
+    residual_diagnostics_mode = 'summary'  ! off, summary, equations
+    line_integrated_density_diagnostics = .false.
+    printint = 1
+    dotiming = .false.
+    freqdisp = 1
+    freqsave = 1
 /
 
 &LSSOLV_LST
-    sollib              = 1             ! Solver library to be used
-                                        ! 1-Pastix (Limit found in 3D for total nnz > 2*31-1 even with in64 compilation)
-                                        ! 2-PSBLAS (all options below TODO: find a combination that works!)
-                                        ! 3-PETSc 
-    lstiming            = true
+    ! Omit sollib to use the build default. In a dual build PaStiX takes precedence.
+    ! sollib = 3                    ! 1 PaStiX, 3 PETSc
+    lstiming = .false.
 
-    ! Parameters relative to the library PETSc
-    kspitrace           = 0             ! Display convergence at each iteration
-    rtol		= 5e-12		! Relative tollerance
-    atol                = 1e-50         ! Absolute tollerance
-    kspitmax            = 2000         ! Max number of iterations
-    igz			= .false.	! Set initial guess of the iterative method equal to zero
-    rprecond		= 1		! Recompute conditioner ( 1 every NR iteration, 2 each Nreprecond iterations, 3 if kspitmax has been reached)
-    Nrprecond		= 1		! Recompute preconditioner each Nrprecond iterations 
-    kspnorm		= 2		! Ksp norm type (1 preconditioned, 2 unpreconditioned)
-    !kspmethd		= 'KSPPREONLY'	! Krylov method KSPCG KSPBCGS KSPGMRES KSPPREONLY KSPMINRES KSPRICHARDSON and more 
-    kspmethd		= 'KSPBCGS'	! Krylov method KSPCG KSPBCGS KSPGMRES KSPPREONLY KSPMINRES KSPRICHARDSON and more 
-    pctype		= 'PCLU'	! Preconditioner type PCNONE PCJACOBI PCSOR PCLU PCILU PCGAMG PCMG and more
-    petsc_factor_solver = ''            ! PCLU backend: '' = PETSc default; 'mumps' selects MUMPS
-    !pctype		= 'PCJACOBI'	! Preconditioner type PCNONE PCJACOBI PCSOR PCLU PCILU PCGAMG PCMG and more
-    gmresres            = 30            ! Restart of the GMRES method (30 default)
-    mglevels		= 1		! Number of levels for the MG preconditioner
-    mgtypeform		= 1		! Form of the MG preconditioner (1 multiplicative, 2 additive, 3 full, 4 Kaskade)
-    
-    
-    ! Parameters relative to the library PSBLAS
-    itmax               = 500           ! Max number of iterations
-    itrace              = 0             ! Display convergence at each iteration
-    rest                = 0             ! Restart
-    istop               = 1             ! Stopping criterion (see spec on the library manual)
-    tol                 = 1e-5          ! Stopping tolerance
-    kmethd              = 'BICGSTAB'    ! Krylov method (CG CGS GCR FCG BICG BICGSTAB BICGSTABL RGMRES)
-    ptype               = 'JACOBI'      ! Preconditioner type (NONE DIAG JACOBI GS FBGS BJAC AS ML)
+    ! PETSc. For direct LU use KSPPREONLY, PCLU and a suitable factor solver.
+    kspmethd = 'KSPBCGS'
+    pctype = 'PCLU'
+    petsc_factor_solver = ''        ! PETSc default, or 'mumps' for PCLU with MUMPS
+    coo_assembly = .true.
+    kspitrace = 0
+    rtol = 5e-12
+    atol = 1e-50
+    kspitmax = 2000
+    kspnorm = 2                     ! Unpreconditioned norm
+    igz = .true.                    ! Zero initial guess. Trace reuse requires absolute Newton.
+    gmresres = 30
+    rprecond = 1                    ! Rebuild each Newton update, 2 periodic, 4 adaptive reuse
+    Nrprecond = 1                   ! Period for rprecond = 2
 
-    ! Parameters relative to the library MLD2P4
-    ! First smoother (ML) / 1-lev preconditioner (other ptype)
-    smther              = 'JACOBI'      ! Smoother type: NONE DIAG JACOBI GS FBGS BJAC AS (ML default=ML) For 1-level, repeats previous.
-    jsweeps             = 1             ! Number of sweeps for smoother
-    novr                = 0             ! Number of overlap layers for AS
-    restr               = 'HALO'        ! AS restriction operator: NONE HALO
-    prol                = 'NONE'        ! AS prolongation operator: NONE SUM AVG
-    solve               = 'ILU'         ! Subdomain solver for BJAC/AS: JACOBI GS BGS ILU ILUT MILU MUMPS SLU UMF
-    fill                = 0             ! Fill level P for ILU(P) and ILU(T,P)
-    thrsol              = 1.d-4         ! Threshold T for ILU(T,P)
-
-    ! Second smoother (ML-only)
-    smther2             = 'NONE'        ! Second (post) smoother: NONE DIAG JACOBI GS FBGS BJAC AS (ML default=ML)
-    jsweeps2            = 1             ! Number of sweeps for (post) smoother
-    novr2               = 0             ! Number of overlap layers for AS preconditioner
-    restr2              = 'HALO'        ! AS restriction operator: NONE HALO
-    prol2               = 'NONE'        ! AS prolongation operator: NONE SUM AVG
-    solve2              = 'ILU'         ! Subdomain solver for BJAC/AS: JACOBI GS BGS ILU ILUT MILU MUMPS SLU UMF
-    fill2               = 0             ! Fill level P for ILU(P) and ILU(T,P)
-    thrsol2             = 1.d-4         ! Threshold T for ILU(T,P)
-
-    ! Multilevel parameters (ML-only)
-    mlcycle             = 'VCYCLE'      ! Type of multilevel CYCLE: VCYCLE WCYCLE KCYCLE MULT ADD
-    outer_sweeps        = 4             ! Number of outer sweeps for ML
-    maxlevs             = -3            ! Max Number of levels in a multilevel preconditioner; if <0, lib default
-    csize               = -3            ! Target coarse matrix size; if <0, lib default
-    aggr_prol           = 'SMOOTHED'    ! Type of aggregation: SMOOTHED UNSMOOTHED
-    par_aggr_alg        = 'DEC'         ! Parallel aggregation: DEC, SYMDEC
-    aggr_ord            =  'NATURAL'    ! Ordering of aggregation NATURAL DEGREE
-    aggr_filter         = 'NOFILTER'    ! Filtering of matrix:  FILTER NOFILTER
-    mncrratio           = -1.5          ! Coarsening ratio, if < 0 use library default
-    athres              = -2            ! Smoothed aggregation threshold, ignored if < 0
-
-    ! Coarse level solver (ML-only)
-    csolve              = 'BJAC'        ! Coarsest-level solver: NONE JACOBI GS BJAC MUMPS UMF SLU SLUDIST
-    csbsolve            = 'ILU'         ! Coarsest-level subsolver for BJAC: ILU ILUT MILU UMF MUMPS SLU
-    cmat                = 'DIST'        ! Coarsest-level matrix distribution: DIST  REPL
-    cfill               = 1             ! Coarsest-level fillin P for ILU(P) and ILU(T,P)
-    cthres              = 1.d-4         ! Coarsest-level threshold T for ILU(T,P)
-    cjswp               = 1             ! Number of sweeps for JACOBI/GS/BJAC coarsest-level solver
+    ! Polynomial multigrid requires PCMG, KSPFGMRES, kspnorm = 2 and an empty
+    ! petsc_factor_solver. Set mglevels = 2 for one coarsening step.
+    mglevels = 1
+    mgtypeform = 1                  ! 1 multiplicative, 2 additive, 3 full, 4 Kaskade
+    mgcycletype = 1                 ! Multiplicative cycle, 1 V or 2 W
 /
+
+! Optional prescribed states. Omit the initial group for testcase initialization.
+! A restart takes its initial state from the checkpoint.
+! &INITIAL_STATE_LST
+!     density = 1e19               ! [m^-3]
+!     parallel_velocity = 0.0      ! [m/s]
+!     ion_temperature = 30.0       ! [eV]
+!     electron_temperature = 30.0  ! [eV]
+!     neutral_density = 1e17       ! [m^-3]
+!     flux_gaussian_width = 0.0    ! Positive width in normalized flux requires surface data
+! /
+
+! Repeat for each weak Dirichlet tag with a prescribed target, including on restart.
+! &BOUNDARY_STATE_LST
+!     boundary_tag = 8             ! Requires bcflags(8) = 2
+!     density = 1e19
+!     parallel_velocity = 0.0
+!     ion_temperature = 30.0
+!     electron_temperature = 30.0
+!     neutral_density = 1e17
+! /
+! Either group also accepts neutral_parallel_flux [m^-2 s^-1] with neutral momentum
+! and k [m^2/s^2] with the turbulent energy equation.

@@ -6,10 +6,14 @@ use classical or corrected conductivity; open field lines
 use classical conductivity with optional free-streaming saturation.
 Prescribed sheath energy loss is assembled separately.
 
+In `PHYS_LST`, `epn` sets the temperature exponent of classical parallel
+conductivity. The default `epn = 2.5` gives the $T^{5/2}$ dependence.
+
 ## Closed field lines: conductivity corrections
 
-`core_heat_conduction_mode` in `PHYS_LST` selects `off` (the default),
-`neoclassical` or `mean_free_path`. With `off`, closed surfaces use classical
+`core_heat_conduction_mode` in `PHYS_LST` defaults to `mean_free_path` for
+2D temperature models with a rectangular experimental equilibrium and
+to `off` otherwise. The third option is `neoclassical`. With `off`, closed surfaces use classical
 conductivity. Both active corrections use a singly charged hydrogenic
 majority. The closed-surface heat flux is
 
@@ -141,9 +145,9 @@ Limiter boundaries use a finite smooth continuation in normalized flux.
 
 ## Open field lines: free-streaming limiter
 
-`flux_limiter=.true.` in `SWITCH_LST` enables local saturation on open field
+In temperature models, `flux_limiter=.true.` in `SWITCH_LST` enables local saturation by default on open field
 lines, including private flux. The limiter fractions `c_fli` and `c_fle`
-control the maximum ion and electron conductive heat flux:
+default to 0.6 and 0.3 for ions and electrons, respectively. They bound the conductive heat flux.
 
 ```math
 q_{\parallel,s}=
@@ -163,7 +167,7 @@ The topology stays fixed during each Newton solve.
 
 ## Conductivity ceiling and Newton treatment
 
-`T_fluxlim_maxi` and `T_fluxlim_maxe` specify the conductivity ceilings in eV:
+`T_fluxlim_maxi` and `T_fluxlim_maxe` both default to 150,000 eV.
 
 ```math
 \kappa_{\parallel,s}=\kappa_{s,0}

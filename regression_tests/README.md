@@ -1,27 +1,28 @@
 # MHDG regression tests
 
-`python -m regression_tests` is the entry point for the MHDG scientific regression
-harness. It builds selected solver variants, runs real limited and diverted cases in
-isolated directories, checks convergence and output identity, and compares results
-with accepted solutions or selected parallel layouts. Physical inputs, executables,
-runs and goldens stay outside Git.
+Use `python -m regression_tests` to check convergence and compare limited
+and diverted simulations against accepted solutions or other parallel
+layouts. The private [Git LFS submodule](#external-bundles-and-golden-references)
+supplies inputs and reference solutions. Keep builds and runs in a separate
+writable directory.
 
 ## Quick start: one warm check
 
-From the repository root, install the Python requirements:
+From the solver root, install the Python requirements.
 
 ```bash
 python -m pip install -r regression_tests/requirements.txt
 ```
 
-Create the ignored `regression_tests/settings.local.json` with paths to an
-existing build manifest and the accepted diverted golden:
+[Retrieve and validate the bundles](#external-bundles-and-golden-references).
+For an existing build, create `regression_tests/settings.local.json` with
+the path to its manifest. Relative paths start in the settings directory.
 
 ```json
 {
   "defaults": {
     "build": "/path/to/build/build_metadata.json",
-    "bundles": {"diverted_case": "/path/to/diverted/golden_bundle"}
+    "bundles": {"diverted_case": "../regression_data/bundles/diverted_case"}
   }
 }
 ```
@@ -43,19 +44,20 @@ reference. For a read-only setup check before launching MHDG, use
 
 | Term | Meaning in this harness |
 | --- | --- |
-| **Case** | A real physical setup, such as limited or diverted, that names its input roles and available workflows. The files stay outside Git. |
+| **Case** | A real physical setup, such as limited or diverted, that names its input roles and available workflows. The bundle supplies the files. |
 | **Workflow** | A solver recipe: starting state, inputs, parameter changes, launches, expected outputs and comparison policy. |
 | **Layout** | Executable type, MPI ranks and OpenMP threads for a launch. |
 | **Suite** | Workflows for one case, their layouts, reference checks and selected cross-run comparisons. |
 | **Profile** | An ordered selection of suites, possibly spanning cases. |
 | **Bundle** | External input files mapped to case roles, with a manifest and checksums. |
 
-The current catalog covers 2D only. Both real topologies use the five-equation
+Both real topologies use the five-equation
 `NGammaTiTeNeutral` model for their warm, cold and feature checks. The limited
 case also has one focused six-equation `NGammaTiTeNeutralGamma` check: an
 analytical cold step with two Newton iterations, OpenMP agreement and detailed
-diagnostics. That probe has no NeutralGamma golden reference. Other models and
-3D are outside the current harness.
+diagnostics. That probe has no NeutralGamma golden reference. The diverted case also covers
+axisymmetric 3D cold starts with `NGamma` and `NGammaTiTe` and a warm
+`NGammaTiTe` restart. The 3D executables require PETSc with MUMPS.
 
 The baseline uses automatic stabilization (`stab=2`), absolute Newton with
 update-based stopping, and the shared heat closure. Bohm momentum diffusion
@@ -79,11 +81,13 @@ used in the coverage table mean:
 
 | Selection | Purpose |
 | --- | --- |
-| `routine` | Diverted production warm golden and one short adaptive/source run with detailed balance diagnostics. |
-| `routine-extended` | Routine checks, short neutral/impurity and moving-equilibrium checks, diffusion recovery, and a coarse aligned remesh. |
-| `full` | Both topologies, complete cold bootstraps and transport activation, distinct diverted features, diffusion recovery and aligned remeshing, parallel comparisons, and full/short moving equilibrium. |
+| `routine` | Diverted 2D warm golden, 3D NGammaTiTe warm golden on `mpi4_omp4`, and one short adaptive/source run with detailed balance diagnostics. |
+| `routine-extended` | Routine checks plus 3D cold starts and comparisons, short neutral/impurity and moving-equilibrium checks, diffusion recovery, and a coarse aligned remesh. |
+| `full` | All `routine-extended` checks, both topologies, complete cold bootstraps and transport activation, distinct diverted features, diffusion recovery and aligned remeshing, parallel comparisons, and full/short moving equilibrium. |
 
-`full` selects its own evidence; it does not run the other profiles first. Its
+`full` starts with the `routine-extended` checks, including `routine`. Each
+suite runs once per case. Use `python -m regression_tests check full --build`
+to build all required variants and run them under one profile. Its 2D
 cold evidence comprises adaptive three-stage bootstraps for limited and diverted
 cases, plus an independent limited fixed-mesh bootstrap on the accepted adaptive
 final mesh. Each bootstrap uses `time_init -> diffred -> steady`; transport is off
@@ -277,10 +281,10 @@ Run `list suites` to see current focused selections and their descriptions.
 ## Settings and builds
 
 `settings.local.json` is the usual place for machine paths and default
-selections. The quick start needs only the diverted bundle. For limited checks
-or `full`, add the real limited case, `legacy_case`, under `defaults.bundles`.
-`routine-extended` and `full` also need the `moving_equilibrium` bundle.
-`settings.example.json` shows the case paths and an explicit `run_root`.
+selections. The warm check and `routine` need only `diverted_case`.
+For `routine-extended` and `full`, also supply `moving_equilibrium` and its
+`legacy_case` bootstrap under `defaults.bundles`. See
+[settings.example.json](settings.example.json) for all three paths.
 
 `run_root` holds runs and reports and defaults to `~/.cache/mhdg-regression`.
 `build_root` holds newly built executables and defaults to `run_root/builds`.
@@ -289,7 +293,7 @@ different settings file, pass `--settings FILE` for one command or set
 `MHDG_REGRESSION_SETTINGS` in the shell. For a single-case command,
 `--bundle DIR` or `--build-manifest FILE` can override a saved default. A
 multi-case profile uses the case-to-bundle map in `defaults.bundles`; one
-`--bundle` path cannot represent both physical cases. The harness finds its
+`--bundle` path cannot select multiple bundles. The harness finds its
 repository catalogs automatically, so ordinary commands need no catalog paths.
 
 If no build is selected, use `check warm --build` or build reusable executables:
@@ -301,9 +305,10 @@ python -m regression_tests build routine --jobs 8
 The command prints its `build_metadata.json`; select that file as `defaults.build`
 for later checks. Builds derive the required serial/MPI/model variants from the
 selection, rather than using a fixed list. A new build needs a usable compiler
-environment in the shell or the optional `environment_script`. The generic
-`positionFeketeNodesTri2D.h5` must be beside each executable and is not a case
-bundle input. Adaptive checks also need
+environment in the shell or the optional `environment_script`. Current builds
+use embedded triangular Fekete nodes. Older build manifests can still record
+`positionFeketeNodesTri2D.h5` beside each executable. Adaptive sampling uses
+the reference element in the solution when available. Adaptive checks also need
 [HDG_postprocess](https://github.com/wave46/HDG_postprocess) importable in the
 selected Python environment. Plain `doctor` and `check` select the default
 `routine` profile, including its adaptive check; `doctor warm` and `check warm`
@@ -338,9 +343,9 @@ python -m regression_tests check full --run-id review-01
 python -m regression_tests check full --run-id review-01 --resume
 ```
 
-The `neutral_wall` suite compares two converged diverted-case results with their
-own references: `Re_n=0.99` with inherited pump-wall recycling, and `Re_n=0.99`
-with `Re_n_pump=0.95`. Both retain fixed-temperature neutral flux limiting and
+The `neutral_wall` suite uses `Re_n=0.99` for both diverted-case runs. It
+explicitly sets `Re_n_pump=0.99` for equal recycling and `Re_n_pump=0.95`
+for independent pump recycling. Both retain fixed-temperature neutral flux limiting and
 relocated puff/pump, and write detailed absorption diagnostics. The suite needs
 an external bundle containing both `reference_neutral_wall_absorption.h5` and
 `reference_neutral_wall_absorption_pump.h5`; use `--allow-candidate` while reviewing
@@ -399,6 +404,25 @@ update. Its solution limits apply to all equations in `u`, `q` and `u_tilde`.
 The profile's base limits apply to transport coefficients and magnetic data.
 
 ## External bundles and golden references
+
+With access to the private repository and Git LFS installed, run the
+following from a fresh solver clone. This checks out the data revision
+selected by the solver. Keep independent data checkouts and active runs
+in place when updating an older installation.
+
+```bash
+GIT_LFS_SKIP_SMUDGE=1 git submodule update --init -- regression_data
+git -C regression_data lfs install --local
+git -C regression_data lfs pull
+git -C regression_data lfs fsck
+python -m regression_tests bundle validate regression_data/bundles/legacy_case
+python -m regression_tests bundle validate regression_data/bundles/diverted_case
+python -m regression_tests bundle validate regression_data/bundles/moving_equilibrium
+```
+
+The moving case pins the limited bootstrap by checksum. Keep both bundles
+from the same data revision. Use a separate writable directory for builds
+and runs. The public installation example only needs `hdg_postprocess`.
 
 Use `bundle readiness` on a prepared source directory to see user-supplied,
 workflow-producible, optional, present and missing files. It reports producer
@@ -463,6 +487,28 @@ the workspace. Retain the workspace separately for detailed campaign audits.
 The output can be a case directory in an independent external data repository;
 it must be new and outside the refresh workspace. Publication does not create
 a Git commit, upload data, or change local bundle settings.
+
+### Add 3D references to an accepted diverted bundle
+
+The 3D checks reuse the diverted coarse mesh and stored equilibrium. The warm
+check restarts from a thermal checkpoint, converges one implicit timestep, and
+compares `u`, `q`, and `u_tilde` to its golden. The cold check compares one
+Newton update for each of the two models across `serial_omp1`, `mpi4_omp1`,
+and `mpi4_omp4`.
+
+The named recipe reads the accepted diverted bundle, adds the 3D parameter file
+from the solver checkout, and produces only the 3D checkpoint and warm reference.
+It carries the existing 2D roles and their data forward. Configure the machine
+environment for Open MPI and PETSc with MUMPS for the 3D builds.
+
+```bash
+python -m regression_tests golden refresh diverted_case --recipe 3d \
+  --bundle "$accepted_diverted" --workspace "$work/refresh-3d"
+```
+
+Review the two producer runs and the warm comparison in the refresh workspace.
+Use the ordinary `golden publish` command with a new bundle version after
+approval. The pinned diverted bundle already includes the 3D inputs.
 
 ## Extending and maintaining the harness
 

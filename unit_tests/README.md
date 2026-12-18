@@ -1,8 +1,15 @@
 # Focused unit tests
 
-This directory contains small deterministic checks for numerical machinery that
-can be exercised without launching a full MHDG case.  Production-equilibrium
-and end-to-end coverage remains in `regression_tests`.
+Run Make targets from `lib/` with the [solver environment](../docs/installation.md#local-builds)
+loaded. Run `python3 unit_tests/…` commands from the repository root.
+Use the same model, dimension and MPI settings as the current build.
+[Clean before changing the configuration](../docs/installation.md#rebuilding-after-a-change).
+
+Most checks use generated inputs. The executable restart tests below
+identify the external cases they need. For comparisons with accepted
+plasma solutions, see the [regression guide](../regression_tests/README.md).
+
+## Linear algebra, reference elements and time integration
 
 `make check-linear-algebra` checks the production BLAS/LAPACK wrappers using
 rectangular products, pivoted single/multiple-RHS solves, inversion, LU factors
@@ -10,13 +17,20 @@ and real right-eigenvector residuals. It also checks cross-product orientation
 and antisymmetry. It needs only `LinearAlgebra.o` and the configured BLAS/LAPACK
 libraries; no solver run, mesh or MPI launch is needed.
 
-`make check-bdf-coefficients` from `lib/` checks constant-step BDF1-6 polynomial
+`make check-triangle-fekete-nodes` compares the compiled P3–P20 reference
+nodes with a temporary HDF5 export and checks the P8 file override.
+The [Gmsh input path](../docs/simulation/configuration.md#choose-the-triangular-mesh-order)
+supports P1–P8 triangles.
+
+`make check-bdf-coefficients` checks constant-step BDF1-6 polynomial
 differentiation, startup order ramping, unused history and unchanged BDF1 weights.
 It also checks the production history initialization/update routines at fresh
 and mature restart indices, constant-state preservation and single-state reseeding.
 It extracts the internal production coefficient routine verbatim and compiles it
 with the real global time state; no solver run or external data is needed. This
 target uses the current build configuration without a clean rebuild.
+
+## Boundary conditions
 
 `make check-strong-dirichlet` uses the current 2D NGammaTiTe-family build.
 It checks interleaved face ordering and matching frozen stabilization for
@@ -42,6 +56,8 @@ checks. Temperature-model checks run with bounds checking and production
 optimization flags, including both signs of zero incidence. They require gfortran and NumPy, without external case data.
 See the [boundary condition](../docs/numerics/bohm-boundary.md) for its cases
 and matrix destinations.
+
+## Atomic rates, heat transport and stabilization
 
 `make check-amjuel-extrapolation` uses the current 2D NGammaTiTe-family build
 with `AMJUELSPLINES`. It compares the production rate Jacobian with finite
@@ -83,6 +99,9 @@ scaling, capped temperatures and a trial undershoot.
 For admissible states it also checks the common coefficient against the
 characteristic speeds and their polynomial identity in the production
 convection Jacobian.
+The isothermal fixture checks the two automatic NGamma coefficients against
+the normal flux Jacobian for conservative and logarithmic density, including
+a tangential face and both 3D face orientations.
 
 `make check-temperature-exchange` checks source values, finite-difference
 Jacobians, continuity at zero electron temperature, recovery signs and
@@ -103,6 +122,8 @@ values are held fixed only in the residual finite differences. Use
 `--constant-neutral` or `--optimized` with `check_stabilization.py` for those
 variants. No mesh, MPI launch or simulation is needed.
 
+## Neutral transport and sources
+
 `make check-neutral-gamma-transport` requires a NeutralGamma configuration.
 It checks velocity, convection and pressure-curvature derivatives and flux
 reconstruction at small positive and ordinary neutral densities, including both
@@ -116,14 +137,18 @@ including zero neutral momentum and state-dependent rate coefficients.
 It extracts the internal source assembly verbatim and uses the production
 energy-factor helpers; no MPI launch or external case data is needed.
 
+`make check-gaussian-sources` checks [Gaussian volume sources](../docs/inputs/gaussian-sources.md),
+including analytical profiles, channel selection and saved source metadata.
+
 `make check-neutral-source` checks atomic prefactor derivatives and the
 assembled source value/Jacobian, including negative neutral density and clipped
 plasma density/ion energy. It verifies plasma-neutral particle cancellation
 and the affine RHS with state-dependent rates, using the production kernels
 and internal assembly. It supports both temperature-neutral models.
 
-Run the magnetic-topology checks from `lib/` after loading the build
-environment:
+## Magnetic topology and reduced transport
+
+From `lib/`, run the checks for your model.
 
 ```bash
 source Make.inc/init_vars_libs.sh
@@ -133,43 +158,28 @@ make check-transport-region-policy
 make check-transport-taper
 make check-transport-pinch
 make check-transport-band
+make check-transport-prescribed
 ```
 
-The band target checks physical-input normalization and rejection, central
-plateau and smooth recovery, private-flux application beyond the modeled
-cutoff, targets below modeled floors, plasma selection, isotropic preservation,
-configuration reinitialization, and HDF5 metadata. The same target checks far-SOL
-minima, scaled PFR ramps, core/undefined exclusion, narrow ramps, band precedence,
-and inactive/higher-background channel preservation. It uses synthetic profiles
-and needs no external geometry or case files. It also checks nonlinear OMP
-mapping with both flux signs, printed/saved coordinate correspondence,
-configuration and equilibrium refresh, reinitialization, and rejection of
-invalid or stale mappings using a manufactured equilibrium.
+| Target | Main checks |
+| --- | --- |
+| `check-magnetic-topology` | Reversing the flux convention preserves the outward direction. |
+| `check-magnetic-geometry` | All 16 COCOS identifiers, field and current fits, conflicting metadata, nodal and quadrature caches and their refresh. |
+| `check-transport-region-policy` | Region selection, pinch direction, vanishing normals and the legacy magnetic-field fallback. |
+| `check-transport-taper` | Disabled slope, default 0.7 factor beyond the LCFS and clipping at zero. |
+| `check-transport-pinch` | Equation selection, velocity sign and normalization, radial and topology masks, reinitialization and HDF5 metadata. |
+| `check-transport-band` | Normalization, shoulders, band precedence, far-SOL minima, private-flux ramps and outer-midplane mapping with both flux signs. |
+| `check-transport-prescribed` | HDF5 profiles, interpolation, normalization, region selection, replacement and addition in the selected regions. |
 
-The topology target also checks that reversing the psi convention preserves the
-outward normalized-flux direction.  The second target checks all four supported
-poloidal-field conventions, noncanonical and percent-level field perturbations,
-the same-alpha Grad--Shafranov toroidal current and its fitted `+1`/`-1` sign
-convention, exact
-nodal/quadrature topology caches, and cache generation refresh.  The
-region-policy target checks
-parsing, region inclusion, signed pinch orientation, null-normal suppression,
-and the explicit legacy magnetic-field fallback.  Test executables are generated
-in `lib/` and removed by `make clean`.  The taper target checks the disabled
-slope, the default `0.7` factor beyond the LCFS, and lower-bound clipping.
-The pinch target checks production namelist selection, particle-only defaults,
-mixed/all/disabled selections, duplicate and zero entries, invalid IDs and
-overlong lists, signed velocity normalization, untouched neutral rows, radial
-and topology suppression, configuration preservation across profile
-reinitialization, reset defaults, and HDF5 selection metadata. It links the
-current NGammaTiTe-family solver objects, needs Python 3 with h5py and NumPy,
-and does not launch a solver simulation or require external case data.
+The pinch test links the current NGammaTiTe-family solver objects and
+uses Python 3 with h5py and NumPy. These tests use generated inputs.
 
-For all neutral unit checks, use the serial 2D
-`NGammaTiTeNeutral` or `NGammaTiTeNeutralGamma` build configuration:
+## Neutral flux limiting and wall recycling
+
+For these four targets, use a serial 2D `NGammaTiTeNeutral` or
+`NGammaTiTeNeutralGamma` build. Start in `lib/`.
 
 ```bash
-cd lib
 source Make.inc/init_vars_libs.sh
 make check-neutral-flux-limiter
 make check-neutral-wall-flux
@@ -177,10 +187,9 @@ make check-neutral-wall-input
 make check-neutral-wall-diagnostics
 ```
 
-Keep the build cache for the same configuration; run `make clean` before
-switching model or build configuration. The input and diagnostics drivers use
-serial solver objects and do not initialize MPI. They need Python 3;
-the diagnostics check also needs h5py and NumPy.
+The input and diagnostics drivers use serial solver objects without
+initializing MPI. They need Python 3. The diagnostics check also needs
+h5py and NumPy.
 
 - `check-neutral-flux-limiter`: diffusion/pressure flux, perpendicular projection,
   supplied-speed cap, epsilon regularization and diffusion/cap floors.
@@ -190,10 +199,9 @@ the diagnostics check also needs h5py and NumPy.
   density, zero neutral density and inactive `Re_n=1`. It also checks Ti/fixed
   limiter speed selection and wall independence from that selection.
 - `check-neutral-wall-input`: production input/adimensionalization calls in
-  temporary directories; cases cover defaults, inheritance, pump overrides,
-  range/nonfinite rejection, retired ITER-core BC 6 and testcases 80–89,
-  supported source/circular presets, ignored legacy `diffmin` and core sources,
-  `bohmtypebc=0` with rejection of the removed alternate Bohm selectors, and
+  temporary directories. Cases cover independent wall and pump defaults,
+  overrides, range and finiteness checks, rejection of BC 6 and testcases
+  80–84 and 86–89, compatibility with testcase 85, ignored `diffmin`, and
   legacy `saveTau=.false.` with rejection of removed `saveTau=.true.` output.
   It also checks the k-build testcase restriction to 50–69 and its absence
   in non-k builds; the compiled test reports its build kind to the checker.
@@ -201,11 +209,11 @@ the diagnostics check also needs h5py and NumPy.
   cases cover zero/active loss, modes, merges, signs, particle totals and
   separation from plasma recycling and relocated puff/pump.
 
-All targets print `PASS` on success and fail with a nonzero exit status. They
-need no external case data or solver simulation. Warm reference comparisons
-belong to the regression harness: existing neutral workflows cover inactive
-compatibility, and `neutral_wall` covers `Re_n=0.99` with inherited pump recycling
-and with `Re_n_pump=0.95`. See [regression instructions](../regression_tests/README.md).
+The [`neutral_wall` regression suite](../regression_tests/README.md#commands-and-results)
+sets `Re_n=0.99` and compares runs with explicit `Re_n_pump` values of
+0.99 and 0.95 against their respective reference solutions.
+
+## Equilibrium and heating inputs
 
 `make check-equilibrium-series MODE=parall` checks the isolated equilibrium
 provider with small generated HDF5 inputs. It covers non-square orientation,
@@ -215,23 +223,37 @@ optional references, coverage rejection, provider reinitialization and invalid
 input shapes/nonfinite values. It needs h5py and NumPy, initializes no MPI and
 does not run the plasma solver. The trajectory layout is documented in
 [equilibrium input guide](../docs/inputs/equilibrium.md).
-The same fixtures check Python conversion of stationary, numbered and paired
-current inputs: exact values/orientation and attributes, untouched sources,
+The same fixtures check COCOS preservation and Python conversion of
+stationary, numbered and paired current inputs: exact values/orientation and attributes, untouched sources,
 non-overwrite, late grid/time rejection without a partial output, and sampling
 converted files with the Fortran reader.
 
-The same target checks the [heating provider](../docs/inputs/heating.md#implementation-notes)
+The 3D field fixture checks packed `(time,phi,R,Z)` output, ignores auxiliary
+timestamps on a stationary input, rejects changing toroidal coordinates, and
+checks the Fortran hyperslab reader at a chosen time and angle, including
+out-of-range indices.
+
+`make check-moving-3d-field DIM=3D MODE=parall MDL=NGammaTiTe PETSC=yes`
+runs a cold step on a generated two-element mesh with a packed 3D field. It
+checks the interpolated field, the toroidal seam, and the time bracket
+recorded in the checkpoint. It also checks particle content over the modeled
+toroidal span with terminal balance tables suppressed. The parallel target
+uses two ranks and accepts the `MPIEXEC` launcher override.
+
+The `check-equilibrium-series` target also checks the [heating provider](../docs/inputs/heating.md#implementation-notes)
 with its own non-square grid and timestamps: both power channels, forward and
 reverse sampling, stationary/one-frame equivalence, endpoint coverage, cache
 ownership, dimension inference and malformed/nonfinite inputs. These are raw
 provider checks; solver integration is covered separately by `check-me-restart`.
 
-For a Python-only converter change, reuse the already-built check executable
-without running make:
+To test the converter with the existing check executable, run this from
+the repository root.
 
 ```bash
 python unit_tests/check_equilibrium_series.py lib/equilibrium_series_check
 ```
+
+## Time stepping and moving-equilibrium restarts
 
 For a 2D `NGammaTiTeNeutral` build, `make check-me-restart` reads small synthetic
 HDF5 checkpoints through the production input, initialization, and solution
@@ -335,18 +357,18 @@ logs/reports in the new run directory. The step-50 fixture advances to step 52
 to exercise the same bound with only two solves; step 99 advances to 100.
 This verifies step machinery, not the moving-equilibrium physics trajectory.
 
-The magnetic-geometry checks cover all 16 COCOS identifiers, independent field/current
-coefficient fits, and selection with missing references or conflicting metadata.
-The existing series checks also cover COCOS preservation during conversion and sampling.
+## Mesh transfer and adaptation
 
-
-`make check-divergence-refinement` also checks reusable mesh transfer: P1–P3
+`make check-divergence-refinement` checks reusable mesh transfer: P1–P3
 polynomials on affine/curved meshes, solution and gradient layout, repeated
 application, rebuilding for another destination mesh, and BDF-history transfer.
 MPI builds additionally check owned source values and destination ghost points.
-It uses generated meshes and the existing reference-node file, with no plasma
-solve or external case data. Pass the same `MODE`, model and build options as
-the current solver cache; no clean is needed when those options are unchanged.
+It uses generated meshes and embedded reference nodes.
+
+`make check-circular-mesh` runs the 2D `NGammaTiTeNeutral` solver on a
+square centred at local zero. It checks that the saved radius stays centred
+at `R0` through startup, native restart and refinement. Parallel builds use
+two ranks.
 
 `make check-adaptive-element-limit` generates small Gmsh meshes on a generic
 square. It checks unlimited, exact-cap and oversized candidates, high-order
@@ -357,6 +379,8 @@ Parallel builds run with one and two ranks, including ghost triangles.
 negative `max_elements` inputs. Time halving and its lower bound remain covered
 by `check-me-restart`.
 
+
+## Linear solves and nonlinear residuals
 
 `make check-linear-solve-status` checks collective failure propagation, PETSc KSP
 reason classification without requiring PETSc, and (with PaStiX enabled) real

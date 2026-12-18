@@ -27,18 +27,16 @@ SUBROUTINE READ_input()
        neutral_tn_source_ti, neutral_tn_source_fixed, parse_neutral_tn_source
   USE balance_diagnostics, ONLY: balance_mode_invalid, &
        parse_balance_diagnostics_mode, balance_diagnostics_mode_name, &
-       balance_diag
-#if defined(TOR3D) || !defined(NEUTRAL) || !defined(TEMPERATURE)
-  USE balance_diagnostics, ONLY: balance_mode_off
-#endif
+       balance_diag, balance_mode_off
   IMPLICIT NONE
 
+  LOGICAL               :: dd_metis
   LOGICAL               :: driftdia,driftexb, axisym, steady,dotiming,psdtime,bxgradb, read_gmsh,readMeshFromSol, set_2d_order, gmsh2h5,igz, adaptivity, time_adapt, NR_adapt, div_adapt, rest_adapt,osc_adapt
   LOGICAL               :: ckeramp,saveNR,filter,saveTau,transport_1d,lstiming,fixdPotLim,dirivortcore,dirivortlim,convvort,logrho
   LOGICAL               :: check_neutral_positivity, saveNR_debug
-  LOGICAL               :: valid_wall_recycling
+  LOGICAL               :: valid_wall_recycling, retired_source
   INTEGER               :: thresh, difcor, tis, stab,pertini,init,order_2d
-  INTEGER               :: itmax, itrace, rest, istop, sollib, kspitrace,rprecond, Nrprecond, kspitmax, kspnorm, gmresres,mglevels,mgtypeform
+  INTEGER               :: itmax, itrace, rest, istop, sollib, kspitrace,rprecond, Nrprecond, kspitmax, kspnorm, gmresres,mglevels,mgtypeform,mgcycletype
   INTEGER               :: uinput, printint, testcase, nrp, i
   INTEGER               :: neutral_flux_limiter_tn_source_id
   INTEGER               :: balance_diagnostics_mode_id
@@ -54,9 +52,9 @@ SUBROUTINE READ_input()
   LOGICAL               :: newton_positivity_backtracking
   REAL*8                :: newton_backtrack_min
   REAL*8                :: projection_recovery_distance_ratio
-  INTEGER               :: bcflags(1:10), ntor, ptor, npartor,bohmtypebc
+  INTEGER               :: bcflags(1:10), ntor, ptor, npartor
   REAL*8                :: dt0, R0, diff_n, diff_u, tau(1:7), tNr, tTM, div, Tbg, neutralp_lambda
-  REAL*8                :: tfi, a, bohmth,bohm_energy_thresh, q, diffred, diffred_min_decrement, diffmin
+  REAL*8                :: tfi, a, bohmth,bohm_density_thresh,bohm_energy_thresh, q, diffred, diffred_min_decrement, diffmin
   REAL*8, PARAMETER     :: time_input_unset = -HUGE(1.d0)
   REAL*8                :: t_start, t_final
   LOGICAL               :: adaptive_continuation
@@ -73,6 +71,7 @@ SUBROUTINE READ_input()
   CHARACTER(100)        :: msg
   CHARACTER(20)         :: kmethd, ptype, kspmethd, pctype
   CHARACTER(80)         :: petsc_factor_solver
+  LOGICAL               :: coo_assembly
 
   CHARACTER(len=20)     :: smther, smther2, prol, restr, solve, restr2, prol2, solve2, mlcycle
   CHARACTER(len=20)     :: aggr_prol, par_aggr_alg, aggr_ord, aggr_filter, csolve, csbsolve, cmat
@@ -82,13 +81,13 @@ SUBROUTINE READ_input()
   REAL*8, PARAMETER     :: heating_ion_fraction_unset = -HUGE(1.d0)
   REAL*8                :: heating_ion_fraction
   INTEGER               :: heating_equation
-  REAL*8                :: exbdump, part_source,ener_source, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc
+  REAL*8                :: exbdump
 
   ! Info for input and output
   CHARACTER(len = 1000) :: field_path, jtor_path,save_folder, geometry_path,puff_path, target_density_path,target_density_xpr_path, zeff_path
-  CHARACTER(len = 1000) :: transport_model_path = 'transport_model.nml', impurity_model_path = 'impurity_model.nml'
-  INTEGER               :: field_dimensions(1:2), jtor_dimensions(1:2),puff_dimension, target_density_dimension,target_density_xpr_dimension, zeff_dimension
-  LOGICAL               :: field_from_grid, compute_from_flux, field_direction_from_element_flux, divide_by_2pi
+  CHARACTER(len = 1000) :: transport_model_path, impurity_model_path
+  INTEGER               :: field_dimensions(3)
+  LOGICAL               :: field_from_grid, compute_from_flux, field_direction_from_element_flux
 
   LOGICAL               :: supports_element_flux_direction
 
@@ -98,8 +97,9 @@ SUBROUTINE READ_input()
   INTEGER               :: nbCoils_rmp, parite, nbRow, nbCoils_ripple
 
   ! Neutral and Ohmic heating
+  REAL*8, PARAMETER     :: legacy_pohmic_unset = -HUGE(1.d0)
   LOGICAL               :: OhmicSrc, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion
-  REAL*8                :: Zeff,Pohmic,diff_nn,diff_nn_min,neutralp_ti_supp_eV,Re,Re_pump,puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,cryopump_power,puff_slope
+  REAL*8                :: Zeff,Pohmic,diff_nn,diff_nn_min,neutralp_ti_supp_eV,Re,Re_pump,puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,cryopump_power
   CHARACTER(LEN=40)     :: neutral_flux_limiter_mode
   CHARACTER(LEN=16)     :: neutral_flux_limiter_tn_source
   CHARACTER(LEN=16)     :: newton_convergence,newton_formulation
@@ -110,8 +110,7 @@ SUBROUTINE READ_input()
   REAL*8, PARAMETER     :: density_chord_unset = -HUGE(1.d0)
   REAL*8                :: neutral_flux_limiter_tn_eV,neutral_flux_limiter_eps
   REAL*8                :: neutral_flux_limiter_fs_fraction,neutral_flux_limiter_fs_flux_min
-  REAL*8, PARAMETER     :: diff_nn_min_unset = -HUGE(1.d0)
-  REAL*8, PARAMETER     :: Re_n_pump_unset = -HUGE(1.d0)
+  REAL*8, PARAMETER     :: neutral_diffusion_unset = -HUGE(1.d0)
   REAL*8                :: Re_n, Re_n_pump
   REAL*8                :: feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr
 #ifdef KEQUATION
@@ -139,18 +138,19 @@ SUBROUTINE READ_input()
   REAL*8                :: T_fluxlim_maxi, T_fluxlim_maxe
   CHARACTER(LEN=32)     :: core_heat_conduction_mode
 
-  ! 1D diffusion
-  LOGICAL               :: import_diffusion_1D, neutral_perpendicular_diffusion, neutral_wall_sources_in_elements
-  LOGICAL               :: neutral_flux_limiter_save_2d
-  CHARACTER(1000)       :: diffusion_1D_path
+  ! Neutral transport and diagnostics
+  LOGICAL               :: neutral_perpendicular_diffusion, neutral_wall_sources_in_elements
+  LOGICAL               :: neutral_flux_limiter_save_diagnostics, neutral_flux_limiter_save_2d
 
   ! Defining the variables to READ from the file
   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym,external_heating, impurity_radiation, init, driftdia, driftexb, testcase, OhmicSrc, ME,diff_reverse_Ip, target_variable, RMP, Ripple, psdtime, diffred, diffred_min_decrement, diffmin, &
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
-       & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
-       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_2d,saveNR_debug
-  NAMELIST /INPUT_LST/ field_path, field_dimensions,field_from_grid,compute_from_flux,field_direction_from_element_flux,divide_by_2pi, jtor_path, jtor_dimensions,external_heating_path,external_heating_from_grid, save_folder,puff_path,puff_dimension,target_density_path,target_density_dimension,target_density_xpr_path,target_density_xpr_dimension,zeff_path,zeff_dimension, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
-  NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,bohmtypebc,exbdump,neutralp_lambda, &
+       & logrho,bxgradb,flux_limiter,neutral_perpendicular_diffusion,&
+       & neutral_wall_sources_in_elements,neutral_flux_limiter_save_diagnostics,neutral_flux_limiter_save_2d,saveNR_debug,dd_metis
+  NAMELIST /INPUT_LST/ field_path, field_dimensions, field_from_grid, compute_from_flux, field_direction_from_element_flux, &
+       jtor_path, external_heating_path, external_heating_from_grid, save_folder, puff_path, target_density_path, &
+       target_density_xpr_path, zeff_path, transport_model_path, impurity_model_path, density_chord
+  NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
        projection_recovery_distance_ratio, align_mesh, alignment_max_stretch, velocity_local_sound, limit_transfer, repair_initial_mesh, &
@@ -163,24 +163,24 @@ SUBROUTINE READ_input()
 #ifndef KEQUATION
   NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0, heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation,&
   & Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,&
-  & feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr, cryopump_power,puff_slope, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,Zeff, Pohmic, Tbg, bcflags, bohmth,&
-    &bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
+  & feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr, cryopump_power, Zeff, Pohmic, Tbg, bcflags, bohmth,&
+    &bohm_density_thresh,bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
     &core_heat_conduction_mode,&
     &neutral_flux_limiter_mode,neutral_flux_limiter_tn_source,neutral_flux_limiter_tn_eV,&
     &neutral_flux_limiter_eps,neutral_flux_limiter_fs_fraction,neutral_flux_limiter_fs_flux_min,&
     &ionization_ion_energy_fraction, heating_ion_fraction
 #else
-  NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr,cryopump_power,puff_slope, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,&
+  NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr,cryopump_power,&
   & diff_k_min, diff_k_max, k_max, Zeff,Pohmic, Tbg, bcflags, bohmth,&
-    &bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
+    &bohm_density_thresh,bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
     &core_heat_conduction_mode,&
     &neutral_flux_limiter_mode,neutral_flux_limiter_tn_source,neutral_flux_limiter_tn_eV,&
     &neutral_flux_limiter_eps,neutral_flux_limiter_fs_fraction,neutral_flux_limiter_fs_flux_min,&
     &ionization_ion_energy_fraction, heating_ion_fraction
 #endif
   NAMELIST /UTILS_LST/ PRINTint, dotiming, freqdisp, freqsave, balance_diagnostics_mode,residual_diagnostics_mode, line_integrated_density_diagnostics
-  NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,mglevels, mgtypeform,itmax, itrace, rest, istop, tol, kmethd, ptype,&
-       &petsc_factor_solver,&
+  NAMELIST /LSSOLV_LST/ sollib, lstiming, kspitrace, rtol, atol, kspitmax, igz, rprecond,Nrprecond, kspnorm, kspmethd, pctype, gmresres,mglevels, mgtypeform,mgcycletype,itmax, itrace, rest, istop, tol, kmethd, ptype,&
+       &petsc_factor_solver, coo_assembly,&
        &smther, jsweeps,&
        &novr, restr, prol, solve, fill, thrsol, smther2, jsweeps2, novr2, restr2, prol2, solve2, fill2, thrsol2, mlcycle,&
        &outer_sweeps, maxlevs, csize, aggr_prol, par_aggr_alg, aggr_ord, aggr_filter, mncrratio, athres,&
@@ -190,117 +190,10 @@ SUBROUTINE READ_input()
   ALLOCATE(param_est(1000))
   ALLOCATE(n_quant_ind(1000))
   ALLOCATE(gradient_fields(SIZE(n_quant_ind)))
-  param_est = -1
-  n_quant_ind = -1
-  max_divergence_refinements = 4
-  max_elements = 0
-  max_boundary_repairs = default_max_boundary_repairs
-  mesh_size_min = default_mesh_size_min
-  mesh_size_max = default_mesh_size_max
-  evaluator = 0
-  gradient_spacing_ratio = 0.d0
-  gradient_fields = 0
-  align_mesh = .FALSE.
-  alignment_max_stretch = 10.d0
-  velocity_local_sound = .FALSE.
-  limit_transfer = .FALSE.
-  repair_initial_mesh = .FALSE.
-  geometry_path = ''
-  newton_positivity_backtracking = .FALSE.
-  newton_backtrack_min = 0.1d0
-  projection_recovery_distance_ratio = 1.d-2 ! Preserve the historical limit when omitted.
-  max_oscillation_refinements = 10
-  check_neutral_positivity = .TRUE.
-  compute_from_flux = .TRUE.
-  field_direction_from_element_flux = .TRUE.
-  divide_by_2pi = .FALSE.
-  jtor_path = ''
-  puff_path = ''
-  target_density_path = ''
-  target_density_xpr_path = ''
-  zeff_path = ''
-  target_variable = 0
-  density_chord = density_chord_unset
-  line_integrated_density_diagnostics = .FALSE.
+  CALL set_namelist_defaults()
   CALL reset_density_diagnostics()
-  field_dimensions = 0
-  jtor_dimensions = 0
-  puff_dimension = 0
-  target_density_dimension = 0
-  target_density_xpr_dimension = 0
-  zeff_dimension = 0
-  tau = 1.d0
-  stab = 0 ! Require an explicit stabilization choice in NUMER_LST.
-  bcflags = 0
-  bohmtypebc = 0 ! Compatibility input; alternative Bohm assemblers are retired.
-  saveTau = .FALSE. ! Compatibility input; Gauss-point text dumps are retired.
-  saveNR = .FALSE.
-  saveNR_debug = .FALSE.
-  ! Retired density-limiter inputs, accepted for old parameter files.
-  limrho = 0
-  minrho = 0.d0
-  so_coe = 0.d0
-  df_coe = 0.d0
-  ! Accepted for compatibility with inputs predating removal of BC 6.
-  part_source = 0.d0
-  ener_source = 0.d0
-  diffred = 1.d0
-  diffred_min_decrement = time_input_unset
-  diffmin = 0.d0 ! Compatibility input; the case-86 diffusion floor is retired.
-  diff_nn_min = diff_nn_min_unset
-  recycle_plasma_diffusion = .FALSE.
-  bohm_momentum_always_include_diffusion = .TRUE.
-  Re_n = 1.d0
-  Re_n_pump = Re_n_pump_unset
-  neutralp_lambda = 0.d0
-  neutralp_ti_supp_eV = 1.d-6
-  ionization_ion_energy_fraction = 0.d0
-  heating_power = 0.d0
-  heating_dr = 0.d0
-  heating_dz = 0.d0
-  heating_sigmar = 0.d0
-  heating_sigmaz = 0.d0
-  heating_equation = 3
-  heating_ion_fraction = heating_ion_fraction_unset
-  neutral_perpendicular_diffusion = .FALSE.
-  neutral_wall_sources_in_elements = .FALSE.
-  core_heat_conduction_mode = 'off'
-  neutral_flux_limiter_mode = 'off'
-  neutral_flux_limiter_save_2d = .FALSE.
-  neutral_flux_limiter_tn_source = 'ti'
-  neutral_flux_limiter_tn_eV = 0.d0
-  neutral_flux_limiter_eps = 0.d0
-  neutral_flux_limiter_fs_fraction = 1.d0
-  neutral_flux_limiter_fs_flux_min = 0.d0
-  balance_diagnostics_mode = 'off'
-  residual_diagnostics_mode = 'off'
-  newton_convergence = 'update'
-  newton_formulation = 'absolute'
-  residual_atol=1.d-6;residual_rtol=1.d-4;residual_scales=1.d0
-  petsc_factor_solver = ''
-  ME = .FALSE.
-  puff_slope = 0.d0 ! Accepted only for old namelist compatibility.
-  dt0 = 0.d0
-  nts = 0
-  tsw = 0
-  tis = 1
-  tfi = time_input_unset
-  t_final = time_input_unset
-  t_start = 0.d0
-  time_mode = 'legacy'
-  time_units = 'normalized'
-  dt_reduce_on_failure = .FALSE.
-  dt_grow_on_easy = .FALSE.
-  newton_predictor = .FALSE.
-  newton_predictor_rate_limit = 0.35d0
-  dt_min = 0.d0
-  dt_max = 0.d0
-  dt_growth_factor = 1.2d0
-  dt_growth_easy_steps = 2
 
-  ! Reading the file
   uinput = 100
-  diagsource = 0.
   OPEN (uinput, file='param.txt', status='unknown')
   READ (uinput, SWITCH_LST)
   READ (uinput, INPUT_LST)
@@ -325,17 +218,59 @@ SUBROUTINE READ_input()
   READ (uinput, GEOM_LST)
   READ (uinput, MAGN_LST)
   READ (uinput, TIME_LST)
+  ! Modes 1 and 3 control a particle rate. Mode 2 controls a recycling fraction.
+  IF (target_variable == 1 .OR. target_variable == 3) THEN
+     feedback_propotional_gain = 100.d0
+     feedback_derivative_gain = 12.d0
+  ENDIF
+#if defined(TEMPERATURE) && !defined(TOR3D)
+  IF (field_from_grid .AND. ((testcase >= 50 .AND. testcase <= 59) .OR. testcase == 85)) &
+       core_heat_conduction_mode = 'mean_free_path'
+#endif
   READ (uinput, PHYS_LST)
+#ifndef TEMPERATURE
+  IF (logrho) balance_diagnostics_mode = 'off'
+#endif
+#ifdef TOR3D
+  IF (testcase < 10) residual_diagnostics_mode = 'off' ! Manufactured Convergence driver
+#endif
   READ (uinput, UTILS_LST)
   READ (uinput, LSSOLV_LST)
+  CALL read_optional_groups(uinput, bcflags)
+  CALL resolve_time_defaults()
   CLOSE (uinput)
 
-  IF (testcase >= 80 .AND. testcase <= 89) THEN
+  IF (testcase == 85) THEN
+     IF (MPIvar%glob_id == 0 .AND. printint > 0) &
+          WRITE(6,*) 'WARNING: testcase=85 is deprecated. Use testcase=54 with the same 3D field file.'
+     testcase = 54
+  ELSEIF (testcase >= 80 .AND. testcase <= 89) THEN
      IF (MPIvar%glob_id == 0) &
-          WRITE(6,*) 'ITER testcases 80-89 have been removed; select a supported testcase and configure sources explicitly.'
+          WRITE(6,*) 'ITER testcases 80-84 and 86-89 have been removed; configure sources explicitly.'
      STOP 1
   ENDIF
+  ! Warn only where the previous model selected a retired volume source.
+#ifdef TOR3D
+  retired_source = testcase == 51 .OR. testcase == 53 .OR. testcase == 55
+#if defined(TEMPERATURE) || !defined(NEUTRAL)
+  retired_source = retired_source .OR. testcase == 52
+#endif
+#elif defined(TEMPERATURE)
+  retired_source = testcase == 61 .OR. testcase == 62
+#else
+  retired_source = .FALSE.
+#endif
+  IF (retired_source .AND. MPIvar%glob_id == 0) WRITE(6,'(A,I0,A)') &
+       'WARNING: testcase=', testcase, ' no longer applies its legacy volume source. Configure sources explicitly.'
 
+  IF (ALLOCATED(input%gaussian_sources)) THEN
+     IF (testcase < 50 .OR. testcase > 79) &
+          ERROR STOP 'GAUSSIAN_SOURCE_LST requires a physical toroidal testcase'
+#ifndef TEMPERATURE
+     IF (logrho .AND. ANY(input%gaussian_sources%particle_rate /= 0.d0)) &
+          ERROR STOP 'GAUSSIAN_SOURCE_LST particle_rate requires conservative density (logrho=F)'
+#endif
+  ENDIF
 #ifdef KEQUATION
   ! The k radius is defined only for the 50-69 coordinate conventions.
   IF (testcase < 50 .OR. testcase > 69) THEN
@@ -350,12 +285,6 @@ SUBROUTINE READ_input()
           WRITE(6,*) 'Boundary condition 6 (ITER core) has been removed; select a supported boundary condition explicitly.'
      STOP 1
   ENDIF
-  IF (bohmtypebc /= 0) THEN
-     IF (MPIvar%glob_id == 0) &
-          WRITE(6,*) 'Alternate Bohm boundary conditions have been removed; omit bohmtypebc or set it to 0. Received:', bohmtypebc
-     STOP 1
-  ENDIF
-
   IF (saveTau) THEN
      IF (MPIvar%glob_id == 0) &
           WRITE(6,*) 'saveTau output has been removed; omit saveTau or set it to .false.'
@@ -368,11 +297,20 @@ SUBROUTINE READ_input()
   ENDIF
 
   adaptive_continuation = time_mode == 'adaptive' .AND. psdtime
+  IF (diffred == time_input_unset) diffred = MERGE(0.5d0, 1.d0, adaptive_continuation)
   CALL configure_time_input()
   IF (time_mode /= 'legacy' .AND. .NOT.adaptive_continuation .AND. (target_variable < 0 .OR. target_variable > 3)) THEN
      IF (MPIvar%glob_id == 0) WRITE(6,*) 'Physical-time target_variable must be 0, 1, 2 or 3'
      STOP 1
   ENDIF
+
+#ifdef TOR3D
+  IF (target_variable /= 0) THEN
+     IF (npartor /= 1) ERROR STOP '3D density feedback requires npartor=1'
+     IF (.NOT. ieee_is_finite(tmax) .OR. tmax <= 0.d0 .OR. ntor < 1) &
+          ERROR STOP '3D density feedback requires a positive toroidal span and sector count'
+  ENDIF
+#endif
 
   IF (sollib == 3 .AND. LEN_TRIM(petsc_factor_solver) > 0) THEN
      IF (pctype /= 'PCLU') THEN
@@ -381,12 +319,36 @@ SUBROUTINE READ_input()
      ENDIF
   ENDIF
 
+  IF (sollib == 3 .AND. pctype == 'PCMG' .AND. mglevels < 1) ERROR STOP 'PETSc mglevels must be positive'
+  IF (sollib == 3 .AND. pctype == 'PCMG' .AND. mglevels > 1) THEN
+#ifdef TOR3D
+     IF (npartor /= 1) ERROR STOP '3D PETSc polynomial multigrid currently requires npartor = 1'
+#endif
+     IF (mgtypeform < 1 .OR. mgtypeform > 4) ERROR STOP 'PETSc mgtypeform must be 1 through 4'
+     IF (mgcycletype < 1 .OR. mgcycletype > 2) ERROR STOP 'PETSc mgcycletype must be 1 (V) or 2 (W)'
+     IF ((kspmethd /= 'KSPFGMRES' .AND. kspmethd /= 'KSPGMRES') .OR. kspnorm /= 2) &
+          ERROR STOP 'PETSc polynomial multigrid requires KSPFGMRES or KSPGMRES with kspnorm = 2'
+     IF (kspmethd == 'KSPGMRES' .AND. gmresres < 1) ERROR STOP 'PETSc gmresres must be positive'
+     IF (rprecond == 2 .AND. Nrprecond < 1) ERROR STOP 'PETSc Nrprecond must be positive for periodic reuse'
+  ENDIF
+
   ! In moving-equilibrium runs nts is the final global step, not a count of
   ! additional steps after a restart. Histories are indexed by that step.
   IF (time_mode == 'legacy' .AND. ME .AND. nts .LT. 1) THEN
      IF (MPIvar%glob_id .EQ. 0) WRITE (6, *) 'ME final step nts must be positive: ', nts
      STOP 1
   ENDIF
+
+#ifndef TEMPERATURE
+  IF (transport_1d) ERROR STOP 'Reduced 1D transport requires a temperature model'
+#endif
+#ifdef TOR3D
+  IF (transport_1d) THEN
+     IF (.NOT. axisym .OR. Ripple .OR. RMP) &
+          ERROR STOP 'Reduced 1D transport in 3D requires an unperturbed axisymmetric equilibrium'
+     IF (npartor /= 1) ERROR STOP 'Reduced 1D transport in 3D requires npartor=1'
+  ENDIF
+#endif
 
   ! Resolve the optional split before dimensional inputs are scaled.
   IF (.NOT. ieee_is_finite(heating_power) .OR. heating_power < 0.d0) THEN
@@ -425,7 +387,6 @@ SUBROUTINE READ_input()
      ENDIF
   ENDIF
 
-  IF (Re_n_pump == Re_n_pump_unset) Re_n_pump = Re_n
   valid_wall_recycling = ieee_is_finite(Re_n)
   IF (valid_wall_recycling) valid_wall_recycling = Re_n >= 0.d0 .AND. Re_n <= 1.d0
   IF (.NOT. valid_wall_recycling) THEN
@@ -438,25 +399,29 @@ SUBROUTINE READ_input()
      PRINT *, 'Re_n_pump must be finite and in [0,1]: ', Re_n_pump
      STOP 1
   ENDIF
-  IF (Re_n < 1.d0 .OR. Re_n_pump < 1.d0) THEN
 #if !defined(NEUTRAL) || !defined(TEMPERATURE)
+  IF (Re_n < 1.d0 .OR. Re_n_pump < 1.d0) THEN
      PRINT *, 'Neutral wall absorption requires a temperature neutral model.'
      STOP 1
-#endif
-#ifdef TOR3D
-     PRINT *, 'Neutral wall absorption is not supported in toroidal 3D builds.'
-     STOP 1
-#endif
   ENDIF
+#endif
 
-  IF (diff_nn_min <= diff_nn_min_unset) diff_nn_min = 10.d0*diff_n
+  ! Preserve the legacy floor when the deck supplies only the upper bound.
+  IF (diff_nn == neutral_diffusion_unset) THEN
+     diff_nn = 2.d8
+     IF (diff_nn_min == neutral_diffusion_unset) diff_nn_min = 1.d0
+  ELSEIF (diff_nn_min == neutral_diffusion_unset) THEN
+     diff_nn_min = 10.d0*diff_n
+  ENDIF
+  IF (.NOT. ieee_is_finite(diff_nn) .OR. .NOT. ieee_is_finite(diff_nn_min)) &
+       ERROR STOP 'diff_nn and diff_nn_min must be finite'
   IF (diff_nn_min < 0.d0) THEN
      PRINT *, 'diff_nn_min must be non-negative: ', diff_nn_min
-     STOP
+     STOP 1
   ENDIF
   IF (diff_nn_min > diff_nn) THEN
      PRINT *, 'diff_nn_min must not exceed diff_nn: ', diff_nn_min, diff_nn
-     STOP
+     STOP 1
   ENDIF
   IF (neutralp_ti_supp_eV < 0.d0) THEN
      PRINT *, 'neutralp_ti_supp_eV must be non-negative: ', neutralp_ti_supp_eV
@@ -490,6 +455,10 @@ SUBROUTINE READ_input()
      PRINT *, 'Allowed values: off, lagged_flux_limiter'
      STOP
   END SELECT
+#if defined(NEUTRAL) && !defined(TEMPERATURE)
+  IF (neutral_flux_limiter_mode /= 'off' .OR. neutral_flux_limiter_save_diagnostics .OR. &
+       &neutral_flux_limiter_save_2d) ERROR STOP 'The neutral flux limiter requires a thermal neutral model.'
+#endif
   neutral_flux_limiter_tn_source = TRIM(ADJUSTL(neutral_flux_limiter_tn_source))
   neutral_flux_limiter_tn_source_id = &
        parse_neutral_tn_source(neutral_flux_limiter_tn_source)
@@ -530,24 +499,23 @@ SUBROUTINE READ_input()
      PRINT *, 'Allowed values: off, summary, equations, detailed'
      STOP
   ENDIF
+  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
+#if !defined(NGAMMA) || defined(VORTICITY)
+     PRINT *, 'Balance diagnostics require a supported plasma density and parallel momentum model.'
+     STOP 1
+#elif !defined(TEMPERATURE)
+     IF (logrho) THEN
+        PRINT *, 'Isothermal balance diagnostics require conservative density input (logrho=F).'
+        STOP 1
+     ENDIF
+#endif
 #ifdef TOR3D
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Balance diagnostics are not supported in toroidal 3D builds.'
-     STOP
-  ENDIF
+     IF (npartor /= 1) THEN
+        PRINT *, '3D balance diagnostics require npartor=1.'
+        STOP 1
+     ENDIF
 #endif
-#ifndef NEUTRAL
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Particle balance diagnostics require a neutral model.'
-     STOP
   ENDIF
-#endif
-#ifndef TEMPERATURE
-  IF (balance_diagnostics_mode_id /= balance_mode_off) THEN
-     PRINT *, 'Particle wall diagnostics require a temperature neutral model.'
-     STOP
-  ENDIF
-#endif
   CALL balance_diag%configure(balance_diagnostics_mode_id)
   IF (ANY(density_chord /= density_chord_unset)) THEN
      IF (ANY(density_chord == density_chord_unset) .OR. ANY(.NOT. ieee_is_finite(density_chord))) THEN
@@ -558,10 +526,6 @@ SUBROUTINE READ_input()
         PRINT *, 'density_chord endpoints must be distinct'
         STOP 1
      ENDIF
-  ENDIF
-  IF (line_integrated_density_diagnostics .AND. ALL(density_chord == density_chord_unset)) THEN
-     PRINT *, 'line_integrated_density_diagnostics requires density_chord in INPUT_LST'
-     STOP 1
   ENDIF
   IF (line_integrated_density_diagnostics) THEN
 #ifdef TOR3D
@@ -589,7 +553,8 @@ SUBROUTINE READ_input()
   IF(ANY(residual_scales<=0.d0)) &
        ERROR STOP 'residual_scales must be finite and positive'
 #ifdef TOR3D
-  IF(TRIM(newton_convergence)/='update')ERROR STOP 'HDG residual convergence currently supports 2D builds'
+  IF(npartor/=1.AND.(hdg_residual%get_mode()/='off'.OR.TRIM(newton_convergence)/='update')) &
+       ERROR STOP '3D HDG residual reporting and convergence require npartor=1'
 #endif
   numer%newton_convergence=newton_convergence
   SELECT CASE(TRIM(newton_formulation))
@@ -597,9 +562,9 @@ SUBROUTINE READ_input()
   CASE DEFAULT
     ERROR STOP 'newton_formulation must be absolute or incremental'
   END SELECT
-#if !defined(TEMPERATURE) || defined(TOR3D)
-  IF(TRIM(newton_formulation)/='absolute') &
-       ERROR STOP 'Incremental Newton currently supports 2D temperature builds'
+#ifdef TOR3D
+  IF(npartor/=1.AND.TRIM(newton_formulation)=='incremental') &
+       ERROR STOP '3D incremental Newton requires npartor=1'
 #endif
   numer%newton_formulation=newton_formulation
   numer%residual_atol=residual_atol;numer%residual_rtol=residual_rtol
@@ -607,6 +572,13 @@ SUBROUTINE READ_input()
 
   ! Storing at the right place
   switch%steady           = steady
+#ifdef WITH_METIS
+  switch%dd_metis         = dd_metis .AND. MPIvar%glob_size > 1
+#else
+  switch%dd_metis         = .FALSE.
+  IF (dd_metis .AND. MPIvar%glob_size > 1 .AND. MPIvar%glob_id == 0 .AND. printint > 0) &
+       WRITE(*,'(A)') 'METIS support is unavailable in this build. Using geometric partitioning.'
+#endif
   switch%read_gmsh        = read_gmsh
   switch%readMeshFromSol  = readMeshFromSol
   switch%set_2d_order     = set_2d_order
@@ -644,22 +616,17 @@ SUBROUTINE READ_input()
   switch%bxgradb          = bxgradb
   switch%external_heating = external_heating
   switch%impurity_radiation = impurity_radiation
-  switch%import_diffusion_1D = import_diffusion_1D
   switch%neutral_perpendicular_diffusion = neutral_perpendicular_diffusion
   switch%neutral_wall_sources_in_elements = neutral_wall_sources_in_elements
   switch%neutral_flux_limiter = &
        &neutral_flux_limiter_mode == 'lagged_flux_limiter'
-  switch%neutral_flux_limiter_save_2d = neutral_flux_limiter_save_2d
+  switch%neutral_flux_limiter_save_diagnostics = neutral_flux_limiter_save_diagnostics .OR. neutral_flux_limiter_save_2d
   input%field_path        = TRIM(ADJUSTL(field_path))
   input%field_dimensions  = field_dimensions
   input%field_from_grid   = field_from_grid
   input%compute_from_flux = compute_from_flux
   input%field_direction_from_element_flux = field_direction_from_element_flux
-  ! Accepted only so old namelists remain readable.
-  IF (divide_by_2pi .AND. MPIvar%glob_id == 0) WRITE(6,'(A)') &
-       'WARNING: divide_by_2pi is obsolete and ignored; provide cocos when reference fitting is unavailable.'
   input%jtor_path         = TRIM(ADJUSTL(jtor_path))
-  input%jtor_dimensions   = jtor_dimensions
   input%external_heating_path = TRIM(ADJUSTL(external_heating_path))
   input%external_heating_from_grid = external_heating_from_grid
   input%save_folder       = TRIM(ADJUSTL(save_folder))
@@ -669,14 +636,15 @@ SUBROUTINE READ_input()
   IF (ANY(density_chord /= density_chord_unset)) input%density_chord = density_chord
   utils%line_integrated_density_diagnostics = line_integrated_density_diagnostics
   input%target_density_xpr_path = TRIM(ADJUSTL(target_density_xpr_path))
-  input%target_density_dimension = target_density_dimension
-  input%target_density_xpr_dimension = target_density_xpr_dimension
   input%impurity_concentration_path = ''
-  input%impurity_concentration_dimension = 0
   input%zeff_path         = TRIM(ADJUSTL(zeff_path))
-  input%zeff_dimension    = zeff_dimension
-  input%puff_dimension   = puff_dimension
-  input%diffusion_1D_path = TRIM(ADJUSTL(diffusion_1D_path))
+  ! The HDF5 readers set these sizes when loading each dataset.
+  input%jtor_dimensions = 0
+  input%puff_dimension = 0
+  input%target_density_dimension = 0
+  input%target_density_xpr_dimension = 0
+  input%impurity_concentration_dimension = 0
+  input%zeff_dimension = 0
   input%transport_model_path = TRIM(ADJUSTL(transport_model_path))
   input%impurity_model_path = TRIM(ADJUSTL(impurity_model_path))
   numer%tau               = tau
@@ -755,8 +723,8 @@ SUBROUTINE READ_input()
   ENDIF
   IF (ALLOCATED(adapt%gradient_fields)) DEALLOCATE(adapt%gradient_fields)
   IF (adapt%align_mesh .OR. uses_gradient_sizing(evaluator)) THEN
-#if !defined(TEMPERATURE) || defined(TOR3D)
-     ERROR STOP 'Gradient adaptivity requires a 2D temperature model'
+#ifndef TEMPERATURE
+     ERROR STOP 'Gradient adaptivity requires a temperature model'
 #endif
      adapt%gradient_fields = PACK(gradient_fields,gradient_fields/=0)
   ENDIF
@@ -767,15 +735,18 @@ SUBROUTINE READ_input()
   adapt%repair_initial_mesh = repair_initial_mesh
   adapt%projection_recovery_distance_ratio = projection_recovery_distance_ratio
   adapt%shockcp_adapt     = shockcp_adapt
+#ifdef TEMPERATURE
+  ! Resolve list defaults after the read so shorter user lists have no inherited tail.
+  IF (ALL(param_est == -1)) param_est(1:SIZE(default_adapt_fields)) = default_adapt_fields
+  IF (ALL(n_quant_ind == -1)) n_quant_ind(1:SIZE(default_adapt_fields)) = default_adapt_fields
+#endif
   num_param_est        = COUNT(param_est /= -1)
-  ALLOCATE(adapt%param_est(num_param_est))
   adapt%param_est         = param_est(1:num_param_est)
   adapt%evaluator         = evaluator
   adapt%difference        = difference
   adapt%thr_ind           = thr_ind
   adapt%quant_ind         = quant_ind
   num_n_quant_ind    = COUNT(n_quant_ind /= -1)
-  ALLOCATE(adapt%n_quant_ind(num_n_quant_ind))
   adapt%n_quant_ind       = n_quant_ind(1:num_n_quant_ind)
   adapt%tol_est           = tol_est
   adapt%time_adapt        = time_adapt
@@ -873,21 +844,20 @@ SUBROUTINE READ_input()
   phys%feedback_propotional_gain_xpr = feedback_propotional_gain_xpr
   phys%feedback_integral_gain_xpr = feedback_integral_gain_xpr
   phys%feedback_derivative_gain_xpr = feedback_derivative_gain_xpr
-  phys%density_source     = density_source
-  phys%ener_source_e      = ener_source_e
-  phys%ener_source_ee     = ener_source_ee
 #ifdef KEQUATION
   phys%diff_k_min         = diff_k_min
   phys%diff_k_max         = diff_k_max
   phys%k_max              = k_max
 #endif
-  phys%sigma_source       = sigma_source
-  phys%fluxg_trunc        = fluxg_trunc
   phys%Zeff               = Zeff
-  phys%Pohmic             = Pohmic
+  IF (Pohmic /= legacy_pohmic_unset .AND. MPIvar%glob_id == 0) WRITE(6,'(A)') &
+       'WARNING: Pohmic is obsolete and ignored. Set Zeff for Ohmic heating.'
   phys%Tbg                = Tbg
   phys%bcflags            = bcflags
   phys%bohmth             = bohmth
+  IF (.NOT.ieee_is_finite(bohm_density_thresh) .OR. bohm_density_thresh<0.d0) &
+       ERROR STOP 'bohm_density_thresh must be finite and nonnegative'
+  phys%bohm_density_thresh = bohm_density_thresh
   phys%bohm_energy_thresh = bohm_energy_thresh
 #if defined(TEMPERATURE) && !defined(TOR3D)
   IF (.NOT. ieee_is_finite(bohm_energy_thresh) .OR. bohm_energy_thresh<0.d0) &
@@ -928,9 +898,11 @@ SUBROUTINE READ_input()
   lssolver%kspmethd       = kspmethd
   lssolver%pctype         = pctype
   lssolver%petsc_factor_solver = TRIM(petsc_factor_solver)
+  lssolver%coo_assembly   = sollib == 3 .AND. coo_assembly
   lssolver%gmresres       = gmresres
   lssolver%mglevels       = mglevels
   lssolver%mgtypeform     = mgtypeform
+  lssolver%mgcycletype    = mgcycletype
   lssolver%itmax          = itmax
   lssolver%itrace         = itrace
   lssolver%rest           = rest
@@ -1095,8 +1067,8 @@ SUBROUTINE READ_input()
      PRINT *, '                - neutral-pressure Ti suppression:                     ', phys%neutralp_ti_supp
      PRINT *, '                - neutral flux limiter mode:                           ', &
           TRIM(phys%neutral_flux_limiter_mode)
-     PRINT *, '                - neutral flux limiter 2D diagnostics:                 ', &
-          switch%neutral_flux_limiter_save_2d
+     PRINT *, '                - neutral flux limiter nodal diagnostics:               ', &
+          switch%neutral_flux_limiter_save_diagnostics
      PRINT *, '                - balance diagnostics mode:                            ', &
           TRIM(balance_diagnostics_mode_name(balance_diagnostics_mode_id))
      PRINT *, '                - neutral flux limiter Tn source:                      ', &
@@ -1131,7 +1103,6 @@ SUBROUTINE READ_input()
            PRINT *, '                  impurity entry ', i, ': ', TRIM(phys%impurity_names(i)), phys%impurity_concentrations(i)
         END DO
      END IF
-     PRINT *, '                - import 1D diffusion profile:                       ', switch%import_diffusion_1D
      PRINT *, '                - perpendicular neutral diffusion:                   ', switch%neutral_perpendicular_diffusion
      PRINT *, '                - neutral wall sources in element volumes:           ', switch%neutral_wall_sources_in_elements
      IF (switch%ME) THEN
@@ -1180,6 +1151,7 @@ SUBROUTINE READ_input()
      PRINT *, '                - saveNR_debug:                                       ', saveNR_debug
      PRINT *, '                - transport_1d:                          ', transport_1d
      PRINT *, '                - transport_model_path:                  ', TRIM(ADJUSTL(input%transport_model_path))
+     PRINT *, '                - transport_model:                       ', TRIM(transport_model_input%transport_model)
      PRINT *, '                - rho_core (transport model):            ', transport_model_input%rho_core
      PRINT *, '                - rho_edge (transport model):            ', transport_model_input%rho_edge
      PRINT *, '                - rho_diffusion_model_max (transport model):       ', transport_model_input%rho_diffusion_model_max
@@ -1284,6 +1256,7 @@ SUBROUTINE READ_input()
         PRINT *, '                - Restart:                                          ', lssolver%rest
      ELSEIF (lssolver%sollib == 3) THEN
         PRINT *, '                - Library used for the linear system:   PETSc      '
+        PRINT *, '                - COO matrix assembly:                              ', lssolver%coo_assembly
         PRINT *, '                - Iterative method:                                 ', lssolver%kspmethd
         PRINT *, '                - Preconditioner:                                   ', lssolver%pctype
         IF (LEN_TRIM(lssolver%petsc_factor_solver) > 0) THEN
@@ -1298,6 +1271,7 @@ SUBROUTINE READ_input()
         PRINT *, '                - Gmres restart value                               ', lssolver%gmresres
         PRINT *, '                - Display convergence at each iteration             ', lssolver%kspitrace
         PRINT *, '                - MultiGrid (MG) levels                             ', lssolver%mglevels
+        PRINT *, '                - MultiGrid (MG) cycle type                         ', lssolver%mgcycletype
         PRINT *, '                - MultiGrid (MG) type form                          ', lssolver%mgtypeform
      ENDIF
 
@@ -1305,6 +1279,8 @@ SUBROUTINE READ_input()
   END IF
 
 CONTAINS
+
+#include "namelist_defaults.inc"
 
   SUBROUTINE configure_time_input()
     SELECT CASE (time_mode)
@@ -1408,6 +1384,196 @@ CONTAINS
 
 END SUBROUTINE READ_input
 
+SUBROUTINE read_optional_groups(unit, bcflags)
+  USE globals, ONLY: phys, input, bc_dirichlet_weak_form, Prescribed_state, Gaussian_source
+  USE MPI_OMP, ONLY: MPIvar
+  USE solver_status, ONLY: finite_solver_values
+  INTEGER, INTENT(IN) :: unit, bcflags(:)
+  REAL*8, PARAMETER :: unset = -HUGE(0.d0)
+  REAL*8 :: density, parallel_velocity, ion_temperature, electron_temperature
+  REAL*8 :: neutral_density, neutral_parallel_flux, k, flux_gaussian_width
+  INTEGER :: i, ios, boundary_tag
+  CHARACTER(1024) :: line
+  CHARACTER(32) :: group_name
+  CHARACTER(256) :: message
+  NAMELIST /INITIAL_STATE_LST/ density, parallel_velocity, ion_temperature, electron_temperature, &
+       neutral_density, neutral_parallel_flux, k, flux_gaussian_width
+  NAMELIST /BOUNDARY_STATE_LST/ boundary_tag, density, parallel_velocity, ion_temperature, electron_temperature, &
+       neutral_density, neutral_parallel_flux, k
+
+  phys%initial_state = Prescribed_state()
+  phys%initial_flux_gaussian_width = 0.d0
+  phys%weak_boundary_state = Prescribed_state()
+  IF (ALLOCATED(input%gaussian_sources)) DEALLOCATE(input%gaussian_sources)
+  ! Locate optional groups independently of the required namelist order.
+  ! Reading the header first distinguishes a missing group from a truncated one.
+  REWIND (unit)
+  DO
+     READ (unit, '(A)', IOSTAT=ios, IOMSG=message) line
+     IF (IS_IOSTAT_END(ios)) EXIT
+     IF (ios /= 0) CALL state_input_error('param.txt', message)
+     i = VERIFY(line, ' '//ACHAR(9))
+     IF (i == 0) CYCLE
+     IF (line(i:i) /= '&' .AND. line(i:i) /= '$') CYCLE
+     line = line(i+1:)
+     i = SCAN(line, ' /!'//ACHAR(9))
+     IF (i == 0) CYCLE
+     group_name = line(:i-1)
+     DO i = 1, LEN_TRIM(group_name)
+        ios = IACHAR(group_name(i:i))
+        IF (ios >= IACHAR('a') .AND. ios <= IACHAR('z')) group_name(i:i) = ACHAR(ios - 32)
+     END DO
+     density = unset
+     parallel_velocity = unset
+     ion_temperature = unset
+     electron_temperature = unset
+     neutral_density = unset
+     neutral_parallel_flux = unset
+     k = unset
+     SELECT CASE (group_name)
+     CASE ('GAUSSIAN_SOURCE_LST')
+        BACKSPACE (unit)
+        CALL read_gaussian_source()
+     CASE ('INITIAL_STATE_LST')
+        IF (phys%initial_state%active) CALL state_input_error(group_name, 'duplicate group')
+        flux_gaussian_width = 0.d0
+        BACKSPACE (unit)
+        READ (unit, NML=INITIAL_STATE_LST, IOSTAT=ios, IOMSG=message)
+        IF (ios /= 0) CALL state_input_error(group_name, message)
+        IF (.NOT. finite_solver_values([flux_gaussian_width])) &
+             CALL state_input_error(group_name, 'flux_gaussian_width must be finite')
+        IF (flux_gaussian_width < 0.d0) &
+             CALL state_input_error(group_name, 'flux_gaussian_width must be nonnegative')
+        phys%initial_flux_gaussian_width = flux_gaussian_width
+        CALL set_prescribed_state(phys%initial_state)
+     CASE ('BOUNDARY_STATE_LST')
+        boundary_tag = 0
+        BACKSPACE (unit)
+        READ (unit, NML=BOUNDARY_STATE_LST, IOSTAT=ios, IOMSG=message)
+        IF (ios /= 0) CALL state_input_error(group_name, message)
+        IF (boundary_tag < 1 .OR. boundary_tag > SIZE(bcflags)) &
+             CALL state_input_error(group_name, 'boundary_tag must index bcflags')
+        IF (bcflags(boundary_tag) /= bc_dirichlet_weak_form) &
+             CALL state_input_error(group_name, 'boundary_tag must select a weak Dirichlet boundary (bcflags = 2)')
+        IF (phys%weak_boundary_state(boundary_tag)%active) &
+             CALL state_input_error(group_name, 'duplicate boundary_tag')
+        CALL set_prescribed_state(phys%weak_boundary_state(boundary_tag))
+     END SELECT
+  END DO
+
+CONTAINS
+
+  SUBROUTINE read_gaussian_source()
+    REAL*8 :: dr, dz, sigmar, sigmaz, particle_rate, parallel_force, ion_power, electron_power
+    REAL*8 :: neutral_particle_rate, neutral_parallel_force, r_center, z_center
+    TYPE(Gaussian_source) :: source
+    NAMELIST /GAUSSIAN_SOURCE_LST/ dr, dz, r_center, z_center, sigmar, sigmaz, particle_rate, parallel_force, &
+         ion_power, electron_power, neutral_particle_rate, neutral_parallel_force
+
+    dr = unset
+    dz = unset
+    r_center = unset
+    z_center = unset
+    sigmar = 0.d0
+    sigmaz = 0.d0
+    particle_rate = 0.d0
+    parallel_force = 0.d0
+    ion_power = 0.d0
+    electron_power = 0.d0
+    neutral_particle_rate = 0.d0
+    neutral_parallel_force = 0.d0
+    READ (unit, NML=GAUSSIAN_SOURCE_LST, IOSTAT=ios, IOMSG=message)
+    IF (ios /= 0) CALL state_input_error(group_name, message)
+    IF (.NOT. finite_solver_values([dr,dz,r_center,z_center,sigmar,sigmaz,particle_rate,parallel_force,ion_power, &
+         electron_power,neutral_particle_rate,neutral_parallel_force])) &
+         CALL state_input_error(group_name, 'all source parameters must be finite')
+    IF (MIN(particle_rate,neutral_particle_rate,ion_power,electron_power) < 0.d0) &
+         CALL state_input_error(group_name, 'particle rates and powers must be nonnegative')
+    IF (ALL([particle_rate,parallel_force,ion_power,electron_power,neutral_particle_rate, &
+         neutral_parallel_force] == 0.d0)) RETURN
+    IF (r_center /= unset .OR. z_center /= unset) THEN
+       IF (r_center == unset .OR. z_center == unset) &
+            CALL state_input_error(group_name, 'specify both r_center and z_center [m]')
+       IF (dr /= unset .OR. dz /= unset) &
+            CALL state_input_error(group_name, 'use either r_center and z_center or dr and dz')
+       IF (r_center <= 0.d0) CALL state_input_error(group_name, 'positive r_center required [m]')
+    ELSE
+       r_center = 0.d0
+       z_center = 0.d0
+    ENDIF
+    IF (dr == unset) dr = 0.d0
+    IF (dz == unset) dz = 0.d0
+    IF (MIN(sigmar,sigmaz) <= 0.d0) CALL state_input_error(group_name, 'positive sigmar and sigmaz required [m]')
+#ifndef NGAMMA
+    CALL state_input_error(group_name, 'requires plasma equations')
+#endif
+#ifndef TEMPERATURE
+    IF (ion_power /= 0.d0 .OR. electron_power /= 0.d0) &
+         CALL state_input_error(group_name, 'ion_power and electron_power require energy equations')
+#endif
+#ifndef NEUTRAL
+    IF (neutral_particle_rate /= 0.d0) CALL state_input_error(group_name, 'neutral_particle_rate requires neutral density')
+#endif
+#ifndef NEUTRALGAMMA
+    IF (neutral_parallel_force /= 0.d0) CALL state_input_error(group_name, 'neutral_parallel_force requires neutral momentum')
+#endif
+    source = Gaussian_source(dr=dr, dz=dz, r_center=r_center, z_center=z_center, sigmar=sigmar, sigmaz=sigmaz, &
+         particle_rate=particle_rate, parallel_force=parallel_force, ion_power=ion_power, electron_power=electron_power, &
+         neutral_particle_rate=neutral_particle_rate, neutral_parallel_force=neutral_parallel_force)
+    IF (.NOT. ALLOCATED(input%gaussian_sources)) ALLOCATE(input%gaussian_sources(0))
+    input%gaussian_sources = [input%gaussian_sources,source]
+  END SUBROUTINE read_gaussian_source
+
+  SUBROUTINE set_prescribed_state(state)
+    TYPE(Prescribed_state), INTENT(OUT) :: state
+
+    IF (.NOT. finite_solver_values([density, parallel_velocity, ion_temperature, electron_temperature, &
+                                    neutral_density, neutral_parallel_flux, k])) &
+         CALL state_input_error(group_name, 'state values must be finite')
+    IF (density /= unset .AND. density <= 0.d0) CALL state_input_error(group_name, 'density must be positive [m^-3]')
+    IF (ion_temperature /= unset .AND. ion_temperature <= 0.d0) &
+         CALL state_input_error(group_name, 'ion_temperature must be positive [eV]')
+    IF (electron_temperature /= unset .AND. electron_temperature <= 0.d0) &
+         CALL state_input_error(group_name, 'electron_temperature must be positive [eV]')
+#ifndef TEMPERATURE
+    IF (ion_temperature /= unset .OR. electron_temperature /= unset) &
+         CALL state_input_error(group_name, 'ion_temperature and electron_temperature require a thermal model')
+#endif
+#ifdef NEUTRAL
+    IF (neutral_density /= unset .AND. neutral_density < 0.d0) &
+         CALL state_input_error(group_name, 'neutral_density must be nonnegative [m^-3]')
+#else
+    IF (neutral_density /= unset) CALL state_input_error(group_name, 'neutral_density requires a neutral density equation')
+#endif
+#ifdef NEUTRALGAMMA
+    IF (neutral_density == 0.d0) &
+         CALL state_input_error(group_name, 'neutral_density must be positive with a neutral momentum equation')
+#else
+    IF (neutral_parallel_flux /= unset) &
+         CALL state_input_error(group_name, 'neutral_parallel_flux requires a neutral momentum equation')
+#endif
+#ifdef KEQUATION
+    IF (k /= unset .AND. k < 0.d0) CALL state_input_error(group_name, 'k must be nonnegative [m^2/s^2]')
+#else
+    IF (k /= unset) CALL state_input_error(group_name, 'k requires a turbulent energy equation')
+#endif
+    state%active = .TRUE.
+    IF (density /= unset) state%density = density
+    IF (parallel_velocity /= unset) state%parallel_velocity = parallel_velocity
+    IF (ion_temperature /= unset) state%ion_temperature = ion_temperature
+    IF (electron_temperature /= unset) state%electron_temperature = electron_temperature
+    IF (neutral_density /= unset) state%neutral_density = neutral_density
+    IF (neutral_parallel_flux /= unset) state%neutral_parallel_flux = neutral_parallel_flux
+    IF (k /= unset) state%k = k
+  END SUBROUTINE set_prescribed_state
+
+  SUBROUTINE state_input_error(group, detail)
+    CHARACTER(LEN=*), INTENT(IN) :: group, detail
+    IF (MPIvar%glob_id == 0) WRITE (6, '(3A)') TRIM(group), ' - ', TRIM(detail)
+    STOP 1
+  END SUBROUTINE state_input_error
+END SUBROUTINE read_optional_groups
+
 SUBROUTINE read_transport_model_input()
   USE transport_models_1d_config, ONLY: tm1d_validate_relaxation, transport_model_config_t, tm1d_config_apply
   USE globals
@@ -1424,7 +1590,10 @@ SUBROUTINE read_transport_model_input()
   REAL*8 :: far_sol_min_phys(4), far_sol_start, far_sol_width, far_sol_pfr_scale
   TYPE(transport_model_config_t) :: checked_config
   CHARACTER(LEN=32) :: transport_region_policy
-  NAMELIST /TRANSPORT_MODEL_1D_LST/ transport_1d_relaxation, rho_core, rho_edge, rho_diffusion_model_max, &
+  CHARACTER(LEN=32) :: transport_model, profile_operation
+  CHARACTER(LEN=1000) :: profile_path
+  NAMELIST /TRANSPORT_MODEL_1D_LST/ transport_model, profile_path, profile_operation, &
+       transport_1d_relaxation, rho_core, rho_edge, rho_diffusion_model_max, &
        transport_region_policy, c_bohm_i, c_gyrobohm_i, c_bohm_e, c_gyrobohm_e, &
        c_bohm_n, c_bohm_n_rho_slope, prandtl, pinch_model, pinch_equations, c_pinch, nu_th, &
        vpinch_const_phys, &
@@ -1433,6 +1602,10 @@ SUBROUTINE read_transport_model_input()
        diff_ee_min_phys, band_equations, band_diff_phys, band_center, band_width, band_transition_width, &
        diffusion_coordinate, far_sol_min_phys, far_sol_start, far_sol_width, far_sol_pfr_scale
 
+  transport_model_input = Transport_model_input_type()
+  transport_model = transport_model_input%transport_model
+  profile_operation = transport_model_input%profile_operation
+  profile_path = transport_model_input%profile_path
   transport_1d_relaxation = transport_model_input%transport_1d_relaxation
   band_equations = transport_model_input%band_equations
   diffusion_coordinate = transport_model_input%diffusion_coordinate
@@ -1484,6 +1657,22 @@ SUBROUTINE read_transport_model_input()
      IF (MPIvar%glob_id == 0) WRITE(6,*) 'Error: could not read TRANSPORT_MODEL_1D_LST from file: ', TRIM(ADJUSTL(input%transport_model_path))
      ERROR STOP 'Invalid TRANSPORT_MODEL_1D_LST'
   END IF
+
+  SELECT CASE (transport_model)
+  CASE ('bohm_gyrobohm')
+     IF (profile_path /= '' .OR. profile_operation /= 'replace') &
+          ERROR STOP 'Profile settings require transport_model=prescribed'
+  CASE ('prescribed')
+     IF (profile_path == '') ERROR STOP 'Prescribed transport requires profile_path'
+     IF (profile_operation /= 'replace' .AND. profile_operation /= 'add') &
+          ERROR STOP 'profile_operation must be replace or add'
+     pinch_equations = 0
+  CASE DEFAULT
+     ERROR STOP 'transport_model must be bohm_gyrobohm or prescribed'
+  END SELECT
+  transport_model_input%transport_model = transport_model
+  transport_model_input%profile_path = ADJUSTL(profile_path)
+  transport_model_input%profile_operation = profile_operation
 
   IF (ANY(pinch_equations < 0) .OR. ANY(pinch_equations > 4)) &
        ERROR STOP 'pinch_equations entries must be in [0,4] (0 means unused)'

@@ -82,7 +82,7 @@ PROGRAM test_transport_relaxation
   CALL relaxed%set_config(transport_1d_relaxation=.5d0)
   IF(relaxed%profile_history_ready)ERROR STOP 'Changed alpha must reset history'
   CALL relaxed%update_from_flux_surfaces(fs)
-  CALL relaxed%set_config(transport_region_policy='core_only')
+  CALL relaxed%set_config(transport_region_policy='core_and_main_sol')
   IF(relaxed%profile_history_ready)ERROR STOP 'Changed region policy must reset history'
   CALL relaxed%update_from_flux_surfaces(fs)
 

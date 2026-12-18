@@ -1,24 +1,24 @@
 # Solver flow
 
-This is the main `MHDG` driver flow. A Newton iteration changes the solution
-at one fixed time endpoint; it does not advance physical time. The complete
-iterate consists of element states $U$, gradients $Q$, and face traces
+Each Newton iteration updates the plasma at a fixed time. Physical time
+advances only when the solver accepts the step. The iterate consists of
+element states $U$, gradients $Q$ and face traces
 $\widehat U$.
 
 ```mermaid
 flowchart TD
-    A[Read inputs; load mesh and initial or restart state]
+    A[Read inputs and load the mesh and plasma]
     B[Prepare fields, sources, parallel data and mesh matrices]
     C[Prepare next time-step trial and time-dependent inputs]
     D[Assemble element equations and boundary conditions at current iterate]
     E[Optional residual evaluation and reporting]
-    F{Residual stopping satisfied; state allowed?}
-    G[Eliminate element unknowns; assemble and solve global trace system]
-    H[Reconstruct element states and gradients; damp complete update]
-    I{Update stopping satisfied; state allowed?}
+    F{Residual and state checks passed?}
+    G[Eliminate element unknowns and solve the trace system]
+    H[Reconstruct and damp the full update]
+    I{Update and state checks passed?}
     J[Continue Newton or invoke configured recovery]
     K[Accept nonlinear solution]
-    L[Record time-change measure; output; update solution history]
+    L[Measure the time change, save output and update history]
     M{Run complete?}
     N[Save final solution and release resources]
     A --> B --> C --> D --> E --> F
@@ -27,7 +27,7 @@ flowchart TD
     I -- Yes --> K
     I -- No --> J
     J -- Continue or recover --> D
-    J -- Retry physical step after rollback --> C
+    J -- Retry step after rollback --> C
     K --> L --> M
     M -- No --> C
     M -- Yes --> N

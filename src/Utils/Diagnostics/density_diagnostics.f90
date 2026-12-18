@@ -1,4 +1,4 @@
-! Optional chord reporting alongside balance diagnostics; feedback is unchanged.
+! Chord sampling for optional 2D diagnostics and fixed-angle 3D feedback.
 MODULE density_diagnostics_module
   USE globals
   USE MPI_OMP
@@ -8,8 +8,11 @@ MODULE density_diagnostics_module
   USE HDF5_io_module
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: measure_density_chord, report_density_diagnostics, save_density_diagnostics
+  PUBLIC :: diagnostic_chord, measure_density_chord, report_density_diagnostics, save_density_diagnostics
   PUBLIC :: reset_density_diagnostics, density_diagnostics_available
+#ifdef TOR3D
+  PUBLIC :: measure_feedback_chord_3d
+#endif
   INTEGER, PARAMETER :: density_samples = 1000, no_owner = HUGE(1)
   REAL*8, PARAMETER :: intersection_tolerance = 1.d-12
   TYPE :: density_snapshot_type
@@ -35,6 +38,13 @@ CONTAINS
     STOP 1
   END SUBROUTINE density_error
 
+  ! An omitted diagnostic chord follows the global mesh bounds, including after remeshing.
+  FUNCTION diagnostic_chord() RESULT(chord)
+    REAL*8 :: chord(4)
+    chord = input%density_chord
+    IF (ALL(chord == 0.d0)) chord = [Mesh%xmin, 0.d0, Mesh%xmax, 0.d0]*phys%lscale
+  END FUNCTION diagnostic_chord
+
   ! Geometric lengths; full integral uses the feedback's sampling convention.
   SUBROUTINE measure_density_chord(chord, full, mesh_length, lcfs_length)
     REAL*8, INTENT(IN) :: chord(4) ! physical metres: R1,Z1,R2,Z2
@@ -42,6 +52,18 @@ CONTAINS
     REAL*8, ALLOCATABLE :: points(:,:), segment_lengths(:), values(:)
     INTEGER, ALLOCATABLE :: owners(:), elements(:), connectivity(:,:)
     REAL*8 :: chord_length
+
+    CALL owned_chord_mesh(elements,connectivity)
+    CALL build_chord_points(chord,connectivity,points,segment_lengths,chord_length)
+    CALL sample_owned_density(points,elements,connectivity,owners,values)
+    CALL measure_chord_lengths(points(:,density_samples+1:),segment_lengths, &
+         owners(density_samples+1:),chord_length,mesh_length,lcfs_length)
+    full = integrate_line_samples(points(1,:density_samples),points(2,:density_samples), &
+         values,owners(:density_samples) /= no_owner)*simpar%refval_density
+  END SUBROUTINE measure_density_chord
+
+  SUBROUTINE owned_chord_mesh(elements,connectivity)
+    INTEGER, ALLOCATABLE, INTENT(OUT) :: elements(:),connectivity(:,:)
     INTEGER :: i
 
     ALLOCATE(elements(Mesh%Nelems))
@@ -50,13 +72,53 @@ CONTAINS
     elements = PACK(elements,Mesh%ghostElems == 0)
 #endif
     connectivity = Mesh%T(elements,:)
-    CALL build_chord_points(chord,connectivity,points,segment_lengths,chord_length)
-    CALL sample_owned_density(points,elements,connectivity,owners,values)
-    CALL measure_chord_lengths(points(:,density_samples+1:),segment_lengths, &
-         owners(density_samples+1:),chord_length,mesh_length,lcfs_length)
-    full = integrate_line_samples(points(1,:density_samples),points(2,:density_samples), &
-         values,owners(:density_samples) /= no_owner)*simpar%refval_density
-  END SUBROUTINE measure_density_chord
+  END SUBROUTINE owned_chord_mesh
+
+  SUBROUTINE density_points(chord,points)
+    REAL*8, INTENT(IN) :: chord(4)
+    REAL*8, INTENT(OUT) :: points(2,density_samples)
+    INTEGER :: i
+    DO i = 1,density_samples
+       points(:,i) = (chord(1:2)+(chord(3:4)-chord(1:2))/density_samples*(i-1))/phys%lscale
+    ENDDO
+  END SUBROUTINE density_points
+
+#ifdef TOR3D
+  SUBROUTINE measure_feedback_chord_3d(chord,phi,full)
+    REAL*8, INTENT(IN) :: chord(4),phi ! R1,Z1,R2,Z2 [m], phi [rad]
+    REAL*8, INTENT(OUT) :: full
+    REAL*8 :: points(2,density_samples)
+    REAL*8, ALLOCATABLE :: values(:)
+    INTEGER, ALLOCATABLE :: owners(:),elements(:),connectivity(:,:)
+
+    CALL owned_chord_mesh(elements,connectivity)
+    CALL density_points(chord,points)
+    CALL sample_owned_density(points,elements,connectivity,owners,values,phi)
+    full = integrate_line_samples(points(1,:),points(2,:),values,owners /= no_owner)*simpar%refval_density
+  END SUBROUTINE measure_feedback_chord_3d
+
+  ! Evaluate the elemental Lagrange basis at the requested periodic angle.
+  ! At a sector boundary use the element starting there, including at phi=0.
+  SUBROUTINE chord_toroidal_weights(phi,sector,weights)
+    REAL*8, INTENT(IN) :: phi
+    INTEGER, INTENT(OUT) :: sector
+    REAL*8, INTENT(OUT) :: weights(:)
+    INTEGER :: i,j
+    REAL*8 :: position,xi
+
+    position = MODULO(phi,numer%tmax)/numer%tmax*numer%ntor
+    IF (ABS(position-ANINT(position)) <= 8.d0*EPSILON(position)*numer%ntor) position = ANINT(position)
+    sector = 1+MOD(FLOOR(position),numer%ntor)
+    xi = 2.d0*(position-FLOOR(position))-1.d0
+    weights = 1.d0
+    DO i = 1,SIZE(weights)
+       DO j = 1,SIZE(weights)
+          IF (i == j) CYCLE
+          weights(i) = weights(i)*(xi-refElTor%coord1d(j))/(refElTor%coord1d(i)-refElTor%coord1d(j))
+       ENDDO
+    ENDDO
+  END SUBROUTINE chord_toroidal_weights
+#endif
 
   ! Density quadrature points followed by midpoints of geometric intervals.
   SUBROUTINE build_chord_points(chord,connectivity,points,segment_lengths,chord_length)
@@ -77,9 +139,7 @@ CONTAINS
     CALL collect_chord_cuts(origin,direction,connectivity,cuts)
     segments = COUNT(cuts(2:)-cuts(:SIZE(cuts)-1) > intersection_tolerance)
     ALLOCATE(points(2,density_samples+segments),segment_lengths(segments))
-    DO i = 1,density_samples
-       points(:,i) = (chord(1:2)+(chord(3:4)-chord(1:2))/density_samples*(i-1))/phys%lscale
-    ENDDO
+    CALL density_points(chord,points(:,:density_samples))
     j = 0
     DO i = 1,SIZE(cuts)-1
        IF (cuts(i+1)-cuts(i) <= intersection_tolerance) CYCLE
@@ -157,7 +217,8 @@ CONTAINS
   END SUBROUTINE collect_chord_cuts
 
   ! Owned elements only; shared-edge samples get one rank owner.
-  SUBROUTINE sample_owned_density(points,elements,connectivity,owners,values)
+  SUBROUTINE sample_owned_density(points,elements,connectivity,owners,values,phi)
+    REAL*8, OPTIONAL, INTENT(IN) :: phi
     REAL*8, INTENT(IN) :: points(:,:)
     INTEGER, INTENT(IN) :: elements(:),connectivity(:,:)
     INTEGER, ALLOCATABLE, INTENT(OUT) :: owners(:)
@@ -166,6 +227,15 @@ CONTAINS
     LOGICAL :: inside
 #ifdef PARALL
     INTEGER :: ierr
+#endif
+#ifdef TOR3D
+    REAL*8 :: weights(refElTor%Nnodes1d)
+    REAL*8, POINTER :: u(:,:,:,:,:)
+    INTEGER :: sector
+
+    IF (.NOT. PRESENT(phi)) CALL density_error('3D density sampling requires phi')
+    CALL chord_toroidal_weights(phi,sector,weights)
+    u(1:phys%Neq,1:refElPol%Nnodes2D,1:refElTor%Nnodes1d,1:Mesh%Nelems,1:numer%ntor) => sol%u
 #endif
     ALLOCATE(owners(SIZE(points,2)),values(density_samples))
     owners = no_owner
@@ -178,7 +248,14 @@ CONTAINS
        element = elements(local_element)
        node = nodesearch(points(1,i),points(2,i),refElPol%Nnodes2D, &
                         Mesh%X(Mesh%T(element,:),1),Mesh%X(Mesh%T(element,:),2))
+#ifdef TOR3D
+       values(i) = DOT_PRODUCT(weights,u(1,node,:,element,sector))
+#ifndef TEMPERATURE
+       IF (switch%logrho) values(i) = EXP(values(i))
+#endif
+#else
        values(i) = sol%u(((element-1)*refElPol%Nnodes2D+node-1)*phys%Neq+1)
+#endif
     ENDDO
 #ifdef PARALL
     CALL MPI_ALLREDUCE(MPI_IN_PLACE,owners,SIZE(owners),MPI_INTEGER,MPI_MIN,MPI_COMM_WORLD,ierr)
@@ -211,7 +288,7 @@ CONTAINS
   ! is intentionally not recomputed from the later HDF5 solution fields.
   SUBROUTINE report_density_diagnostics()
     IF (.NOT. utils%line_integrated_density_diagnostics) RETURN
-    snapshot%chord = input%density_chord
+    snapshot%chord = diagnostic_chord()
     CALL measure_density_chord(snapshot%chord,snapshot%full_integral,snapshot%mesh_length,snapshot%lcfs_length)
     snapshot%measurement_time = time%t*simpar%refval_time
     density_diagnostics_available = .TRUE.

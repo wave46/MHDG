@@ -260,6 +260,15 @@
       "propertyNames": {
         "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
       },
+      "properties": {
+        "gradient_fields": {
+          "type": ["integer", "array"],
+          "minimum": 1,
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "integer", "minimum": 1}
+        }
+      },
       "additionalProperties": {
         "type": [
           "boolean",

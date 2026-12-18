@@ -25,6 +25,10 @@ SUBROUTINE adimensionalization()
   REAL*8, PARAMETER :: e = 1.60217662e-19    ! Electron charge [C]
   REAL*8, PARAMETER :: kB = 1.38064852e-23   ! Boltzmann constant [m^2*kg*s^-2*K^-1]
   REAL*8, PARAMETER :: eps0 = 8.85e-12       ! Permittivity of free space [F/m]
+#ifdef TEMPERATURE
+  ! Parallel resistivity [ohm m] at Te = 1 eV and Zeff = 1.
+  REAL*8, PARAMETER :: eta_1ev = 0.51d0*SQRT(me*e)*coulomb_logarithm/(3.d0*(2.d0*pi)**1.5d0*eps0**2)
+#endif
 
   ! Reference values
   REAL*8, PARAMETER :: L0 = 1.901e-3         ! Length scale [m]
@@ -47,6 +51,7 @@ SUBROUTINE adimensionalization()
 
   ! Other reals
   REAL*8           :: k_star, coef, tau_ie
+  INTEGER :: tag
 
   ! Set the reference temperature to the background one
 #ifdef TEMPERATURE
@@ -102,8 +107,10 @@ SUBROUTINE adimensionalization()
   phys%c1 = 1.
   phys%c2 = 1.
   phys%dexbcoef = 1.
+  ! Retain the old metadata value for unscaled tests and isothermal models.
+  phys%Pohmic = 4.8d-14
 
-
+  IF (ALLOCATED(phys%gaussian_sources)) DEALLOCATE(phys%gaussian_sources)
   IF (switch%testcase < 10) THEN
      IF (MPIvar%glob_id .EQ. 0) THEN
       WRITE (6, *) "No adimensionalization needed"
@@ -171,11 +178,35 @@ SUBROUTINE adimensionalization()
   phys%k_max = phys%k_max/u0**2
 #endif
   ! additional heating coefficients
+#ifdef TEMPERATURE
+  ! Jtor stays in A/m^2. Normalize eta*Jtor^2 by the energy source scale
+  ! n0*mi*u0^2/t0. The source applies Zeff and (Te/Tev)^(-3/2) locally.
+  phys%Pohmic = eta_1ev*t0/(n0*mi*u0**2*Tev**1.5d0)
+#endif
   phys%heating_power = phys%heating_power*t0/n0/mi/u0**2/L0**3
   phys%heating_dr    = phys%heating_dr/L0
   phys%heating_dz    = phys%heating_dz/L0
   phys%heating_sigmar    = phys%heating_sigmar/L0
   phys%heating_sigmaz    = phys%heating_sigmaz/L0
+
+  ! Convert nominal full-torus strengths and 1/e widths once.
+  IF (ALLOCATED(input%gaussian_sources)) THEN
+     phys%gaussian_sources = input%gaussian_sources
+     ASSOCIATE (s => phys%gaussian_sources)
+       s%dr = s%dr/L0
+       s%dz = s%dz/L0
+       s%r_center = s%r_center/L0
+       s%z_center = s%z_center/L0
+       s%sigmar = s%sigmar/L0
+       s%sigmaz = s%sigmaz/L0
+       s%particle_rate = s%particle_rate*t0/(n0*L0**3)
+       s%neutral_particle_rate = s%neutral_particle_rate*t0/(n0*L0**3)
+       s%parallel_force = s%parallel_force*t0/(mi*u0*n0*L0**3)
+       s%neutral_parallel_force = s%neutral_parallel_force*t0/(mi*u0*n0*L0**3)
+       s%ion_power = s%ion_power*t0/(mi*u0**2*n0*L0**3)
+       s%electron_power = s%electron_power*t0/(mi*u0**2*n0*L0**3)
+     END ASSOCIATE
+  ENDIF
 
   ! Curvature drift coefficient
   phys%dfcoef = 2*Tev*t0/(L0**2*B0)
@@ -225,6 +256,11 @@ SUBROUTINE adimensionalization()
 #endif
   simpar%refval_specenergydens_dimensions = 'm^-1*s^-2'
 
+  CALL normalize_prescribed_state(phys%initial_state)
+  DO tag = 1, SIZE(phys%weak_boundary_state)
+     CALL normalize_prescribed_state(phys%weak_boundary_state(tag))
+  END DO
+
   IF (time%units == 'seconds') THEN
      time%dt0 = time%dt0/t0
      time%dt_min = time%dt_min/t0
@@ -233,6 +269,39 @@ SUBROUTINE adimensionalization()
      time%t_final = time%t_final/t0
   ENDIF
 
+CONTAINS
+
+  SUBROUTINE normalize_prescribed_state(state)
+    TYPE(Prescribed_state), INTENT(INOUT) :: state
+    IF (.NOT. state%active) RETURN
+    IF (state%density == 0.d0) state%density = n0
+    state%density = state%density/n0
+    state%parallel_velocity = state%parallel_velocity/u0
+#ifdef TEMPERATURE
+    ! The legacy constant state uses specific energies of 18 at zero flow.
+    IF (state%ion_temperature == 0.d0) state%ion_temperature = 12.d0*Tev/phys%Mref
+    IF (state%electron_temperature == 0.d0) state%electron_temperature = 12.d0*Tev/phys%Mref
+    state%ion_temperature = state%ion_temperature/Tev
+    state%electron_temperature = state%electron_temperature/Tev
+#endif
+#ifdef NEUTRAL
+    IF (state%neutral_density < 0.d0) THEN
+#if defined(NEUTRALGAMMA) || (defined(TEMPERATURE) && !defined(TOR3D))
+       state%neutral_density = 1.d-8*n0
+#else
+       state%neutral_density = 0.d0
+#endif
+    ENDIF
+    state%neutral_density = state%neutral_density/n0
+#endif
+#ifdef NEUTRALGAMMA
+    state%neutral_parallel_flux = state%neutral_parallel_flux/(n0*u0)
+#endif
+#ifdef KEQUATION
+    IF (state%k < 0.d0) state%k = 1.8d-5*u0**2
+    state%k = state%k/u0**2
+#endif
+  END SUBROUTINE normalize_prescribed_state
 END SUBROUTINE adimensionalization
 
 END MODULE adimensionalization_module

@@ -57,7 +57,11 @@ PROGRAM test_neutral_wall_diagnostics
   gradient(1,1) = 0.5d0
   gradient(1,5) = (recycled_flux+puff-pump*state(5)-wall_flux)/2.d0
   CALL diagnostics%configure(mode)
+#ifdef TOR3D
+  CALL diagnostics%begin_assembly(1.d0,1.d0,1.d0,1.d0)
+#else
   CALL diagnostics%begin_assembly(1.d0,1.d0,1.d0/(2.d0*ACOS(-1.d0)),1.d0)
+#endif
   DO i = 1,2
      CALL diagnostics%initialize_accumulator(accumulator)
      CALL accumulator%accumulate_bc( &

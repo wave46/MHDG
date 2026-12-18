@@ -10,6 +10,17 @@
     "core_heat_conduction_mode": "phys_lst",
     "field_direction_from_element_flux": "input_lst",
     "div_adapt": "adapt_lst",
+    "align_mesh": "adapt_lst",
+    "alignment_max_stretch": "adapt_lst",
+    "gradient_spacing_ratio": "adapt_lst",
+    "gradient_fields": "adapt_lst",
+    "mesh_size_min": "adapt_lst",
+    "mesh_size_max": "adapt_lst",
+    "max_elements": "adapt_lst",
+    "max_boundary_repairs": "adapt_lst",
+    "projection_recovery_distance_ratio": "adapt_lst",
+    "repair_initial_mesh": "adapt_lst",
+    "limit_transfer": "adapt_lst",
     "max_divergence_refinements": "adapt_lst",
     "max_oscillation_refinements": "adapt_lst",
     "osc_tol": "adapt_lst",
@@ -21,6 +32,7 @@
     "neutral_wall_sources_in_elements": "switch_lst",
     "neutral_perpendicular_diffusion": "switch_lst",
     "neutral_flux_limiter_save_2d": "switch_lst",
+    "neutral_flux_limiter_save_diagnostics": "switch_lst",
     "neutral_flux_limiter_mode": "phys_lst",
     "neutral_flux_limiter_tn_source": "phys_lst",
     "neutral_flux_limiter_tn_eV": "phys_lst",
@@ -87,16 +99,38 @@
     ]
   },
   "workflows": {
-    "production_physics": {
+    "reference_settings": {
       "parameter_overrides": {
-        "stab": 2,
         "newton_formulation": "absolute",
         "newton_convergence": "update",
+        "newton_positivity_backtracking": false,
+        "newton_backtrack_min": 0.1,
         "balance_diagnostics_mode": "off",
         "residual_diagnostics_mode": "off",
+        "neutral_perpendicular_diffusion": false,
+        "neutral_flux_limiter_tn_eV": 0.0,
+        "evaluator": 0,
+        "align_mesh": false,
+        "alignment_max_stretch": 10.0,
+        "gradient_spacing_ratio": 0.0,
+        "mesh_size_min": 5e-5,
+        "max_elements": 0,
+        "max_boundary_repairs": 3,
+        "max_divergence_refinements": 4,
+        "max_oscillation_refinements": 10,
+        "projection_recovery_distance_ratio": 0.01,
+        "repair_initial_mesh": false,
+        "limit_transfer": false
+      }
+    },
+    "production_physics": {
+      "extends": "reference_settings",
+      "parameter_overrides": {
+        "stab": 2,
+        "Re_n_pump": 1.0,
+        "neutral_flux_limiter_mode": "off",
         "bohm_momentum_always_include_diffusion": false,
         "recycle_plasma_diffusion": false,
-        "evaluator": 0,
         "quant_ind": 1,
         "tol_est": 0.005,
         "osc_tol": -3.0,
@@ -145,11 +179,9 @@
       "parameter_overrides": {
         "adaptivity": true,
         "newton_positivity_backtracking": true,
-        "newton_backtrack_min": 0.1,
         "check_neutral_positivity": true,
         "div_adapt": true,
         "max_divergence_refinements": 2,
-        "max_oscillation_refinements": 10,
         "thr_ind": 1e-5
       },
       "adaptive_stages": ["time_init", "diffred"],
@@ -167,6 +199,50 @@
         "method": "fixed_hdf5",
         "profile": "cold_fixed_reference"
       }
+    },
+    "cold_3d_ngammatite": {
+      "extends": "reference_settings",
+      "model": "NGammaTiTe",
+      "parameter_overrides": {"bohm_momentum_always_include_diffusion": true},
+      "type": "staged_fixed_mesh",
+      "description": "Take one Newton update from a nonuniform axisymmetric 3D start",
+      "inputs": ["geometry", "equilibrium_magnetic_field"],
+      "mesh": "coarse_mesh",
+      "layout": "serial_omp1",
+      "stages": [{
+        "id": "single_update",
+        "parameters": "axisymmetric_3d_parameters",
+        "newton_check": "finite_only"
+      }],
+      "comparison": {"method": "fixed_hdf5", "profile": "race_step", "cross_layout_profile": "race_step"}
+    },
+    "cold_3d_ngamma": {
+      "extends": "cold_3d_ngammatite",
+      "model": "NGamma",
+      "description": "Take one Newton update on a short physical step from the isothermal 3D cold start",
+      "parameter_overrides": {"stab": 2, "steady": false, "dt0": 1e-4, "tNR": 2e-4}
+    },
+    "bootstrap_3d": {
+      "extends": "cold_3d_ngammatite",
+      "description": "Converge one implicit step from the diverted 3D Gaussian start",
+      "layout": "mpi4_omp4",
+      "outputs": ["bootstrap_3d_reference"],
+      "stages": [{
+        "id": "implicit_step",
+        "parameters": "axisymmetric_3d_parameters",
+        "newton_check": "solver_tolerance",
+        "parameter_overrides": {"steady": false, "nrp": 12, "tNR": 1e-8, "dumpnr_min": 1.0, "dumpnr_max": 1.0}
+      }],
+      "comparison": {"method": "fixed_hdf5", "profile": "feature_converged"}
+    },
+    "warm_3d": {
+      "extends": "bootstrap_3d",
+      "description": "Restart from the diverted 3D checkpoint and converge the next implicit step",
+      "restart": "bootstrap_3d_reference",
+      "reference": "warm_3d_reference",
+      "outputs": ["warm_3d_reference"],
+      "comparison": {"method": "fixed_hdf5", "profile": "warm_3d_converged"},
+      "parameter_overrides": {"readMeshFromSol": true}
     },
     "warm_restart": {
       "extends": "plasma_baseline",
@@ -200,7 +276,6 @@
       "parameter_overrides": {
         "transport_1d": true,
         "bohm_momentum_always_include_diffusion": false,
-        "newton_positivity_backtracking": false,
         "check_neutral_positivity": false
       }
     },
@@ -270,11 +345,9 @@
       "require_refinement": true,
       "reference": "adaptive_aligned_reference",
       "outputs": ["adaptive_aligned_reference"],
-      "parameter_namelists": {
-        "align_mesh": "adapt_lst", "gradient_spacing_ratio": "adapt_lst", "mesh_size_max": "adapt_lst"
-      },
       "parameter_overrides": {
         "adaptivity": true, "rest_adapt": true, "align_mesh": true,
+        "gradient_fields": [7, 8, 11],
         "newton_positivity_backtracking": true,
         "evaluator": 3, "gradient_spacing_ratio": 0.4, "mesh_size_max": 0.3,
         "shockcp_adapt": 0, "time_adapt": false, "NR_adapt": false,
@@ -307,9 +380,8 @@
       "parameter_overrides": {
         "neutral_wall_sources_in_elements": true,
         "neutralp_lambda": 0.0,
-        "neutral_perpendicular_diffusion": false,
-        "neutral_flux_limiter_mode": "off",
-        "neutral_flux_limiter_save_2d": false
+        "neutral_flux_limiter_save_2d": false,
+        "neutral_flux_limiter_save_diagnostics": false
       }
     },
     "neutral_branch": {
@@ -354,11 +426,11 @@
     },
     "neutral_wall_absorption": {
       "extends": "neutral_limiter_fixed",
-      "description": "Converge atomic wall absorption with inherited pump-wall recycling",
+      "description": "Converge atomic wall absorption with equal wall and pump recycling",
       "restart": "neutral_limiter_fixed_reference",
       "reference": "neutral_wall_absorption_reference",
       "outputs": ["neutral_wall_absorption_reference"],
-      "parameter_overrides": {"Re_n": 0.99}
+      "parameter_overrides": {"Re_n": 0.99, "Re_n_pump": 0.99}
     },
     "neutral_wall_absorption_pump": {
       "extends": "neutral_wall_absorption",

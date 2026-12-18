@@ -36,7 +36,7 @@ MODULE transport_models_1d_config
      REAL*8 :: rho_edge = rho_edge_default
      REAL*8 :: rho_core = rho_core_default
      REAL*8 :: rho_diffusion_model_max = 1.d0
-     INTEGER :: transport_region_policy = transport_region_legacy_all_regions
+     INTEGER :: transport_region_policy = transport_region_core_only
      INTEGER :: pinch_model = 1
      LOGICAL :: pinch_enabled(4) = [.TRUE., .FALSE., .FALSE., .FALSE.]
      REAL*8 :: c_pinch = 0.5d0
@@ -78,7 +78,7 @@ CONTAINS
     config%rho_edge = rho_edge_default
     config%rho_core = rho_core_default
     config%rho_diffusion_model_max = 1.d0
-    config%transport_region_policy = transport_region_legacy_all_regions
+    config%transport_region_policy = transport_region_core_only
     config%pinch_model = 1
     config%pinch_enabled = [.TRUE., .FALSE., .FALSE., .FALSE.]
     config%c_pinch = 0.5d0

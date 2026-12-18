@@ -112,7 +112,7 @@ CONTAINS
       !                                                        ueg = matmul(refElPol%N2D,ue)
 
       ! Analytical solution at Gauss points
-      CALL analytical_solution(iel,xy(:, 1), xy(:, 2), teg, uan)
+      CALL analytical_solution(xy(:, 1), xy(:, 2), teg, uan)
 
       ! Error in the Gauss points
       !                                                        err_g = ueg-uan

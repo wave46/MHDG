@@ -131,8 +131,9 @@ MODULE physics
   PRIVATE :: compute_conductive_fluxes
   PRIVATE :: apply_free_streaming_saturation
   INTERFACE
-    MODULE SUBROUTINE evaluate_automatic_stabilization(up,uc,b,normal,length_factor,diff_iso,tau,dtau_du,topology_region,rho)
-      REAL*8, INTENT(IN) :: up(:),uc(:),b(:),normal(:),length_factor,diff_iso(:,:)
+    MODULE SUBROUTINE evaluate_automatic_stabilization(up,uc,b,normal,length_factor,heat_length_factor, &
+         diff_iso,tau,dtau_du,topology_region,rho)
+      REAL*8, INTENT(IN) :: up(:),uc(:),b(:),normal(:),length_factor,heat_length_factor,diff_iso(:,:)
       REAL*8, INTENT(OUT) :: tau(:,:)
       REAL*8, OPTIONAL, INTENT(OUT) :: dtau_du(:,:)
       INTEGER, OPTIONAL, INTENT(IN) :: topology_region
@@ -462,56 +463,6 @@ CONTAINS
      -2.52215335e-10, -1.98997939e-11,  7.76657896e-12,&
      -1.78376276e-13, -4.79167750e-14,  2.32940245e-15/)
 #endif
-#endif
-#ifdef NEUTRAL
-    ! Allocate atomic data
-    phys%E = (/0, 1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 250, 270, 300, 350, 400, 500, 600, 700, 1000/)
-    phys%theta = (/0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90/)
-    
-    phys%RN_DW(1,:) = (/0.7987, 0.8017, 0.8047, 0.8078, 0.8169, 0.8260, 0.8351, 0.8482, 0.8612, 0.8743, 0.8928,&
-                        0.9114, 0.9261, 0.9409, 0.9514, 0.9620, 0.9682, 0.9716, 0.9751/)
-    phys%RN_DW(2,:) = (/0.7949, 0.7980, 0.8010, 0.8040, 0.8131, 0.8223, 0.8314, 0.8446, 0.8578, 0.8710, 0.8898,&
-                        0.9085, 0.9238, 0.9391, 0.9504, 0.9618, 0.9687, 0.9725, 0.9763/)
-    phys%RN_DW(3,:) = (/0.7614, 0.7643, 0.7672, 0.7702, 0.7793, 0.7885, 0.7977, 0.8125, 0.8272, 0.8420, 0.8622,&
-                        0.8824, 0.9029, 0.9234, 0.9417, 0.9601, 0.9730, 0.9800, 0.9871 /)
-    phys%RN_DW(4,:) = (/0.7242, 0.7270, 0.7297, 0.7325, 0.7418, 0.7511, 0.7604, 0.7768, 0.7933, 0.8097, 0.8316,&
-                        0.8534, 0.8797, 0.9059, 0.9321, 0.9582, 0.9778, 0.9885, 0.9991 /)
-    phys%RN_DW(5,:) = (/0.7091, 0.7119, 0.7146, 0.7174, 0.7265, 0.7357, 0.7448, 0.7607, 0.7766, 0.7925, 0.8148,&
-                        0.8371, 0.8645, 0.8919, 0.9220, 0.9520, 0.9765, 0.9900, 1.0000 /)
-    phys%RN_DW(6,:) = (/0.6941, 0.6968, 0.6995, 0.7023, 0.7113, 0.7203, 0.7293, 0.7446, 0.7599, 0.7753, 0.7981,&
-                        0.8208, 0.8494, 0.8780, 0.9118, 0.9457, 0.9752, 0.9916, 1.0000 /)
-    phys%RN_DW(7,:) = (/0.6790, 0.6817, 0.6844, 0.6872, 0.6960, 0.7049, 0.7138, 0.7285, 0.7433, 0.7580, 0.7813,&
-                        0.8045, 0.8343, 0.8640, 0.9017, 0.9395, 0.9738, 0.9932, 1.0000 /)
-    phys%RN_DW(8,:) = (/0.6730, 0.6755, 0.6781, 0.6806, 0.6894, 0.6983, 0.7072, 0.7220, 0.7369, 0.7518, 0.7740,&
-                        0.7962, 0.8260, 0.8558, 0.8945, 0.9333, 0.9711, 0.9932, 1.0000 /)
-    phys%RN_DW(9,:) = (/0.6671, 0.6694, 0.6717, 0.6740, 0.6828, 0.6917, 0.7005, 0.7156, 0.7306, 0.7456, 0.7667,& 
-                        0.7879, 0.8178, 0.8476, 0.8874, 0.9271, 0.9683, 0.9933, 1.0000 /)
-    phys%RN_DW(10,:) = (/0.6611, 0.6632, 0.6653, 0.6674, 0.6762, 0.6851, 0.6939, 0.7091, 0.7242, 0.7394, 0.7595,&
-                         0.7795, 0.8095, 0.8395, 0.8802, 0.9209, 0.9655, 0.9933, 1.0000 /)
-    phys%RN_DW(11,:) = (/0.6552, 0.6570, 0.6589, 0.6608, 0.6696, 0.6785, 0.6873, 0.7026, 0.7179, 0.7332, 0.7522,&
-                         0.7712, 0.8013, 0.8313, 0.8730, 0.9147, 0.9627, 0.9933, 1.0000 /)
-    phys%RN_DW(12,:) = (/0.6492, 0.6509, 0.6525, 0.6542, 0.6630, 0.6719, 0.6807, 0.6961, 0.7115, 0.7269, 0.7449,&
-                         0.7629, 0.7930, 0.8232, 0.8659, 0.9085, 0.9599, 0.9934, 1.0000 /)
-    phys%RN_DW(13,:) = (/0.6117, 0.6157, 0.6197, 0.6237, 0.6300, 0.6364, 0.6427, 0.6584, 0.6741, 0.6898, 0.7107,&
-                         0.7315, 0.7588, 0.7861, 0.8273, 0.8685, 0.9315, 0.9904, 1.0000 /)
-    phys%RN_DW(14,:) = (/0.6024, 0.6053, 0.6081, 0.6110, 0.6196, 0.6282, 0.6368, 0.6513, 0.6658, 0.6804, 0.7006,&
-                         0.7209, 0.7475, 0.7740, 0.8144, 0.8547, 0.9199, 0.9882, 1.0000 /)
-    phys%RN_DW(15,:) = (/0.5981, 0.6010, 0.6039, 0.6069, 0.6156, 0.6243, 0.6330, 0.6476, 0.6622, 0.6768, 0.6969,&
-                         0.7170, 0.7436, 0.7702, 0.8102, 0.8502, 0.9153, 0.9872, 1.0000 /)
-    phys%RN_DW(16,:) = (/0.5924, 0.5954, 0.5985, 0.6015, 0.6102, 0.6189, 0.6276, 0.6423, 0.6569, 0.6715, 0.6917,&
-                         0.7120, 0.7382, 0.7644, 0.8041, 0.8438, 0.9091, 0.9857, 1.0000 /)
-    phys%RN_DW(17,:) = (/0.5839, 0.5869, 0.5900, 0.5930, 0.6019, 0.6108, 0.6196, 0.6344, 0.6492, 0.6640, 0.6840,&
-                         0.7041, 0.7303, 0.7565, 0.7954, 0.8344, 0.8997, 0.9829, 1.0000 /)
-    phys%RN_DW(18,:) = (/0.5767, 0.5794, 0.5821, 0.5848, 0.5939, 0.6031, 0.6122, 0.6273, 0.6423, 0.6574, 0.6774,&
-                         0.6974, 0.7235, 0.7497, 0.7882, 0.8267, 0.8908, 0.9799, 1.0000 /)
-    phys%RN_DW(19,:) = (/0.5639, 0.5669, 0.5698, 0.5728, 0.5819, 0.5911, 0.6002, 0.6150, 0.6298, 0.6445, 0.6653,&
-                         0.6860, 0.7119, 0.7378, 0.7758, 0.8137, 0.8766, 0.9739, 1.0000 /)
-    phys%RN_DW(20,:) = (/0.5528, 0.5555, 0.5582, 0.5609, 0.5700, 0.5791, 0.5881, 0.6039, 0.6197, 0.6355, 0.6566,&
-                         0.6777, 0.7032, 0.7288, 0.7658, 0.8028, 0.8649, 0.9671, 1.0000 /)
-    phys%RN_DW(21,:) = (/0.5425, 0.5451, 0.5477, 0.5503, 0.5599, 0.5694, 0.5790, 0.5943, 0.6097, 0.6250, 0.6466,&
-                         0.6683, 0.6952, 0.7222, 0.7581, 0.7941, 0.8554, 0.9609, 1.0000 /)
-    phys%RN_DW(22,:) = (/0.5174, 0.5210, 0.5247, 0.5283, 0.5379, 0.5474, 0.5570, 0.5730, 0.5890, 0.6050, 0.6253,&
-                         0.6456, 0.6741, 0.7026, 0.7381, 0.7737, 0.8327, 0.9419, 1.0000/)
 #endif
 
   ! Bohm-GyroBohm definitions
@@ -1181,6 +1132,23 @@ CONTAINS
          &Dnn, result)
     phi = result%phi
   END SUBROUTINE compute_neutral_flux_limiter_phi
+
+  SUBROUTINE apply_neutral_flux_limiter(U, Q, magnetic_direction, diff_iso, diff_ani, phi)
+    REAL*8, INTENT(IN) :: U(:,:), Q(:,:), magnetic_direction(:,:)
+    REAL*8, INTENT(INOUT) :: diff_iso(:,:,:), diff_ani(:,:,:)
+    REAL*8, INTENT(OUT) :: phi(:)
+    INTEGER :: g, inn
+
+    phi = 1.d0
+    IF (.NOT. switch%neutral_flux_limiter) RETURN
+
+    inn = phys%idx_rhon_eq
+    DO g = 1, SIZE(phi)
+      CALL compute_neutral_flux_limiter_phi(U(g,:), Q(g,:), magnetic_direction(g,:), phi(g))
+      diff_iso(inn,inn,g) = phi(g)*diff_iso(inn,inn,g)
+      diff_ani(inn,inn,g) = phi(g)*diff_ani(inn,inn,g)
+    ENDDO
+  END SUBROUTINE apply_neutral_flux_limiter
 #endif
 #endif
 
@@ -1364,47 +1332,6 @@ CONTAINS
 
   
 
-  SUBROUTINE add_1D_diff(rho,d_iso,d_ani)
-    REAL*8, INTENT(IN)  :: rho(:)
-    REAL*8, INTENT(INOUT) :: d_iso(:, :, :), d_ani(:, :, :)
-    REAL*8              :: diff_1D(size(rho),4)
-
-    CALL interpolate_1D_diff(rho, diff_1D)
-
-    d_iso(1, 1, :) = d_iso(1, 1, :) + diff_1D(:,1)
-    d_iso(2, 2, :) = d_iso(2, 2, :) + diff_1D(:,2)
-    d_iso(3, 3, :) = d_iso(3, 3, :) + diff_1D(:,3)
-    d_iso(4, 4, :) = d_iso(4, 4, :) + diff_1D(:,4)
-
-    d_ani(1, 1, :) = d_ani(1, 1, :) + diff_1D(:,1)
-    d_ani(2, 2, :) = d_ani(2, 2, :) + diff_1D(:,2)
-    d_ani(3, 3, :) = d_ani(3, 3, :) + diff_1D(:,3)
-    d_ani(4, 4, :) = d_ani(4, 4, :) + diff_1D(:,4)
-
-  ENDSUBROUTINE add_1D_diff
-
- SUBROUTINE interpolate_1D_diff(rho,diff_1D)
-   USE interpolation
-   REAL*8, INTENT(IN)  :: rho(:)
-   REAL*8, INTENT(INOUT) :: diff_1D(size(rho),4)
-   REAL*8            :: rho_loc 
-   INTEGER :: i,idx
-   
-   !linear interpolation of the diffusion coefficients
-   DO i=1,size(rho)
-       rho_loc = rho(i)
-       IF (rho_loc .LT. phys%rho_1D_min) rho_loc = phys%rho_1D_min+1e-10
-       IF (rho_loc.GT. phys%rho_1D_max) rho_loc = phys%rho_1D_max-1e-10
-
-       idx = binarySearch(phys%rho_1D_size, phys%rho_1D, rho_loc,1e-12)
-       diff_1D(i,1) = phys%diff_n_1D(idx) + (phys%diff_n_1D(idx+1)-phys%diff_n_1D(idx))*(rho_loc-phys%rho_1D(idx))/(phys%rho_1D(idx+1)-phys%rho_1D(idx))
-       diff_1D(i,2) = phys%diff_u_1D(idx) + (phys%diff_u_1D(idx+1)-phys%diff_u_1D(idx))*(rho_loc-phys%rho_1D(idx))/(phys%rho_1D(idx+1)-phys%rho_1D(idx))
-       diff_1D(i,3) = phys%diff_e_1D(idx) + (phys%diff_e_1D(idx+1)-phys%diff_e_1D(idx))*(rho_loc-phys%rho_1D(idx))/(phys%rho_1D(idx+1)-phys%rho_1D(idx))
-       diff_1D(i,4) = phys%diff_ee_1D(idx) + (phys%diff_ee_1D(idx+1)-phys%diff_ee_1D(idx))*(rho_loc-phys%rho_1D(idx))/(phys%rho_1D(idx+1)-phys%rho_1D(idx))
-
-   END DO
-
-  END SUBROUTINE interpolate_1D_diff
 
   !*****************************************
   ! Set the perpendicular diffusion
@@ -1941,26 +1868,6 @@ CONTAINS
   ! Neutral Source terms
   ! ******************************
 #ifdef NEUTRAL
-  SUBROUTINE compute_RN(E,theta,RN)
-    ! Compute the recycling coefficeint RN(E,theta) interpolating the TRIM data
-    USE interpolation
-    real*8, intent(IN)   :: E,theta
-    real*8, intent(OUT)  :: RN
-    REAL*8               :: E_clipped, theta_clipped
-    integer              :: ip, jp
-  
-    RN = 1.
-  
-    ip = size(phys%E)
-    jp = size(phys%theta)
-
-    E_clipped = max(1e-10,min(1e3-1e-10,E))
-    theta_clipped = max(1e-10,min(90-1e-10,theta))
-  
-    RN = interpolate(ip, phys%E, jp, phys%theta, phys%RN_DW, E_clipped, theta_clipped, 1e-12)
-  
-  END SUBROUTINE compute_RN
-
   SUBROUTINE compute_niz(U,niz)
     REAL*8, INTENT(IN) :: U(:)
     REAL*8             :: niz,U1,U5
@@ -3252,24 +3159,28 @@ ENDSUBROUTINE  compute_ddissip_du
     REAL*8, INTENT(IN) :: diff_iso(:,:)
     INTEGER, OPTIONAL, INTENT(IN) :: topology_region
     REAL*8, OPTIONAL, INTENT(IN) :: rho
-    REAL*8 :: length_factor,psi_normalized,local_rho,flux_normal(2)
+    REAL*8 :: length_factor,heat_length_factor,psi_normalized,local_rho,flux_normal(2)
     INTEGER :: local_region
 
+    ! Scale cross-field stabilization with the poloidal element on every face.
     length_factor = DBLE(refElPol%ndeg)/Mesh%elemSize(iel)
+    heat_length_factor = length_factor
 #ifdef TOR3D
     IF (ABS(n(3)) > 0.1d0) THEN
-      ! Cross-section face: use the toroidal arc length in solver coordinates.
-      length_factor = DBLE(refElTor%ndeg)/(xy(1)*numer%tmax/numer%ntor)
+      ! Revival 8fa0ad5 omits tmax from parallel heat stabilization on toroidal end faces.
+      heat_length_factor = DBLE(refElTor%ndeg)/(xy(1)/numer%ntor)
     ENDIF
 #endif
     ! Normal 2D assembly supplies its existing quadrature-point cache.
     IF (PRESENT(topology_region).AND.PRESENT(rho)) THEN
-      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du,topology_region,rho)
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,heat_length_factor, &
+           diff_iso,tau,dtau_du,topology_region,rho)
     ELSEIF (phys%core_heat_conduction_mode /= 'off') THEN
       CALL magnetic_equilibrium%evaluate_topology(xy(1),xy(2),psi_normalized,local_rho,flux_normal,local_region)
-      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du,local_region,local_rho)
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,heat_length_factor, &
+           diff_iso,tau,dtau_du,local_region,local_rho)
     ELSE
-      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,diff_iso,tau,dtau_du)
+      CALL evaluate_automatic_stabilization(up,uc,b,n,length_factor,heat_length_factor,diff_iso,tau,dtau_du)
     ENDIF
   ENDSUBROUTINE computeTauGaussPoints
 

@@ -351,7 +351,8 @@ def test_candidate_override_checks_its_provenance_and_original_run_parameters(ha
 
 
 @pytest.mark.parametrize("overrides,expected", [
-    ({"Re_n": .99}, (.99, .99)),
+    ({"Re_n": .99}, (.99, .95)),
+    ({"Re_n": .99, "Re_n_pump": .99}, (.99, .99)),
     ({"Re_n": .99, "Re_n_pump": .95}, (.99, .95)),
     ({"Re_n_pump": .95}, (1., .95)),
 ])

@@ -143,8 +143,9 @@ PROGRAM test_me_restart
   time%t_ME = 0.d0
 
   ! Full filenames and legacy stems must load identical physical mesh data.
-  CALL load_gmsh_mesh(mesh_input_name, 0)
+  CALL load_gmsh_mesh(mesh_input_name, 1)
   CALL check_mesh()
+  IF (ANY(Mesh%Tb(3,:) /= [2,3])) ERROR STOP 'outer boundary orientation'
   DEALLOCATE(Mesh%X, Mesh%T, Mesh%Tb, Mesh%boundaryFlag, Mesh%face_info)
   CALL HDF5_load_mesh_from_solution(save_name)
   CALL check_mesh()
@@ -1052,6 +1053,8 @@ CONTAINS
   SUBROUTINE check_timestep_growth()
     LOGICAL :: grew
 
+    ! The preceding subdivision test leaves a clock too large to resolve unit steps.
+    time%t = 0.d0
     time%legacy_input = .FALSE.
     time%mode = 'adaptive'
     time%dt_grow_on_easy = .TRUE.

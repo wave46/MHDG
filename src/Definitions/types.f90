@@ -216,7 +216,28 @@ MODULE types
   ! Physical-variable column for the sound speed in the Ti/Te model.
   INTEGER, PARAMETER, PUBLIC :: pv_sound_speed = 9
 
+  TYPE Prescribed_state
+     LOGICAL :: active = .FALSE.
+     REAL*8 :: density = 0.d0
+     REAL*8 :: parallel_velocity = 0.d0
+     REAL*8 :: ion_temperature = 0.d0
+     REAL*8 :: electron_temperature = 0.d0
+     REAL*8 :: neutral_density = -1.d0
+     REAL*8 :: neutral_parallel_flux = 0.d0
+     REAL*8 :: k = -1.d0
+  END TYPE Prescribed_state
+
+  ! One R,Z profile. A positive r_center selects a fixed physical centre.
+  TYPE Gaussian_source
+     REAL*8 :: dr = 0.d0, dz = 0.d0, sigmar = 0.d0, sigmaz = 0.d0
+     REAL*8 :: particle_rate = 0.d0, parallel_force = 0.d0
+     REAL*8 :: ion_power = 0.d0, electron_power = 0.d0
+     REAL*8 :: neutral_particle_rate = 0.d0, neutral_parallel_force = 0.d0
+     REAL*8 :: r_center = 0.d0, z_center = 0.d0
+  END TYPE Gaussian_source
+
   TYPE Physics_type
+     TYPE(Gaussian_source), ALLOCATABLE :: gaussian_sources(:)
      INTEGER                   :: neq ! Number of equations
      INTEGER                   :: npv ! Number of physical variables
      INTEGER                   :: idx_rhon_eq = 0 ! Conservative-variable index of neutral density equation, 0 if absent
@@ -230,6 +251,9 @@ MODULE types
      REAL*8                    :: dfcoef ! Constant related to the diamagnetic drift velocity
      REAL*8                    :: dexbcoef ! Constant related to the ExB drift velocity
      INTEGER*4                 :: bcflags(1:10) ! Set the correspondence between mesh boundary flag (Mesh%boundaryFlag) and the boundary condition
+     TYPE(Prescribed_state) :: initial_state
+     REAL*8 :: initial_flux_gaussian_width = 0.d0 ! Standard deviation in axis-to-LCFS normalized poloidal flux
+     TYPE(Prescribed_state) :: weak_boundary_state(10) ! Indexed by mesh boundary tag
      REAL*8                    :: diagsource(1:10) ! Diagonal implicit sources
      CHARACTER(LEN=20), POINTER:: phyVarNam(:) => NULL() ! Names of the physical variables (set in initPhys)
      CHARACTER(LEN=20), POINTER:: conVarNam(:) => NULL() ! Names of the conservative variables (set in initPhys)
@@ -252,6 +276,7 @@ MODULE types
      REAL*8, POINTER           :: Jtor(:) => NULL()! Toroidal Current
      REAL*8                    :: I_p ! Total plasma current
      REAL*8                    :: bohmth ! Threshold for imposing the Bohm boundary condition
+     REAL*8                    :: bohm_density_thresh ! Normalized plasma density scale for isothermal Bohm
      REAL*8                    :: bohm_energy_thresh ! Dimensionless ion total energy-density scale; 2e-4 is ~0.053 eV at n=1e17 m^-3 and zero flow
      ! Energy equation coefficients
      REAL*8                    :: diff_e ! Perpendicular diffusion in the energy equation
@@ -266,7 +291,7 @@ MODULE types
      REAL*8                    :: tie ! Temperature exchange coefficient between ions and electrons
      REAL*8                    :: Gmbohme ! gamma for Bohm boundary condition on electron energy:
      REAL*8                    :: Zeff    ! Plasma effective charge (>1.)
-     REAL*8                    :: Pohmic ! Ohmic heating power
+     REAL*8                    :: Pohmic ! Normalized Ohmic source coefficient for Jtor in A/m^2
      ! Coefficients for the vorticity equations
      REAL*8                    :: diff_vort
      REAL*8                    :: diff_pot
@@ -274,8 +299,7 @@ MODULE types
      REAL*8                    :: c1, c2 ! coefficients coming from the adimensionalization
      REAL*8                    :: Potfloat
      ! Coefficients for additional Gaussian heating
-     REAL*8                    :: heating_power ! total ion plus electron heating power
-     REAL*8                    :: heating_amplitude = 0.d0 ! adimensional Gaussian amplitude including integration coefficients
+     REAL*8                    :: heating_power ! nominal full-torus ion plus electron heating power
      REAL*8                    :: heating_ion_fraction = 0.d0 ! Resolved fraction of Gaussian heating assigned to ions
      REAL*8                    :: heating_dr ! displacement of the soruce from magnetic axis in r direction
      REAL*8                    :: heating_dz ! displacement of the soruce from magnetic axis in z direction
@@ -304,9 +328,6 @@ MODULE types
      LOGICAL                   :: apply_trim ! Apply TRIM reflection coefficient
      LOGICAL                   :: bohm_momentum_always_include_diffusion = .TRUE. ! Include full momentum diffusion in every Bohm branch
      LOGICAL                   :: recycle_plasma_diffusion = .FALSE. ! Legacy raw ion diffusion in Bohm recycling
-     REAL*8,DIMENSION(22)      :: E           ! Energy values from TRIM
-     REAL*8,DIMENSION(19)      :: theta       ! Incidence angle values from TRIM
-     REAL*8,DIMENSION(22,19)   :: RN_DW       ! Reflection coefficient for neutrals from TRIM, (E,theta) grid
      REAL*8                    :: Re ! Recycling for the neutral equation
      REAL*8                    :: Re_pump ! Recycling for the neutral equation in the pump region
      REAL*8                    :: Re_n = 1.d0
@@ -326,11 +347,6 @@ MODULE types
      TYPE(Feedback_derivative_history_type) :: feedback_derivative_history_xpr
      REAL*8                    :: n_li  ! line integrated density
      REAL*8                    :: cryopump_power ! Cryopump power in [m^3/s] coefficient
-     REAL*8                    :: density_source ! Density source for WEST (2D, case 52)
-     REAL*8                    :: ener_source_e ! Ion energy source (2D, case 52)
-     REAL*8                    :: ener_source_ee ! Electron energy source (2D, case 52)
-     REAL*8                    :: sigma_source ! Width of the Gaussian sources (2D, case 52)
-     REAL*8                    :: fluxg_trunc ! Value of the NORMALISED magnetic flux at which to truncate the gaussian sources for WEST (2D, case 52), refer to Source_shape.m file
      ! Diffusion coefficients for current-dependent transport in moving equilibria
      REAL*8                    :: ME_diff_n
      REAL*8                    :: ME_diff_u
@@ -342,15 +358,6 @@ MODULE types
      REAL*8                    :: T_fluxlim_maxi ! Ion parallel-conductivity temperature ceiling [eV]
      REAL*8                    :: T_fluxlim_maxe ! Electron parallel-conductivity temperature ceiling [eV]
      CHARACTER(LEN=32) :: core_heat_conduction_mode = 'off'
-     ! Diffusion coefficients 1D imported from file
-     REAL*8, POINTER           :: rho_1D(:) => NULL() ! Radial coordinate for 1D diffusion profiles
-     REAL*8, POINTER           :: diff_n_1D(:) => NULL() ! Perpendicular diffusion in the continuity equation
-     REAL*8, POINTER           :: diff_u_1D(:) => NULL() ! Perpendicular diffusion in the momentum equation
-     REAL*8, POINTER           :: diff_e_1D(:) => NULL() ! Perpendicular diffusion in the energy equation
-     REAL*8, POINTER           :: diff_ee_1D(:) => NULL() ! Perpendicular diffusion in the electron energy equation
-     REAL*8                    :: rho_1D_max ! Maximum value of rho for the 1D diffusion profiles
-     REAL*8                    :: rho_1D_min ! Minimum value of rho for the 1D diffusion profiles 
-     INTEGER                   :: rho_1D_size ! Size of the 1D diffusion profiles
      ! For Bohm gyrobohm model
      REAL*8                    :: delta_te  ! (Te(0.8)-Te(1))/Te(1) where Te(1) is the electron temperature at rho poloidal = 1 and Te(0.8) at rho poloidal = 0.8
      REAL*8                    :: c_bohm_i ! multiplier for Bohm diffusion for ions
@@ -430,6 +437,7 @@ MODULE types
      LOGICAL :: set_2d_order ! if read_gmsh = .true., set order
      INTEGER :: order_2d    ! if read_gmsh = .true., set order = .true., what 2d polynomial order?
      LOGICAL :: gmsh2h5
+     LOGICAL :: dd_metis = .FALSE. ! Use METIS for MPI mesh partitioning
      LOGICAL :: time_init ! true if it is a time initialization simulation. The time counter "it" does not increment  (i.e. when the analitical initialisation is not good enough). Used for moving equilibrium (case 59)
      INTEGER :: init     ! 1-init. analy. solution at nodes; 2-L2 projection
      ! Set to TRUE for a steady state computation
@@ -460,17 +468,17 @@ MODULE types
      LOGICAL :: flux_limiter ! use flux limiter for ion and electron parallel conductive heat fluxes (with provided c_fli,c_fle in physics)
      LOGICAL :: external_heating ! to read and apply external heating from input file
      LOGICAL :: impurity_radiation ! if to apply cooling factor mimicking impurity radiation, complemented by impurity name and concentration in phys
-     LOGICAL :: import_diffusion_1D ! import 1D diffusion profiles from file, complemented by path in inputs
      LOGICAL :: neutral_perpendicular_diffusion ! use perpendicular instead of isotropic neutral density diffusion
      LOGICAL :: neutral_wall_sources_in_elements ! move neutral puff/pump wall sources into adjacent element volumes
      LOGICAL :: neutral_flux_limiter ! apply the lagged neutral flux limiter
-     LOGICAL :: neutral_flux_limiter_save_2d ! save optional HDG nodal limiter diagnostics
+     LOGICAL :: neutral_flux_limiter_save_diagnostics ! save optional HDG nodal limiter diagnostics
   END TYPE Switches_type
 
   !***************************************************************
   ! Paths: type for storing paths to load inputs and sotre outputs
   !***************************************************************
   TYPE Inputs_type
+     TYPE(Gaussian_source), ALLOCATABLE :: gaussian_sources(:)
      CHARACTER(len=1000) :: field_path ! where do we read magnetic field from (WEST cases so far)
      CHARACTER(len=1000) :: transport_model_path ! where do we read transport model settings from
      CHARACTER(len=1000) :: impurity_model_path ! where do we read impurity radiation mixture settings from
@@ -483,12 +491,11 @@ MODULE types
      CHARACTER(len=1000) :: target_density_xpr_path ! where do we read target density expression from (only used if the target_density is on)
      REAL*8 :: density_chord(4) = 0.d0 ! diagnostic chord in metres: R1,Z1,R2,Z2; independent of feedback
      CHARACTER(len=1000) :: zeff_path ! where do we read Zeff from
-     CHARACTER(len=1000) :: diffusion_1D_path ! where do we read 1D diffusion profiles from (only used if the import_diffusion_1D is on)
      LOGICAL             :: field_from_grid !if true, then reads equilibrium file n rectangular grid; if false - on nodes of the mesh
      LOGICAL             :: external_heating_from_grid !if true, then reads external heating file n rectangular grid; if false - on nodes of the mesh
      LOGICAL             :: field_direction_from_element_flux = .FALSE. ! effective setting after equilibrium selection in read_input
      LOGICAL             :: compute_from_flux = .TRUE. ! derive B_R, B_Z and Jtor from bicubic psi when available
-     INTEGER             :: field_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
+     INTEGER             :: field_dimensions(3) ! Optional input size assertion for a 3D grid (phi,R,Z)
      INTEGER             :: jtor_dimensions(1:2) ! dimensions of magnetic field files (2D WEST cases so far)
      INTEGER             :: puff_dimension ! number of timeslices in the puff file
      INTEGER             :: impurity_concentration_dimension ! number of timeslices in the impurity radiation file
@@ -498,6 +505,9 @@ MODULE types
   END TYPE Inputs_type
 
   TYPE Transport_model_input_type
+     CHARACTER(LEN=32) :: transport_model = 'bohm_gyrobohm'
+     CHARACTER(LEN=32) :: profile_operation = 'replace'
+     CHARACTER(LEN=1000) :: profile_path = ''
      REAL*8 :: transport_1d_relaxation = 1.d0
      INTEGER :: band_equations(4) = 0
      CHARACTER(LEN=32) :: diffusion_coordinate = 'rho_pol_norm'
@@ -512,7 +522,7 @@ MODULE types
      REAL*8 :: rho_core = 0.8d0
      REAL*8 :: rho_edge = 0.99d0
      REAL*8 :: rho_diffusion_model_max = 1.d0
-     CHARACTER(LEN=32) :: transport_region_policy = 'legacy_all_regions'
+     CHARACTER(LEN=32) :: transport_region_policy = 'core_only'
      REAL*8 :: c_bohm_i = 1.6d-4
      REAL*8 :: c_gyrobohm_i = 1.75d-2
      REAL*8 :: c_bohm_e = 8.d-5
@@ -617,9 +627,15 @@ MODULE types
   !*******************************************************
   ! Adaptivity: parameters for the adaptivity procedures
   !*******************************************************
-  REAL*8, PARAMETER :: default_mesh_size_min = 5.d-5, default_mesh_size_max = 0.2d0 ! metres
-  INTEGER, PARAMETER :: default_max_boundary_repairs = 3
+  REAL*8, PARAMETER :: default_mesh_size_min = 5.d-7, default_mesh_size_max = 0.2d0 ! metres
+  INTEGER, PARAMETER :: default_max_boundary_repairs = 20
   INTEGER, PARAMETER :: evaluator_gradient_length = 3, evaluator_gradient_estimator = 4
+  ! Physical fields used by thermal mesh adaptation when a list is omitted.
+#ifdef NEUTRAL
+  INTEGER, PARAMETER :: default_adapt_fields(*) = [1,7,8,11]
+#else
+  INTEGER, PARAMETER :: default_adapt_fields(*) = [1,7,8]
+#endif
   TYPE adaptivity_type
      LOGICAL             :: adaptivity ! Adaptivity enabled or not (1 or 0)
      LOGICAL             :: repair_initial_mesh = .FALSE.
@@ -676,6 +692,7 @@ MODULE types
 
      LOGICAL           :: timing    ! timing of the linear solver
      ! Parameters relative to the library PETSc
+     LOGICAL           :: coo_assembly = .TRUE. ! Reuse coordinate indices for PETSc matrix updates
      INTEGER           :: kspitrace     ! Display convergence at each iteration
      REAL*8            :: rtol       ! Relative tolerance
      REAL*8            :: atol       ! Absolute tolerance
@@ -690,6 +707,7 @@ MODULE types
      CHARACTER(len=80) :: petsc_factor_solver ! Empty: PETSc default; e.g. 'mumps' for PCLU
      INTEGER           :: gmresres   ! Restart value for GMRES
      INTEGER           :: mglevels   ! Number of levels for the MultiGrid preconditioner
+     INTEGER           :: mgcycletype = 1 ! V or W cycle
      INTEGER           :: mgtypeform   ! Form type of the MultiGrid preconditioner
 
      ! Parameters relative to the library PSBLAS

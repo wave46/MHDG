@@ -17,7 +17,7 @@ MODULE Main_utils
   USE global_system_solver, ONLY: solve_global_system
   USE element_solution_module, ONLY: compute_element_solution
   USE adaptivity_indicator_module, ONLY: compute_error_oscillations
-  USE input_files, ONLY: resolve_input_filename
+  USE input_files, ONLY: resolve_input_filename, set_mesh_order_suffix
   USE in_out
   USE GMSH_io_module, ONLY: load_gmsh_mesh, HDF5_save_mesh, convert_gmsh_to_hdf5, gmsh_mesh2d_write, hdf5_save_mesh_struct
   USE reference_element
@@ -30,7 +30,7 @@ MODULE Main_utils
        schedule_half_step, remove_reached_target, ensure_time_history_capacity
   USE time_stepping, ONLY: adaptive_diffusion_active, update_timestep_growth, reset_timestep_growth
   USE newton_predictor_module, ONLY: newton_predictor_t
-  USE adaptivity_common_module, ONLY: set_order_mesh, load_new_mesh_gmsh
+  USE adaptivity_common_module, ONLY: mesh_from_geometry, set_order_mesh, load_new_mesh_gmsh
   USE adaptivity_projection_module, ONLY: mesh_transfer_t
   USE startup_field_repair, ONLY: prepare_startup_mesh, native_mesh_data
   USE external_heating
@@ -128,9 +128,6 @@ MODULE Main_utils
   INTEGER, POINTER             :: T_glob(:,:) => NULL(), Tb_glob(:,:) => NULL(), F_glob(:,:) => NULL(), N_glob(:,:) => NULL(), flipface_glob(:,:) => NULL(), Tlin_glob(:,:) => NULL(), &
                                   & boundaryFlag_glob(:) => NULL(), extFaces_Glob(:,:) => NULL(), intFaces_Glob(:,:) => NULL()
   CHARACTER(70)                :: npr, nid
-#endif
-#ifdef TOR3D
-  INTEGER                      :: Neq, ntorloc,Nfl, Np1dPol, Np1dTor, Ng1dPol, Ng1dTor,
 #endif
   TYPE(Reference_element_type) :: refElPol_prec
   TYPE(newton_predictor_t), PRIVATE :: predictor_history
@@ -661,9 +658,7 @@ CONTAINS
     TYPE(hdg_residual_t) :: residual
 
     result = newton_result_t()
-#ifndef TOR3D
     CALL hdg_residual%begin_solve()
-#endif
     use_prediction = .FALSE.
     IF (PRESENT(predicted)) use_prediction = predicted
     ! A rejected prediction retries from the accepted fields on the same mesh first.
@@ -680,7 +675,6 @@ CONTAINS
           IF (recover_newton_domain_failure(result%status,use_prediction,accepted)) CYCLE
           RETURN
        ENDIF
-#ifndef TOR3D
        IF(hdg_residual%converged(errNR))THEN
           physical_iterate_valid=physical_solution_is_admissible(sol%u)
           IF(newton_candidate_is_acceptable(physical_iterate_valid))THEN
@@ -688,7 +682,6 @@ CONTAINS
              RETURN
           ENDIF
        ENDIF
-#endif
        restart_refinement = adapt%adaptivity .AND. restart_adapt
        CALL compute_newton_update(result%status,residual,accepted,species_rejected,linear_failed)
        IF (result%status%outcome /= solve_success) THEN
@@ -802,7 +795,6 @@ CONTAINS
     CALL HDG_computeJacobian()
     ! Set boundary conditions
     CALL hdg_BC()
-#ifndef TOR3D
     IF(TRIM(numer%newton_formulation)=='incremental')THEN
       CALL evaluate_hdg_residual(residual)
       CALL hdg_residual%evaluate(residual)
@@ -810,7 +802,6 @@ CONTAINS
       CALL hdg_residual%evaluate()
     ENDIF
     CALL hdg_residual%report()
-#endif
   END SUBROUTINE assemble_newton_system
 
   SUBROUTINE compute_newton_update(status, residual, accepted, species_rejected, linear_failed)
@@ -822,7 +813,6 @@ CONTAINS
 
     species_rejected=.FALSE.
     previous_u=sol%u;previous_q=sol%q;previous_trace=sol%u_tilde
-#ifndef TOR3D
     IF(TRIM(numer%newton_formulation)=='incremental')THEN
       ! Only the elimination RHS changes; physical matrices remain intact.
       CALL hdg_Mapping(element_conservation_residual=residual%u, &
@@ -831,12 +821,9 @@ CONTAINS
       ! Prescribed traces have no unknown columns and receive zero increments.
       sol%u_tilde=0.d0
     ELSE
-#endif
       CALL hdg_Mapping()
       CALL hdg_Assembly()
-#ifndef TOR3D
     ENDIF
-#endif
 
     ! Obtain the complete condensed Newton trial before relaxing any field.
 #ifdef WITH_PETSC
@@ -846,13 +833,11 @@ CONTAINS
 #endif
     linear_failed = status%outcome /= solve_success
     IF (.NOT.linear_failed) CALL compute_element_solution()
-#ifndef TOR3D
     IF(status%outcome==solve_success.AND.TRIM(numer%newton_formulation)=='incremental')THEN
       sol%u=previous_u+sol%u
       sol%q=previous_q+sol%q
       sol%u_tilde=previous_trace+sol%u_tilde
     ENDIF
-#endif
 #if defined(TEMPERATURE) && !defined(TOR3D)
     IF (status%outcome==solve_success .AND. numer%newton_positivity_backtracking) THEN
        CALL limit_species_trial(previous_u,sol%u,numer%dumpnr,status)
@@ -1301,6 +1286,11 @@ CONTAINS
       Mesh_glob%X = Mesh_glob%X*phys%lscale
       CALL split_mesh(MPIvar%glob_size, 3 , .FALSE.)
       CALL mesh_preprocess(ierr)
+#ifdef TOR3D
+      Mesh%Ndir_glob = Mesh_glob%Ndir
+      ! The partition replacement frees the old mesh's toroidal coordinates.
+      IF (.NOT. ASSOCIATED(Mesh%toroidal)) CALL define_toroidal_discretization()
+#endif
 
       ! The repaired mesh is saved with the solution. Keep the input partitions intact.
       IF (PRESENT(write_partitions)) THEN
@@ -1308,7 +1298,9 @@ CONTAINS
       ENDIF
       WRITE (nid, *) MPIvar%glob_id + 1
       WRITE (npr, *) MPIvar%glob_size
-      h5_filename = TRIM(ADJUSTL(mesh_name)) // '_' // TRIM(ADJUSTL(nid)) // '_' // TRIM(ADJUSTL(npr)) // '.h5'
+      h5_filename = TRIM(ADJUSTL(mesh_name))
+      CALL set_mesh_order_suffix(h5_filename, Mesh%Nnodesperface-1)
+      h5_filename = TRIM(h5_filename) // '_' // TRIM(ADJUSTL(nid)) // '_' // TRIM(ADJUSTL(npr)) // '.h5'
       Mesh%X = Mesh%X*phys%lscale
       CALL HDF5_save_mesh_struct(Mesh, h5_filename)
       Mesh%X = Mesh%X/phys%lscale
@@ -1336,6 +1328,9 @@ CONTAINS
        Mesh%Nno_glob = Mesh%Nnodes
        Mesh%Nintfaces_glob = Mesh%Nintfaces
        Mesh%Nextfaces_glob = Mesh%Nextfaces
+#ifdef TOR3D
+       Mesh%Ndir_glob = Mesh%Ndir
+#endif
 
        ! The initial global-mesh preprocess skips MPI boundary areas. Ghost
        ! ownership is now defined, so compute them for this one-rank partition.
@@ -1347,10 +1342,15 @@ CONTAINS
   ENDSUBROUTINE domain_decomposition
 
   SUBROUTINE solution_decomposition()
+#ifdef TOR3D
+    USE communications, ONLY: distribute_solution_3d
+#endif
     REAL*8, POINTER         :: u_glob(:), u_tilde_glob(:), q_glob(:)
+#ifndef TOR3D
     REAL*8, ALLOCATABLE     :: u_3d(:,:,:), u_tilde_3d(:,:,:), q_4D(:,:,:,:)
     REAL*8, ALLOCATABLE     :: u_3d_local(:,:,:), u_tilde_3d_local(:,:,:), q_4d_local(:,:,:,:)
     INTEGER                 :: i, index
+#endif
 
     IF(MPIvar%glob_id .EQ. 0) THEN
        WRITE(*,*) "*************************************************"
@@ -1362,6 +1362,12 @@ CONTAINS
     u_tilde_glob => sol%u_tilde
     q_glob => sol%q
 
+#ifdef TOR3D
+    CALL distribute_solution_3d(Mesh, u_glob, q_glob, u_tilde_glob, sol%u, sol%q, sol%u_tilde)
+    DEALLOCATE(u_glob, q_glob, u_tilde_glob, sol%u_tilde0)
+    ALLOCATE(sol%u_tilde0(SIZE(sol%u_tilde)))
+    sol%u_tilde0 = 0.d0
+#else
     ALLOCATE(u_3d(Mesh%Nel_glob, Mesh%Nnodesperelem, phys%neq))
     ALLOCATE(u_tilde_3d(Mesh%Nfa_glob, Mesh%Nnodesperface, phys%neq))
     ALLOCATE(q_4d(Mesh%Nel_glob, Mesh%Nnodesperelem, phys%neq, Mesh%Ndim))
@@ -1407,11 +1413,14 @@ CONTAINS
     DEALLOCATE(u_3d, u_tilde_3d, q_4d)
     DEALLOCATE(u_3d_local, u_tilde_3d_local, q_4d_local)
     NULLIFY(u_glob, u_tilde_glob, q_glob)
+#endif
 
   ENDSUBROUTINE solution_decomposition
 #endif
 
   SUBROUTINE update_reduced_transport_profiles()
+    USE magnetic_geometry_state, ONLY: magnetic_geometry_cache
+    USE transport_models_1d_config, ONLY: transport_region_legacy_all_regions
     IF (.NOT. switch%transport_1d) RETURN
 
     CALL transport_model_1d%set_config(rho_edge=transport_model_input%rho_edge, rho_core=transport_model_input%rho_core, &
@@ -1436,6 +1445,12 @@ CONTAINS
          far_sol_min_phys=transport_model_input%far_sol_min_phys, &
          far_sol_start=transport_model_input%far_sol_start, far_sol_width=transport_model_input%far_sol_width, &
          far_sol_pfr_scale=transport_model_input%far_sol_pfr_scale)
+    IF (transport_model_1d%profile_operation /= '') THEN
+       IF (transport_model_1d%config%transport_region_policy /= transport_region_legacy_all_regions .AND. &
+            .NOT. magnetic_geometry_cache%is_initialized) ERROR STOP 'Prescribed transport requires magnetic topology'
+       CALL transport_model_1d%prepare_diffusion_shapes()
+       RETURN
+    ENDIF
     CALL fs_transport%build_profiles(transport_model_1d%config%transport_region_policy)
     CALL transport_model_1d%update_from_flux_surfaces(fs_transport)
     IF (MPIvar%glob_id == 0 .AND. transport_model_1d%config%transport_1d_relaxation < 1.d0) &
@@ -1569,6 +1584,9 @@ CONTAINS
     INTEGER :: field_frame
     LOGICAL :: keep_donor
 
+#if defined(TOR3D) && defined(PARALL)
+    IF (MPIvar%ntor /= 1) ERROR STOP '3D remeshing requires npartor=1 with the current mesh decomposition'
+#endif
     IF (PRESENT(status)) status = solver_status_t()
     IF (PRESENT(accepted)) CALL accepted%capture_mesh()
     IF (ALLOCATED(diffusion_checkpoint)) THEN
@@ -1653,8 +1671,13 @@ CONTAINS
     ENDIF
 
     ! Domain decomposition on the new mesh
+#ifdef TOR3D
+    CALL domain_decomposition(write_partitions=.FALSE.)
+    IF (.NOT. ASSOCIATED(Mesh%toroidal)) CALL define_toroidal_discretization()
+#else
     CALL split_mesh(MPIvar%glob_size, 3, .FALSE.)
     CALL mesh_preprocess(ierr)
+#endif
     Mesh%X = Mesh%X*phys%lscale
 
     ! Restart communication
@@ -1662,20 +1685,26 @@ CONTAINS
 
     ! Ghost cells are removed from the mesh and the solution and then the result is gathered over the processes
     CALL gather_mesh(Mesh_prec,  T_glob = T_glob, X_glob = X_glob)
+#ifdef TOR3D
+    CALL gather_solution_3d(Mesh_prec, sol%u_conv, q_in=sol%q_conv, u_glob=u_glob, q_glob=q_glob)
+    CALL transfer%build(T_glob, X_glob, Mesh%T, Mesh%X, toroidal_shape=[refElTor%Nnodes1D,numer%ntor])
+#else
     CALL gather_solution(Mesh_in = Mesh_prec, Nnodesperelem = Mesh_prec%Nnodesperelem, u_in = sol%u_conv, q_in = sol%q_conv, u_glob = u_glob, q_glob = q_glob)
-    ! Project the check-point solution to the new mesh
     CALL transfer%build(T_glob, X_glob, Mesh%T, Mesh%X)
+#endif
     CALL transfer%apply_to_pointers(u_glob, sol%u, q_glob, sol%q)
 
     DEALLOCATE(X_glob,T_glob, u_glob, q_glob)
     NULLIFY(X_glob, T_glob, u_glob, q_glob)
 
 #else
-    Mesh%X = Mesh%X*phys%lscale
-    Mesh%X = Mesh%X/phys%lscale
-
     ! Project the check-point solution to the new mesh
+#ifdef TOR3D
+    IF (.NOT. ASSOCIATED(Mesh%toroidal)) CALL define_toroidal_discretization()
+    CALL transfer%build(Mesh_prec%T, Mesh_prec%X, Mesh%T, Mesh%X, toroidal_shape=[refElTor%Nnodes1D,numer%ntor])
+#else
     CALL transfer%build(Mesh_prec%T, Mesh_prec%X, Mesh%T, Mesh%X)
+#endif
     CALL transfer%apply_to_pointers(sol%u_conv, sol%u, sol%q_conv, sol%q)
 
 #endif
@@ -1777,9 +1806,7 @@ CONTAINS
 
     ! Re-Compute first equation (definition of the gradient)
     CALL HDG_precalculatedfirstequation()
-#ifndef TOR3D
     CALL hdg_residual%invalidate_mesh()
-#endif
 
   END SUBROUTINE rebuild_mesh_solver_state
 
@@ -1866,11 +1893,7 @@ CONTAINS
     l = LEN(save_name)
     i = INDEX(save_name, '/', .TRUE.)
     save_name = save_name(i + 1:l)
-    ! look for the P of the order of the polynomial (P4 for example)
-    i = INDEX(save_name, 'P', .TRUE.)
-    WRITE (Num, "(i10)") refElPol%nDeg
-    save_name(i+1:i+1) = TRIM(ADJUSTL(Num))
-
+    CALL set_mesh_order_suffix(save_name, refElPol%nDeg)
 
 #ifdef TOR3D
     ! Add the number of toroidal elements
@@ -1981,10 +2004,14 @@ CONTAINS
 #endif
 
   SUBROUTINE update_solution_arrays()
-    DEALLOCATE(sol%u_tilde)
-    DEALLOCATE(sol%u_tilde0)
-    ALLOCATE(sol%u_tilde(phys%neq*Mesh%Nfaces*Mesh%Nnodesperface))
-    ALLOCATE(sol%u_tilde0(phys%neq*Mesh%Nfaces*Mesh%Nnodesperface))
+    INTEGER :: trace_size
+
+    trace_size = phys%neq*Mesh%Nfaces*Mesh%Nnodesperface
+#ifdef TOR3D
+    trace_size = phys%neq*numer%ntor*(Mesh%Nfaces*refElTor%Nfl + Mesh%Nelems*refElPol%Nnodes2D)
+#endif
+    DEALLOCATE(sol%u_tilde,sol%u_tilde0)
+    ALLOCATE(sol%u_tilde(trace_size),sol%u_tilde0(trace_size))
     CALL extractFaceSolution()
     sol%u_tilde0 = sol%u_tilde
 
@@ -2228,6 +2255,10 @@ CONTAINS
 
 
   SUBROUTINE set_parameters()
+#ifdef TOR3D
+    INTEGER :: ntorloc,Nfl
+#endif
+
     order = refElPol%nDeg
 #ifdef TOR3D
     Ndim = 3                                               ! Number of dimensions
@@ -2369,7 +2400,7 @@ ENDSUBROUTINE update_delta_te
 
   SUBROUTINE load_mesh()
     CHARACTER(LEN=1024) :: ordered_mesh_name, mesh_filename
-    INTEGER             :: mesh_flip
+    INTEGER             :: mesh_flip, geometry_order, n
 
     IF(switch%readMeshFromSol) THEN
        CALL HDF5_load_mesh_from_solution(save_name)
@@ -2379,6 +2410,17 @@ ENDSUBROUTINE update_delta_te
        
       mesh_flip = 1
       IF((switch%testcase .GE. 60) .AND. (switch%testcase .LT. 80)) mesh_flip = 0
+      n = LEN_TRIM(mesh_input_name)
+      IF (n > 4) THEN
+         IF (mesh_input_name(n-3:n) == '.geo') THEN
+            IF (nb_args == 2) ERROR STOP 'A .geo start with a native solution requires readMeshFromSol.'
+            adapt%geometry_path = mesh_input_name
+            geometry_order = 0
+            IF (switch%set_2d_order) geometry_order = switch%order_2d
+            mesh_input_name = './res/mesh_from_geometry.msh'
+            CALL mesh_from_geometry(TRIM(adapt%geometry_path), geometry_order, TRIM(mesh_input_name))
+         END IF
+      END IF
       CALL resolve_input_filename(mesh_input_name, '.msh', mesh_filename, ierr)
       IF (ierr /= 0) THEN
          IF (MPIvar%glob_id == 0) WRITE(*,*) 'Mesh input file not found: ', TRIM(mesh_filename)
@@ -2402,10 +2444,6 @@ ENDSUBROUTINE update_delta_te
          ENDIF
       ENDIF
 
-
-      IF ((switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80)) THEN
-         Mesh%X(:,1) = Mesh%X(:,1) - geom%R0
-      END IF
       IF (adapt%shockcp_adapt .GT. 0 .AND. MPIvar%glob_id == 0) THEN
          CALL copy_file(mesh_filename,"./res/temp.msh")
       ENDIF
@@ -2415,7 +2453,7 @@ ENDSUBROUTINE update_delta_te
 
   SUBROUTINE check_input_arguments()
     INTEGER :: n, ext_length, i
-    CHARACTER(LEN=4), PARAMETER :: mesh_extensions(2) = [CHARACTER(LEN=4) :: '.msh', '.h5']
+    CHARACTER(LEN=4), PARAMETER :: mesh_extensions(3) = [CHARACTER(LEN=4) :: '.msh', '.h5', '.geo']
 
     ! Check the number of input arguments
     nb_args = iargc()
@@ -2486,7 +2524,7 @@ ENDSUBROUTINE update_delta_te
     ENDIF
 
     DEALLOCATE(sol%u0)
-    ALLOCATE(sol%u0(Mesh%Nelems*Mesh%Nnodesperelem*phys%neq,time%tis))
+    ALLOCATE(sol%u0(SIZE(sol%u),time%tis))
     sol%u0 = 0.d0
 
     IF (PRESENT(transfer)) THEN
@@ -2497,11 +2535,19 @@ ENDSUBROUTINE update_delta_te
        Mesh_prec%X = Mesh_prec%X*phys%lscale
 #ifdef PARALL
        CALL gather_mesh(Mesh_in=Mesh_prec, T_glob=T_glob, X_glob=X_glob)
+#ifdef TOR3D
+       CALL local_transfer%build(T_glob, X_glob, Mesh%T, Mesh%X, toroidal_shape=[refElTor%Nnodes1D,numer%ntor])
+#else
        CALL local_transfer%build(T_glob, X_glob, Mesh%T, Mesh%X)
+#endif
        DEALLOCATE(T_glob, X_glob)
        NULLIFY(T_glob, X_glob)
 #else
+#ifdef TOR3D
+       CALL local_transfer%build(Mesh_prec%T, Mesh_prec%X, Mesh%T, Mesh%X, toroidal_shape=[refElTor%Nnodes1D,numer%ntor])
+#else
        CALL local_transfer%build(Mesh_prec%T, Mesh_prec%X, Mesh%T, Mesh%X)
+#endif
 #endif
        Mesh%X = Mesh%X/phys%lscale
        Mesh_prec%X = Mesh_prec%X/phys%lscale
@@ -2520,8 +2566,12 @@ ENDSUBROUTINE update_delta_te
     IF (.NOT. retain_history) time%bdf_start_step = time%ik-1
     DO history_id = 1, n_history
 #ifdef PARALL
+#ifdef TOR3D
+       CALL gather_solution_3d(Mesh_prec, previous_history(:,history_id), u_glob=u_glob)
+#else
        CALL gather_solution(Mesh_in=Mesh_prec, Nnodesperelem=Mesh_prec%Nnodesperelem, &
             u_in=previous_history(:,history_id), u_glob=u_glob)
+#endif
        CALL transfer%apply(u_glob, sol%u0(:,history_id))
        DEALLOCATE(u_glob)
        NULLIFY(u_glob)

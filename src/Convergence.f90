@@ -31,9 +31,7 @@ PROGRAM Convergence
 #endif
   USE HDG_LimitingTechniques
   USE residual_norm_module, ONLY: computeResidual
-#ifndef TOR3D
   USE hdg_residual_module, ONLY: hdg_residual
-#endif
   IMPLICIT NONE
 
   TYPE(solver_status_t) :: linear_status
@@ -80,6 +78,9 @@ PROGRAM Convergence
 
   ! Read input file param.txt
   CALL read_input()
+#ifdef TOR3D
+  IF (hdg_residual%get_mode() /= 'off') ERROR STOP 'HDG residual reporting in 3D is available in MHDG'
+#endif
   IF (MPIvar%glob_id == 0) THEN
     IF (TRIM(numer%newton_formulation)/='absolute') WRITE(6,'(A)') &
          'WARNING: Convergence overrides newton_formulation to absolute.'

@@ -25,13 +25,18 @@ CONTAINS
     dpf=-dwm
   END SUBROUTINE evaluate_bohm_blend
 
-  PURE SUBROUTINE evaluate_isothermal_bohm_target(uhat,velocity,cs,bn,angle_threshold,energy_threshold, &
+  PURE SUBROUTINE evaluate_isothermal_bohm_target(density,velocity,cs,bn,angle_threshold,density_threshold, &
        delta,free_weight,target_coefficient)
-    REAL*8, INTENT(IN) :: uhat(:),velocity,cs,bn,angle_threshold,energy_threshold
+    REAL*8, INTENT(IN) :: density,velocity,cs,bn,angle_threshold,density_threshold
     REAL*8, INTENT(OUT) :: delta,free_weight,target_coefficient
-    REAL*8 :: beta,sn
+    REAL*8 :: beta,sn,positive_density
 
-    CALL energy_suppression(uhat(3),energy_threshold,beta)
+    ! Revival scales the target using the normalized plasma density.
+    beta=1.d0
+    IF(density_threshold>0.d0)THEN
+      positive_density=MAX(density,0.d0)
+      beta=positive_density/(positive_density+density_threshold)
+    ENDIF
     sn=SIGN(1.d0,bn)
     delta=1.d0
     free_weight=0.d0
@@ -40,7 +45,7 @@ CONTAINS
       IF(angle_threshold>0.d0)target_coefficient=sn*cs*beta*ABS(bn)/angle_threshold
       RETURN
     ENDIF
-    IF(ABS(velocity)<=cs/beta)THEN
+    IF(ABS(velocity)*beta<=cs)THEN
       target_coefficient=sn*cs*beta
       RETURN
     ENDIF

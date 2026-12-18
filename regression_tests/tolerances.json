@@ -17,6 +17,15 @@
       "relative_l2_max": 1e-8,
       "normalized_linf_max": 1e-8
     },
+    "warm_3d_converged": {
+      "description": "Converged 3D restart at MPI4/OMP4, with headroom for repeated density and electron energy gradient peaks",
+      "relative_l2_max": 1e-8,
+      "normalized_linf_max": 1e-8,
+      "gradient_equation_overrides": {
+        "rho": {"normalized_linf_max": 1e-7},
+        "nEe": {"normalized_linf_max": 3e-8}
+      }
+    },
     "me_recovery_converged": {
       "description": "Converged ME temporal-recovery repeats; maximum-norm headroom for observed MPI4/OMP4 variation",
       "relative_l2_max": 1e-8,

@@ -54,8 +54,10 @@ recycling, not plasma or neutral transport.
 
 The [smooth Bohm momentum condition](../numerics/bohm-boundary.md) reduces
 the target with angle and energy and releases it through outward Mach.
-It retains full momentum diffusion; the recycling flux selection above
-remains independent.
+By default, the free-flow weight also multiplies the diffusive momentum
+flux. Set `bohm_momentum_always_include_diffusion = .true.` in `PHYS_LST`
+for full momentum diffusion on every branch. This setting is independent
+of the particle flux used for recycling.
 
 The neutral flux includes diffusion, optional pressure transport and, for
 NeutralGamma, parallel flow:
@@ -68,16 +70,19 @@ NeutralGamma, parallel flow:
 \right].
 ```
 
-Here $u_{\parallel n}=0$ in the diffusive neutral model;
-$\mathsf P_n=I$ for isotropic diffusion or $I-\boldsymbol b\boldsymbol b^T$
-for perpendicular diffusion. $\phi=1$ when the neutral limiter is off;
-$\lambda=0$ when pressure transport is off. $T_i^{\mathrm{lim}}$ and $T_s$
+In the diffusive neutral model $u_{\parallel n}=0$. By default,
+`neutral_perpendicular_diffusion = .true.` projects diffusion across the
+magnetic field, $\mathsf P_n=I-\boldsymbol b\boldsymbol b^T$. Set it to
+`.false.` in `SWITCH_LST` for isotropic diffusion, $\mathsf P_n=I$.
+The neutral limiter gives $\phi=1$ when disabled, and $\lambda=0$ when
+pressure transport is off. $T_i^{\mathrm{lim}}$ and $T_s$
 are the limited ion temperature and configured temperature suppression.
 Neutral absorption is
 $F_{\mathrm{abs}}=(1-r_n)n_nc_n/\sqrt{2\pi}$, where $r_n$ is the neutral
 reflection fraction and $c_n$ the thermal speed based on $T_i^{\mathrm{lim}}$.
 Plasma recycling and neutral reflection are separate settings: $r_n$ uses
-`Re_n`, or `Re_n_pump` at pump walls.
+`Re_n` (default 1), or `Re_n_pump` at pump walls (default 0.95 for thermal
+neutrals). The two defaults are independent.
 
 ## HDG realization
 
@@ -105,9 +110,11 @@ The neutral boundary equation is
 
 Both the element face equation and BC use $\widehat U$ for wall convection,
 state-dependent coefficients, limiter and losses, and $Q$ for gradients.
-The limiter and stabilization coefficients remain lagged; stabilization uses
-unlimited diffusion. The optional recycled diffusion coupling and its gradient
-Jacobian are enabled together. Plasma stabilization is not recycled.
+The neutral limiter is lagged. Stabilization uses unlimited diffusion.
+For the five-equation 2D model, automatic stabilization includes the
+[trace derivatives](../numerics/thermal-stabilization.md) in the Jacobian.
+The optional recycled diffusion coupling and its gradient Jacobian are
+enabled together. Plasma stabilization is excluded from recycling.
 
 The general volume/face coefficient convention is described in
 [Diffusion in HDG](../numerics/diffusion.md). These are weak face equations;

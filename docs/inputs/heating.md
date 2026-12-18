@@ -5,14 +5,19 @@ to the plasma energy equations. Each channel specifies deposited power per unit
 volume in W/m³. Profiles can be fixed or vary in time, with either fixed or
 moving magnetic equilibrium.
 
-This guide covers heating supplied on a rectangular cylindrical $R,Z$ grid.
-The ion and electron channels are prescribed separately; positive values add
-energy to the corresponding equation.
+Supply power densities on a rectangular cylindrical $R,Z$ grid or prescribe
+[Gaussian volume sources](gaussian-sources.md) by their totals.
 
-In the 2D NGammaTiTe family, imported heating is added in testcases 50–69,
-on top of any testcase-specific sources. Manufactured convergence cases are
-excluded. The separate analytical Gaussian-heating option retains its
-50–59 scope.
+In 2D and toroidal 3D NGammaTiTe models, imported heating adds to other
+prescribed sources in testcases 50–69. The `heating_power` Gaussian
+applies to testcases 50–59 and requires equilibrium surface
+data, including the magnetic axis used to position the source. Standalone
+3D field grids support imported heating and fixed-centre Gaussian groups.
+
+In 3D, the same poloidal heating profile is evaluated on every toroidal
+quadrature plane. Use the same Gaussian input power as in 2D. In an
+axisymmetric extrusion, a sector of width `tmax` receives `tmax/(2*pi)`
+of the power deposited on the corresponding 2D full-torus mesh.
 
 ## Configuration
 

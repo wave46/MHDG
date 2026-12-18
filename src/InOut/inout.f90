@@ -16,7 +16,8 @@ MODULE in_out
   USE balance_diagnostics, ONLY: balance_diag, balance_diagnostics_mode_name
   USE GLOBALS
   USE density_diagnostics_module, ONLY: density_diagnostics_available, save_density_diagnostics
-  USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position
+  USE magnetic_field, ONLY: reconstruct_feedback_derivative_history, magnetic_input_position, uses_3d_field_grid, &
+       save_feedback_chords
   USE MPI_OMP
   USE printutils
   USE magnetic_geometry_state, ONLY: magnetic_equilibrium, &
@@ -26,9 +27,15 @@ MODULE in_out
   USE magnetic_topology, ONLY: topology_limited, topology_lower_single_null, &
        lcfs_source_wall, lcfs_source_xpoint, magnetic_region_core, &
        magnetic_region_main_sol, magnetic_region_private_flux
+#ifdef TEMPERATURE
+  USE impurity_radiation_model, ONLY: get_impurity_cooling_limits
+#endif
 #if defined(NEUTRAL) && defined(TEMPERATURE)
   USE physics, ONLY: evaluate_neutral_flux_limiter_state
   USE neutral_flux_limiter, ONLY: neutral_flux_limiter_result_t
+#endif
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+  USE physics, ONLY: neutral_rt, neutral_ne_floor, neutral_rydberg_energy_phys
 #endif
 
   IMPLICIT NONE
@@ -506,8 +513,13 @@ CONTAINS
   SUBROUTINE HDF5_save_solution(fname, keep_existing)
 
 #ifdef PARALL
-    USE communications, ONLY: gather_mesh, gather_solution, gather_additional, &
+    USE communications, ONLY: gather_mesh, gather_additional, &
          gather_magnetic_field, gather_nodal_values, gather_magnetic_geometry
+#ifdef TOR3D
+    USE communications, ONLY: gather_solution_3d
+#else
+    USE communications, ONLY: gather_solution
+#endif
 #endif
     IMPLICIT NONE
 
@@ -517,9 +529,6 @@ CONTAINS
     INTEGER(HID_T)          :: file_id, group_id1
     INTEGER                 :: ierr
 
-#ifdef TOR3D
-    CHARACTER(70)           :: nip, nit, ngd
-#endif
 #ifdef PARALL
     INTEGER, POINTER        :: T_glob(:,:), Tb_glob(:,:), extfaces_glob(:,:), intfaces_glob(:,:), boundaryFlag_glob(:), periodic_faces_glob(:), F_glob(:,:), N_glob(:,:), face_info_glob(:,:), Tlin_glob(:,:), flag_elems_sc_glob(:)
     REAL*8, POINTER         :: u_tilde_glob(:), u_glob(:), q_glob(:), magnetic_psi_glob(:), magnetic_flux_glob(:), Jtor_glob(:), elemSize_glob(:), scdiff_nodes_glob(:,:)
@@ -539,18 +548,7 @@ CONTAINS
     ! Output may follow a remesh/rollback before the next transport update.
     IF (switch%transport_1d) CALL transport_model_1d%prepare_diffusion_shapes()
 
-#ifdef TOR3D
-    IF (MPIvar%glob_size .GT. 1) THEN
-       WRITE (nip, *) MPIvar%ipol
-       WRITE (nit, *) MPIvar%itor
-       WRITE (ngd, *) MPIvar%glob_size
-       fname_complete = TRIM(ADJUSTL(fname))//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
-    ELSE
-       fname_complete = TRIM(ADJUSTL(fname))//'.h5'
-    END IF
-#else
     fname_complete = TRIM(ADJUSTL(fname))//'.h5'
-#endif
 
 #ifndef PARALL
     ! Create file
@@ -589,6 +587,7 @@ CONTAINS
     CALL HDF5_array2D_saving(group_id1, phys%B, SIZE(phys%B, 1), SIZE(phys%B, 2), 'magnetic_field')
     ! Save normalized psi
     CALL HDF5_array1D_saving(group_id1, phys%magnetic_psi, SIZE(phys%magnetic_psi), 'magnetic_psi')
+    IF (uses_3d_field_grid()) CALL HDF5_logical_saving(group_id1, .FALSE., 'normalized_flux_available')
     ! Save magnetic flux
     CALL HDF5_array1D_saving(group_id1, phys%magnetic_flux, SIZE(phys%magnetic_flux), 'magnetic_flux')
     ! Save toroidal current
@@ -615,6 +614,7 @@ CONTAINS
     
     ! Save mesh related arrays
     CALL HDF5_group_create('mesh', file_id, group_id1, ierr)
+    CALL save_poloidal_reference_element(group_id1)
     ! Save boundary structure
     CALL HDF5_array2D_saving_int(group_id1, Mesh%extfaces, SIZE(Mesh%extfaces, 1), SIZE(Mesh%extfaces, 2), 'extfaces')
     CALL HDF5_array1D_saving_int(group_id1, Mesh%boundaryFlag, SIZE(Mesh%boundaryFlag, 1), 'boundaryFlag')
@@ -677,7 +677,11 @@ CONTAINS
 #else
 
     ! gather solution, mesh and magnetic related arrays
+#ifdef TOR3D
+    CALL gather_solution_3d(Mesh, sol%u, sol%q, sol%u_tilde, u_glob, q_glob, u_tilde_glob)
+#else
     CALL gather_solution(Mesh_in = Mesh, Nnodesperelem = Mesh%Nnodesperelem, Nnodesperface = Mesh%Nnodesperface, u_tilde_in = sol%u_tilde, u_in = sol%u, q_in = sol%q,  u_tilde_glob = u_tilde_glob, u_glob = u_glob, q_glob = q_glob)
+#endif
 
     IF(switch%OhmicSrc) THEN
        IF ((switch%RMP) .OR. (switch%Ripple)) THEN
@@ -740,6 +744,7 @@ CONTAINS
        END IF
 
       CALL HDF5_group_create('mesh', file_id, group_id1, ierr)
+      CALL save_poloidal_reference_element(group_id1)
       CALL HDF5_integer_saving(group_id1,Mesh%Ndim,'Ndim')
       CALL HDF5_integer_saving(group_id1,Mesh%Nno_glob,'Nnodes')
       CALL HDF5_integer_saving(group_id1,Mesh%Nel_glob,'Nelems')
@@ -808,6 +813,7 @@ CONTAINS
        CALL HDF5_array1D_saving(group_id1, magnetic_flux_glob, SIZE(magnetic_flux_glob), 'magnetic_flux')
        ! Save normalized psi
        CALL HDF5_array1D_saving(group_id1, magnetic_psi_glob, SIZE(magnetic_psi_glob), 'magnetic_psi')
+       IF (uses_3d_field_grid()) CALL HDF5_logical_saving(group_id1, .FALSE., 'normalized_flux_available')
        ! Save toroidal current
        IF (switch%ohmicsrc) THEN
           CALL HDF5_array1D_saving(group_id1, Jtor_glob, SIZE(Jtor_glob), 'Jtor')
@@ -868,6 +874,38 @@ CONTAINS
   ENDIF
   CONTAINS
 
+    SUBROUTINE save_poloidal_reference_element(mesh_group_id)
+      INTEGER(HID_T), INTENT(IN) :: mesh_group_id
+      INTEGER(HID_T) :: reference_id
+      INTEGER :: ierr_local
+
+      CALL HDF5_group_create('reference_element', mesh_group_id, reference_id, ierr_local)
+      CALL HDF5_integer_saving(reference_id, 1, 'schema_version')
+      CALL HDF5_integer_saving(reference_id, refElPol%Ndeg, 'degree')
+
+      CALL HDF5_array2D_saving(reference_id, refElPol%coord2d, refElPol%Nnodes2D, 2, 'nodes')
+      CALL HDF5_array1D_saving(reference_id, refElPol%coord1d, refElPol%Nnodes1D, 'edge_nodes')
+      CALL HDF5_array2D_saving_int(reference_id, refElPol%face_nodes, refElPol%Nfaces, &
+           refElPol%Nfacenodes, 'face_nodes')
+
+      ! The quadrilateral basis rows use a different ordering from gauss_points2D.
+      CALL HDF5_array2D_saving(reference_id, MATMUL(refElPol%N2D, refElPol%coord2d), &
+           refElPol%NGauss2D, 2, 'gauss_points')
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_weights2D, refElPol%NGauss2D, 'gauss_weights')
+      CALL HDF5_array2D_saving(reference_id, refElPol%N2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Nxi2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape_xi')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Neta2D, refElPol%NGauss2D, &
+           refElPol%Nnodes2D, 'shape_eta')
+
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_points1D, refElPol%NGauss1D, 'edge_gauss_points')
+      CALL HDF5_array1D_saving(reference_id, refElPol%gauss_weights1D, refElPol%NGauss1D, 'edge_gauss_weights')
+      CALL HDF5_array2D_saving(reference_id, refElPol%N1D, refElPol%NGauss1D, refElPol%Nnodes1D, 'edge_shape')
+      CALL HDF5_array2D_saving(reference_id, refElPol%Nxi1D, refElPol%NGauss1D, refElPol%Nnodes1D, 'edge_shape_xi')
+      CALL HDF5_group_close(reference_id, ierr_local)
+    END SUBROUTINE save_poloidal_reference_element
+
     SUBROUTINE save_diagnostics(parent_id, u_values, q_values, connectivity, &
          &magnetic_field)
       INTEGER(HID_T), INTENT(IN) :: parent_id
@@ -882,7 +920,7 @@ CONTAINS
       diagnostics_enabled = diagnostics_enabled .OR. (utils%line_integrated_density_diagnostics .AND. density_diagnostics_available)
 #if defined(NEUTRAL) && defined(TEMPERATURE)
       diagnostics_enabled = diagnostics_enabled .OR. &
-           &switch%neutral_flux_limiter_save_2d
+           &switch%neutral_flux_limiter_save_diagnostics
 #endif
       IF (.NOT. diagnostics_enabled) RETURN
 
@@ -891,7 +929,7 @@ CONTAINS
       CALL balance_diag%write_hdf5(diagnostics_id)
       CALL save_density_diagnostics(diagnostics_id)
 #if defined(NEUTRAL) && defined(TEMPERATURE)
-      IF (switch%neutral_flux_limiter_save_2d) THEN
+      IF (switch%neutral_flux_limiter_save_diagnostics) THEN
          CALL save_neutral_flux_limiter_diagnostics(diagnostics_id, u_values, &
               &q_values, connectivity, magnetic_field)
       ENDIF
@@ -909,7 +947,8 @@ CONTAINS
       TYPE(neutral_flux_limiter_result_t) :: limiter_result
       INTEGER(HID_T) :: limiter_id, fields_id
       INTEGER :: iel, inode, field_index, u_index, q_index, node, ierr_local
-      INTEGER :: nelems, nodes_per_element
+      INTEGER :: nelems, nodes_per_element, poloidal_nodes, sectors, toroidal_nodes
+      INTEGER :: sector, toroidal_node, node_offset, state_nodes
       REAL*8 :: dnn, magnetic_norm
       REAL*8 :: u_local(simpar%Neq), q_local(simpar%Ndim*simpar%Neq)
       REAL*8 :: magnetic_direction(simpar%Ndim)
@@ -918,29 +957,43 @@ CONTAINS
 
       nelems = SIZE(connectivity, 1)
       nodes_per_element = SIZE(connectivity, 2)
-      ALLOCATE(dnn_field(nelems*nodes_per_element))
-      ALLOCATE(phi_field(nelems*nodes_per_element))
-      ALLOCATE(unlimited_norm_field(nelems*nodes_per_element))
-      ALLOCATE(cap_field(nelems*nodes_per_element))
+      poloidal_nodes = SIZE(magnetic_field, 1)
+      sectors = 1
+      toroidal_nodes = 1
+#ifdef TOR3D
+      sectors = numer%ntor
+      toroidal_nodes = refElTor%Nnodes1D
+      poloidal_nodes = poloidal_nodes/Mesh%Nnodes_toroidal
+#endif
+      state_nodes = nelems*nodes_per_element*sectors*toroidal_nodes
+      ALLOCATE(dnn_field(state_nodes), phi_field(state_nodes), &
+           &unlimited_norm_field(state_nodes), cap_field(state_nodes))
 
-      DO iel = 1, nelems
-         DO inode = 1, nodes_per_element
-            field_index = inode + (iel - 1)*nodes_per_element
-            u_index = 1 + (field_index - 1)*simpar%Neq
-            q_index = 1 + (field_index - 1)*simpar%Ndim*simpar%Neq
-            node = connectivity(iel, inode)
-            u_local = u_values(u_index:u_index + simpar%Neq - 1)
-            q_local = q_values(q_index:q_index + simpar%Ndim*simpar%Neq - 1)
-            magnetic_norm = SQRT(SUM(magnetic_field(node, :)**2))
-            magnetic_direction = magnetic_field(node, 1:simpar%Ndim)/magnetic_norm
+      ! Follow the checkpoint's prism ordering. Magnetic planes share the node
+      ! on a sector interface, while the elemental solution keeps both copies.
+      field_index = 0
+      DO sector = 1, sectors
+         DO iel = 1, nelems
+            DO toroidal_node = 1, toroidal_nodes
+               node_offset = ((sector - 1)*(toroidal_nodes - 1) + toroidal_node - 1)*poloidal_nodes
+               DO inode = 1, nodes_per_element
+                  field_index = field_index + 1
+                  u_index = 1 + (field_index - 1)*simpar%Neq
+                  q_index = 1 + (field_index - 1)*simpar%Ndim*simpar%Neq
+                  node = connectivity(iel, inode) + node_offset
+                  u_local = u_values(u_index:u_index + simpar%Neq - 1)
+                  q_local = q_values(q_index:q_index + simpar%Ndim*simpar%Neq - 1)
+                  magnetic_norm = SQRT(SUM(magnetic_field(node, :)**2))
+                  magnetic_direction = magnetic_field(node, 1:simpar%Ndim)/magnetic_norm
 
-            CALL evaluate_neutral_flux_limiter_state(u_local, q_local, &
-                 &magnetic_direction, dnn, limiter_result)
-            dnn_field(field_index) = dnn
-            phi_field(field_index) = limiter_result%phi
-            unlimited_norm_field(field_index) = &
-                 &limiter_result%unlimited_flux_norm
-            cap_field(field_index) = limiter_result%flux_cap
+                  CALL evaluate_neutral_flux_limiter_state(u_local, q_local, &
+                       &magnetic_direction, dnn, limiter_result)
+                  dnn_field(field_index) = dnn
+                  phi_field(field_index) = limiter_result%phi
+                  unlimited_norm_field(field_index) = limiter_result%unlimited_flux_norm
+                  cap_field(field_index) = limiter_result%flux_cap
+               ENDDO
+            ENDDO
          ENDDO
       ENDDO
 
@@ -1041,6 +1094,8 @@ CONTAINS
       CALL HDF5_logical_saving(magnetic_group_id, input%field_direction_from_element_flux, 'field_direction_from_element_flux')
       CALL HDF5_logical_saving(magnetic_group_id, poloidal_field_fit%is_valid, &
            'field_fit_valid')
+      CALL HDF5_logical_saving(magnetic_group_id, poloidal_field_fit%full_grid_fallback, &
+           'field_fit_full_grid_fallback')
       CALL HDF5_real_saving(magnetic_group_id, poloidal_field_fit%alpha, &
            'field_fit_alpha')
       CALL HDF5_real_saving(magnetic_group_id, poloidal_field_fit%relative_rms, &
@@ -1113,6 +1168,13 @@ CONTAINS
     !**********************************************************************
     SUBROUTINE save_simulation_parameters()
       INTEGER(HID_T) :: group_id1, group_id2
+#ifdef TEMPERATURE
+      REAL*8 :: impurity_temperature_limits(2), impurity_log_rate_limits(2)
+#endif
+
+      INTEGER(HID_T) :: boundary_group_id
+      INTEGER :: tag
+      CHARACTER(LEN=16) :: tag_name
 
       ! Create simulation parameters group
       CALL HDF5_group_create('simulation_parameters', file_id, group_id1, ierr)
@@ -1169,6 +1231,20 @@ CONTAINS
 
       ! Create physics parameters group
       CALL HDF5_group_create('physics', group_id1, group_id2, ierr)
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+      CALL save_hydrogen_rates(group_id2)
+#endif
+      IF (phys%initial_state%active) &
+           CALL save_prescribed_state(group_id2, 'initial_state', phys%initial_state, phys%initial_flux_gaussian_width)
+      IF (ANY(phys%weak_boundary_state%active)) THEN
+         CALL HDF5_group_create('weak_boundary_state', group_id2, boundary_group_id, ierr)
+         DO tag = 1, SIZE(phys%weak_boundary_state)
+            IF (.NOT. phys%weak_boundary_state(tag)%active) CYCLE
+            WRITE (tag_name, '(I0)') tag
+            CALL save_prescribed_state(boundary_group_id, TRIM(tag_name), phys%weak_boundary_state(tag))
+         END DO
+         CALL HDF5_group_close(boundary_group_id, ierr)
+      ENDIF
       CALL HDF5_string_array1D_saving(group_id2, phys%phyVarNam, 'physical_variable_names')
       CALL HDF5_string_array1D_saving(group_id2, phys%conVarNam, 'conservative_variable_names')
       CALL HDF5_real_saving(group_id2, phys%a, 'a')
@@ -1197,6 +1273,7 @@ CONTAINS
       CALL HDF5_real_saving(group_id2, phys%heating_sigmaz, 'heating_sigmaz')
       CALL HDF5_real_saving(group_id2, phys%heating_ion_fraction, 'heating_ion_fraction')
       CALL HDF5_integer_saving(group_id2, phys%heating_equation, 'heating_equation')
+      IF (ALLOCATED(input%gaussian_sources)) CALL save_gaussian_sources(group_id2, input%gaussian_sources)
       CALL HDF5_string_saving(group_id2, phys%neutral_flux_limiter_mode, 'neutral_flux_limiter_mode')
       CALL HDF5_string_saving(group_id2, phys%neutral_flux_limiter_tn_source, 'neutral_flux_limiter_tn_source')
       CALL HDF5_real_saving(group_id2, phys%neutral_flux_limiter_tn, 'neutral_flux_limiter_tn')
@@ -1209,6 +1286,18 @@ CONTAINS
          CALL HDF5_string_array1D_saving(group_id2, phys%impurity_names, 'impurity_names')
          CALL HDF5_array1D_saving(group_id2, phys%impurity_concentrations, phys%n_impurities, &
               &'impurity_concentrations')
+#ifdef TEMPERATURE
+         IF (ALLOCATED(phys%alpha_cooling_factor_impurities)) THEN
+            CALL get_impurity_cooling_limits(impurity_temperature_limits, impurity_log_rate_limits)
+            CALL HDF5_array2D_saving(group_id2, phys%alpha_cooling_factor_impurities, &
+                 &SIZE(phys%alpha_cooling_factor_impurities, 1), phys%n_impurities, &
+                 &'impurity_cooling_coefficients_adim')
+            CALL HDF5_array1D_saving(group_id2, impurity_temperature_limits, 2, &
+                 &'impurity_cooling_temperature_limits_adim')
+            CALL HDF5_array1D_saving(group_id2, impurity_log_rate_limits, 2, &
+                 &'impurity_cooling_log_rate_limits_adim')
+         ENDIF
+#endif
       ENDIF
       CALL HDF5_logical_saving(group_id2, phys%apply_trim, 'apply_trim')
       CALL HDF5_logical_saving(group_id2, phys%recycle_plasma_diffusion, 'recycle_plasma_diffusion')
@@ -1246,6 +1335,9 @@ CONTAINS
       CALL HDF5_real_saving(group_id2, phys%dfcoef, 'dfcoef')
       CALL HDF5_real_saving(group_id2, phys%dexbcoef, 'dexbcoef')
       CALL HDF5_real_saving(group_id2, phys%bohmth, 'bohmth')
+#ifndef TEMPERATURE
+      CALL HDF5_real_saving(group_id2, phys%bohm_density_thresh, 'bohm_density_thresh')
+#endif
       CALL HDF5_real_saving(group_id2, phys%bohm_energy_thresh, 'bohm_energy_thresh')
       CALL HDF5_real_saving(group_id2, phys%epn, 'epn')
       CALL HDF5_real_saving(group_id2, phys%Gmbohm, 'Gmbohm')
@@ -1259,13 +1351,6 @@ CONTAINS
       CALL HDF5_string_saving(group_id2, phys%core_heat_conduction_mode, 'core_heat_conduction_mode')
       CALL HDF5_real_saving(group_id2, phys%T_fluxlim_maxi, 'T_fluxlim_maxi')
       CALL HDF5_real_saving(group_id2, phys%T_fluxlim_maxe, 'T_fluxlim_maxe')
-      IF (switch%import_diffusion_1D) THEN 
-         CALL HDF5_array1D_saving(group_id2, phys%rho_1D, SIZE(phys%rho_1D), 'rho_1D')
-         CALL HDF5_array1D_saving(group_id2, phys%diff_n_1D, SIZE(phys%diff_n_1D), 'diff_n_1D')
-         CALL HDF5_array1D_saving(group_id2, phys%diff_u_1D, SIZE(phys%diff_u_1D), 'diff_u_1D')
-         CALL HDF5_array1D_saving(group_id2, phys%diff_e_1D, SIZE(phys%diff_e_1D), 'diff_e_1D')
-         CALL HDF5_array1D_saving(group_id2, phys%diff_ee_1D, SIZE(phys%diff_ee_1D), 'diff_ee_1D')
-      ENDIF
       CALL HDF5_group_close(group_id2, ierr)
          
 
@@ -1293,6 +1378,8 @@ CONTAINS
       CALL HDF5_logical_saving(group_id2, switch%driftdia, 'diamagnetic_drift')
       CALL HDF5_logical_saving(group_id2, switch%driftexb, 'ExB_drift')
       CALL HDF5_logical_saving(group_id2, switch%steady, 'steady')
+      IF (switch%dd_metis .AND. MPIvar%glob_size > 1) &
+           CALL HDF5_logical_saving(group_id2, switch%dd_metis, 'dd_metis')
       CALL HDF5_integer_saving(group_id2, switch%testcase, 'testcase')
       CALL HDF5_logical_saving(group_id2, switch%ohmicsrc, 'ohmicsrc')
       CALL HDF5_logical_saving(group_id2, switch%ME, 'ME')
@@ -1316,10 +1403,15 @@ CONTAINS
       CALL HDF5_logical_saving(group_id2, switch%flux_limiter, 'flux_limiter')
       CALL HDF5_logical_saving(group_id2, switch%impurity_radiation, 'impurity_radiation')
       CALL HDF5_logical_saving(group_id2, switch%external_heating, 'external_heating')
-      CALL HDF5_logical_saving(group_id2, switch%import_diffusion_1D, 'import_diffusion_1D')
+      ! Keep the historical switch in solution files. Prescribed profiles use /transport_1d.
+      CALL HDF5_logical_saving(group_id2, .FALSE., 'import_diffusion_1D')
       CALL HDF5_logical_saving(group_id2, switch%neutral_perpendicular_diffusion, 'neutral_perpendicular_diffusion')
       CALL HDF5_logical_saving(group_id2, switch%neutral_wall_sources_in_elements, 'neutral_wall_sources_in_elements')
-      CALL HDF5_logical_saving(group_id2, switch%neutral_flux_limiter_save_2d, 'neutral_flux_limiter_save_2d')
+      CALL HDF5_logical_saving(group_id2, switch%neutral_flux_limiter_save_diagnostics, &
+           &'neutral_flux_limiter_save_diagnostics')
+#ifndef TOR3D
+      CALL HDF5_logical_saving(group_id2, switch%neutral_flux_limiter_save_diagnostics, 'neutral_flux_limiter_save_2d')
+#endif
       CALL HDF5_string_saving(group_id2, &
            balance_diagnostics_mode_name(balance_diag%get_mode()), &
            'balance_diagnostics_mode')
@@ -1399,6 +1491,72 @@ CONTAINS
 
     ENDSUBROUTINE save_simulation_parameters
 
+#if defined(NEUTRAL) && defined(TEMPERATURE) && defined(AMJUELSPLINES) && defined(EXPANDEDCX) && (defined(THERMALCX) || defined(AMJUELCX))
+    SUBROUTINE save_hydrogen_rates(parent_id)
+      INTEGER(HID_T), INTENT(IN) :: parent_id
+      INTEGER(HID_T) :: rates_id
+      INTEGER :: ierr_local
+
+      CALL HDF5_group_create('hydrogen_rates', parent_id, rates_id, ierr_local)
+      CALL HDF5_integer_saving(rates_id, 1, 'schema_version')
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.5JH', 'ionization_model')
+#ifdef THREEBODYREC
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.8JH', 'recombination_model')
+#else
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 2.1.8a', 'recombination_model')
+#endif
+#ifdef THERMALCX
+      CALL HDF5_string_saving(rates_id, 'OpenADAS thermal', 'charge_exchange_model')
+#else
+      CALL HDF5_string_saving(rates_id, 'AMJUEL 3.1.8 FJ', 'charge_exchange_model')
+#endif
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_iz, 9, 9, 'ionization_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_rec, 9, 9, 'recombination_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_energy_iz, 9, 9, 'ionization_energy_coefficients_adim')
+      CALL HDF5_array2D_saving(rates_id, phys%alpha_energy_rec, 9, 9, 'recombination_energy_coefficients_adim')
+      CALL HDF5_array1D_saving(rates_id, phys%alpha_cx, SIZE(phys%alpha_cx), 'charge_exchange_coefficients_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_te_min, neutral_rt%eirene_te_max], 2, &
+           &'electron_temperature_limits_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_ti_min, neutral_rt%eirene_ti_max], 2, &
+           &'ion_temperature_limits_adim')
+      CALL HDF5_array1D_saving(rates_id, [neutral_rt%eirene_ne_min, neutral_rt%eirene_ne_max], 2, 'density_limits_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%te_floor, 'electron_temperature_fallback_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%ti_floor, 'ion_temperature_floor_adim')
+      CALL HDF5_real_saving(rates_id, neutral_ne_floor, 'density_fallback_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rt%state_tol, 'state_tolerance_adim')
+      CALL HDF5_real_saving(rates_id, neutral_rydberg_energy_phys, 'recombination_energy_ev')
+      CALL HDF5_group_close(rates_id, ierr_local)
+    END SUBROUTINE save_hydrogen_rates
+#endif
+
+    SUBROUTINE save_prescribed_state(parent_id, name, state, flux_gaussian_width)
+      INTEGER(HID_T), INTENT(IN) :: parent_id
+      CHARACTER(LEN=*), INTENT(IN) :: name
+      TYPE(Prescribed_state), INTENT(IN) :: state
+      REAL*8, OPTIONAL, INTENT(IN) :: flux_gaussian_width
+      INTEGER(HID_T) :: state_group_id
+
+      CALL HDF5_group_create(name, parent_id, state_group_id, ierr)
+      CALL HDF5_real_saving(state_group_id, state%density*simpar%refval_density, 'density_m3')
+      CALL HDF5_real_saving(state_group_id, state%parallel_velocity*simpar%refval_speed, 'parallel_velocity_ms')
+#ifdef TEMPERATURE
+      CALL HDF5_real_saving(state_group_id, state%ion_temperature*simpar%refval_temperature, 'ion_temperature_ev')
+      CALL HDF5_real_saving(state_group_id, state%electron_temperature*simpar%refval_temperature, 'electron_temperature_ev')
+#endif
+      IF (phys%idx_rhon_eq > 0) &
+           CALL HDF5_real_saving(state_group_id, state%neutral_density*simpar%refval_neutral, 'neutral_density_m3')
+      IF (phys%idx_gamman_eq > 0) &
+           CALL HDF5_real_saving(state_group_id, state%neutral_parallel_flux*simpar%refval_neutral*simpar%refval_speed, &
+                'neutral_parallel_flux_m2s')
+#ifdef KEQUATION
+      IF (phys%idx_k_eq > 0) CALL HDF5_real_saving(state_group_id, state%k*simpar%refval_k, 'k_m2s2')
+#endif
+      IF (PRESENT(flux_gaussian_width)) &
+           CALL HDF5_real_saving(state_group_id, flux_gaussian_width, 'flux_gaussian_width')
+      CALL HDF5_group_close(state_group_id, ierr)
+    END SUBROUTINE save_prescribed_state
+
+
   ENDSUBROUTINE HDF5_save_solution
 
   SUBROUTINE create_solution_file(filename, file_id, ierr, keep_existing)
@@ -1453,28 +1611,27 @@ CONTAINS
     INTEGER(HID_T) :: file_id, group_id
 #ifdef TOR3D
     INTEGER         :: i
+#ifdef PARALL
+    CHARACTER(70)   :: nid, npr
+    LOGICAL         :: has_mesh_file
+#endif
 #endif
 
 
-#ifdef TOR3D
-#ifdef PARALL
-    IF (MPIvar%npol .GT. 1) THEN
+    CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+#if defined(TOR3D) && defined(PARALL)
+    IF (ierr /= 0 .AND. MPIvar%npol .GT. 1) THEN
        WRITE (nid, *) MPIvar%ipol
        WRITE (npr, *) MPIvar%npol
        fname_complete = TRIM(ADJUSTL(fname))//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
-    ELSE
-       fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+       INQUIRE (FILE=TRIM(fname_complete), EXIST=has_mesh_file)
+       IF (has_mesh_file) ierr = 0
     END IF
-#else
-    fname_complete = TRIM(ADJUSTL(fname))//'.h5'
 #endif
-#else
-    CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
     IF (ierr /= 0) THEN
        IF (MPIvar%glob_id == 0) WRITE(6,*) 'Restart mesh input file not found: ', TRIM(fname_complete)
        STOP 1
     ENDIF
-#endif
     IF (utils%printint > 0) THEN
        PRINT *, 'Loading mesh.'
        PRINT *, '        '
@@ -1578,9 +1735,9 @@ CONTAINS
     Mesh%elemType = elemType
     Mesh%Nextfaces = Nextfaces
 
+    ! Native solutions store physical radii. Only translate a mesh still in local coordinates.
     xmin = MINVAL(Mesh%X(:,1))
-    ! Apply shift if axisymmetric case
-    IF ((switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80) .OR. (switch%axisym .AND. xmin < tol)) THEN
+    IF (switch%axisym .AND. xmin < tol) THEN
        IF (MPIvar%glob_id .EQ. 0) THEN
           WRITE (6, *) "*** Applying translation in axisymmetric case!"
        ENDIF
@@ -1644,25 +1801,34 @@ CONTAINS
     INTEGER :: ierr
     CHARACTER(len=1000) :: fname_complete
     INTEGER(HID_T) :: file_id, group_id
-#ifndef TOR3D
+#if !defined(TOR3D) || !defined(TEMPERATURE)
     INTEGER(HID_T) ::group_id2
 #endif
 
 #ifdef TOR3D
-    CHARACTER(70)  :: nip, nit, ngd
+    CHARACTER(70)  :: nip, nit, ngd, nid, npr
+    CHARACTER(5)   :: restart_kind
+    CHARACTER(LEN(fname)) :: restart_stem
+    INTEGER :: stem_length
     INTEGER :: ntorloc, iel, ifa, iface, Fi, itor, dd, iel3, i, j, N2d, Nfl, Np1d, Np2d
     INTEGER, ALLOCATABLE :: ind_q_add(:), indu2D(:), indq2D(:), indu3D(:), indq3D(:), indufp(:), induf2D(:), induf3D(:), indul(:), indql(:), indutl(:)
     REAL*8, ALLOCATABLE    :: u2D(:), q2D(:), ut2D(:), q2D_add(:, :)
     REAL, POINTER:: u_aux(:), u_tilde_aux(:), q_aux(:)
-#else
-    REAL*8               :: t
 #endif
     INTEGER :: Neq, Ndim, Nel, Np, Nfg, Nf, sizeutilde, sizeu, it
     REAL*8, ALLOCATABLE       :: uaux(:,:),utaux(:,:),qaux(:,:)
-    INTEGER              :: logrho_ptr = 0, saved_ME
+    INTEGER              :: logrho_ptr = 0
     Neq = phys%Neq
     mod_ptr => model_string
 #ifdef TOR3D
+    restart_kind = ADJUSTL(fname(SCAN(fname, '/', BACK=.TRUE.)+1:))
+    IF (restart_kind /= 'Sol3D' .AND. restart_kind /= 'Sol2D') THEN
+       IF (MPIvar%glob_id == 0) WRITE (6,*) 'Toroidal restart filename must start with Sol3D or Sol2D: ', TRIM(fname)
+       ERROR STOP 1
+    ENDIF
+    restart_stem = ADJUSTL(fname)
+    stem_length = LEN_TRIM(restart_stem)
+    IF (restart_stem(stem_length-2:stem_length) == '.h5') restart_stem(stem_length-2:) = ''
 #ifdef PARALL
     IF (MPIvar%ntor .GT. 1) THEN
        ntorloc = numer%ntor/MPIvar%ntor + 1
@@ -1710,20 +1876,23 @@ CONTAINS
     !              3D case
     !*************************************
 
-    IF ((fname(1:5) == 'Sol3D') .OR. (fname(1:7) == './Sol3D')) THEN
+    IF (restart_kind == 'Sol3D') THEN
        ! Initialization with a 3D solution
        WRITE (6, *) "3D initial solution"
 
-       IF (MPIvar%glob_size .GT. 1) THEN
+       CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+       IF (ierr /= 0 .AND. MPIvar%glob_size .GT. 1) THEN
           WRITE (nip, *) MPIvar%ipol
           WRITE (nit, *) MPIvar%itor
           WRITE (ngd, *) MPIvar%glob_size
-          fname_complete = TRIM(ADJUSTL(fname))//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
-       ELSE
-          fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+          fname_complete = TRIM(restart_stem)//'_ip'//TRIM(ADJUSTL(nip))//'_it'//TRIM(ADJUSTL(nit))//'_np'//TRIM(ADJUSTL(ngd))//'.h5'
        END IF
 
        CALL HDF5_open(fname_complete, file_id, IERR)
+       IF (IERR /= 0) THEN
+          IF (MPIvar%glob_id == 0) WRITE(6,*) '3D restart solution not found: ', TRIM(fname_complete)
+          ERROR STOP 1
+       END IF
        CALL HDF5_group_open(file_id, 'simulation_parameters', group_id, ierr)
        CALL HDF5_string_reading(group_id, mod_ptr, 'model')
 #ifndef TEMPERATURE
@@ -1737,31 +1906,34 @@ CONTAINS
           logrho_ptr = 0
        ENDIF
 #endif
-       CALL HDF5_group_close(group_id, ierr)
        ! Check if the readed solution corresponds to the right model
        IF (simpar%model .NE. model_string) THEN
           WRITE (6, *) "Wrong model in loaded solution | Loaded model: ", model_string, " | Current model: ", simpar%model
           STOP
        ENDIF
 
-       CALL HDF5_array1D_reading(file_id, sol%u, 'u')
-       CALL HDF5_array1D_reading(file_id, sol%u_tilde, 'u_tilde')
-       CALL HDF5_integer_reading(file_id,time%it,'it')
-       CALL HDF5_array1D_reading(file_id, sol%q, 'q')
+       CALL check_restart_mesh(.TRUE.)
+       CALL restore_restart_time(group_id)
+       CALL HDF5_group_close(group_id, ierr)
+       CALL load_restart_arrays(sol%u, sol%q, sol%u_tilde)
+       IF (time%legacy_input .AND. .NOT. switch%ME) CALL HDF5_integer_reading(file_id, time%it, 'it')
        CALL HDF5_close(file_id)
-    ELSEIF ((fname(1:5) == 'Sol2D' .OR. fname(1:7) == './Sol2D')) THEN
+    ELSE
        ! Initialization with a 2D solution
        WRITE (6, *) "2D initial solution: propagating in the torus..."
 
-       IF (MPIvar%glob_size .GT. 1) THEN
+       CALL resolve_input_filename(fname, '.h5', fname_complete, ierr)
+       IF (ierr /= 0 .AND. MPIvar%glob_size .GT. 1) THEN
           WRITE (nid, *) MPIvar%ipol
           WRITE (npr, *) MPIvar%npol
-          fname_complete = TRIM(ADJUSTL(fname))//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
-       ELSE
-          fname_complete = TRIM(ADJUSTL(fname))//'.h5'
+          fname_complete = TRIM(restart_stem)//'_'//TRIM(ADJUSTL(nid))//'_'//TRIM(ADJUSTL(npr))//'.h5'
        END IF
 
        CALL HDF5_open(fname_complete, file_id, IERR)
+       IF (IERR /= 0) THEN
+          IF (MPIvar%glob_id == 0) WRITE(6,*) '2D seed solution not found: ', TRIM(fname_complete)
+          ERROR STOP 1
+       END IF
        CALL HDF5_group_open(file_id, 'simulation_parameters', group_id, ierr)
        CALL HDF5_string_reading(group_id, mod_ptr, 'model')
 #ifndef TEMPERATURE
@@ -1782,7 +1954,9 @@ CONTAINS
           STOP
        ENDIF
 
-       ALLOCATE (u_aux(Neq*N2d*Np))
+       ! The seed contains the poloidal mesh before toroidal extrusion.
+       CALL check_restart_mesh(.FALSE.)
+       ALLOCATE (u_aux(Neq*N2d*Np2d))
        ALLOCATE (u_tilde_aux(Neq*Mesh%Nfaces*Mesh%Nnodesperface))
        ALLOCATE (u2D(Np2D*Neq))
        ALLOCATE (ut2D(refElPol%Nnodes1D*Neq))
@@ -1793,7 +1967,7 @@ CONTAINS
        ALLOCATE (induf3D(Nfl*Neq))
        ALLOCATE (indul(Np2D*Neq))
        ALLOCATE (indutl(refElPol%Nnodes1D*Neq))
-       ALLOCATE (q_aux(Neq*N2d*Np*(Ndim - 1)))
+       ALLOCATE (q_aux(Neq*N2d*Np2d*(Ndim - 1)))
        ALLOCATE (q2D(Np2D*Neq*(Ndim - 1)))
        ALLOCATE (q2D_add(Np2D, Ndim*Neq))
        ALLOCATE (indq2D(Np2D*Neq*(Ndim - 1)))
@@ -1803,10 +1977,7 @@ CONTAINS
        q2D_add = 0.
        ind_q_add = colint(tensorsumint((/(j, j=1, (ndim - 1))/), ndim*(/(i, i=0, (Neq - 1))/)))
 
-       CALL HDF5_open(fname_complete, file_id, IERR)
-       CALL HDF5_array1D_reading(file_id, u_aux, 'u')
-       CALL HDF5_array1D_reading(file_id, u_tilde_aux, 'u_tilde')
-       CALL HDF5_array1D_reading(file_id, q_aux, 'q')
+       CALL load_restart_arrays(u_aux, q_aux, u_tilde_aux)
        CALL HDF5_close(file_id)
 
 #ifdef PARALL
@@ -1876,13 +2047,9 @@ CONTAINS
           DO iel = 1, N2D
              indu2D = (iel - 1)*Np2d*Neq + (/(i, i=1, Np2d*Neq)/)
              u2D = u_aux(indu2D)
-             indq2D = (iel - 1)*Np2d*Neq*Ndim + (/(i, i=1, Np2d*Neq*Ndim)/)
-             q2D = q_aux(indq2D)
-             DO itor = 1, ntorloc
-                dd = ntorloc*(N2D*Np2D+(Mesh%Nfaces - Mesh%Ndir)*Nfl)*Neq + (iel - 1)*Np2D*Neq
-                indufp = dd + (/(i, i=1, Np2D*Neq)/)
-                sol%u_tilde(indufp) = u2d
-             END DO
+             dd = ntorloc*(N2D*Np2D+(Mesh%Nfaces - Mesh%Ndir)*Nfl)*Neq + (iel - 1)*Np2D*Neq
+             indufp = dd + (/(i, i=1, Np2D*Neq)/)
+             sol%u_tilde(indufp) = u2D
           END DO
        ENDIF
 #endif
@@ -1919,33 +2086,7 @@ CONTAINS
        logrho_ptr = 0
     ENDIF
 #endif
-    IF (.NOT. time%legacy_input) THEN
-       CALL load_physical_checkpoint(group_id)
-    ELSEIF (switch%ME) THEN
-       CALL HDF5_group_open(group_id, 'switches', group_id2, ierr)
-       CALL HDF5_integer_reading(group_id2, saved_ME, 'ME')
-       CALL HDF5_group_close(group_id2, ierr)
-       CALL HDF5_group_open(group_id, 'time', group_id2, ierr)
-       CALL HDF5_integer_reading(group_id2, it, 'Current_time_step_number')
-       CALL HDF5_real_reading(group_id2, t, 'Current_time')
-       ! Preserve static step-1 bootstrap initialization, but restore a real
-       ! ME checkpoint at step 1 just as any later ME checkpoint.
-       IF (saved_ME .NE. 0 .OR. it .GT. 1) THEN
-          IF (it .LT. 0 .OR. it .GT. SIZE(sol%time)) THEN
-             IF (MPIvar%glob_id .EQ. 0) THEN
-                WRITE (6, *) 'ME restart step ', it, ' is outside [0, nts = ', SIZE(sol%time), ']'
-             ENDIF
-             STOP 1
-          ENDIF
-          time%it = it
-          time%ik = it
-          time%t = t
-          sol%Nt = it
-          IF (it .GT. 0) sol%time(it) = t
-       END IF
-       CALL HDF5_group_close(group_id2, ierr)
-       CALL load_feedback_state(group_id)
-    END IF
+    CALL restore_restart_time(group_id)
     CALL HDF5_group_close(group_id, ierr)
 
 
@@ -1973,8 +2114,7 @@ CONTAINS
        uaux = TRANSPOSE(RESHAPE(sol%u,[phys%neq,SIZE(sol%u)/phys%neq]))
        utaux = TRANSPOSE(RESHAPE(sol%u_tilde,[phys%neq,SIZE(sol%u_tilde)/phys%neq]))
        qaux = TRANSPOSE(RESHAPE(sol%q,[phys%neq*Ndim,SIZE(sol%q)/phys%neq/Ndim]))
-       qaux(:,1) = qaux(:,1)/uaux(:,1)
-       qaux(:,2) = qaux(:,2)/uaux(:,1)
+       qaux(:,1:Ndim) = qaux(:,1:Ndim)/SPREAD(uaux(:,1),2,Ndim)
        uaux(:,1) = LOG(uaux(:,1))
        utaux(:,1) = LOG(utaux(:,1))
        sol%u = col(TRANSPOSE(uaux))
@@ -1992,8 +2132,7 @@ CONTAINS
        qaux = TRANSPOSE(RESHAPE(sol%q,[phys%neq*Ndim,SIZE(sol%q)/phys%neq/Ndim]))
        uaux(:,1) = EXP(uaux(:,1))
        utaux(:,1) = EXP(utaux(:,1))
-       qaux(:,1) = qaux(:,1)*uaux(:,1)
-       qaux(:,2) = qaux(:,2)*uaux(:,1)
+       qaux(:,1:Ndim) = qaux(:,1:Ndim)*SPREAD(uaux(:,1),2,Ndim)
        sol%u = col(TRANSPOSE(uaux))
        sol%u_tilde = col(TRANSPOSE(utaux))
        sol%q = col(TRANSPOSE(qaux))
@@ -2007,7 +2146,136 @@ CONTAINS
        PRINT *, '        '
     END IF
 
+#ifdef TOR3D
+  CONTAINS
+
+    SUBROUTINE check_restart_mesh(extruded)
+      LOGICAL, INTENT(IN) :: extruded
+      LOGICAL :: has_mesh
+      INTEGER :: status, saved_ndir
+      INTEGER, POINTER :: connectivity(:,:)
+      REAL*8, ALLOCATABLE :: coordinates(:,:), angles(:)
+      REAL*8, PARAMETER :: tolerance = 1.d-12
+
+      ! Older root-only files have no mesh metadata to compare.
+      CALL H5Lexists_f(file_id, 'mesh', has_mesh, status)
+      IF (status /= 0) ERROR STOP 'Cannot inspect restart mesh'
+      IF (.NOT. has_mesh) THEN
+         IF (MPIvar%glob_id == 0) PRINT *, 'Restart has no mesh metadata. Mesh compatibility is unchecked.'
+         RETURN
+      ENDIF
+      IF (extruded) THEN
+         ALLOCATE(angles(SIZE(Mesh%toroidal)))
+         CALL HDF5_array1D_reading(file_id, angles, 'mesh/toroidal', status, check_shape=.TRUE.)
+         IF (status /= 0) ERROR STOP 'Cannot read matching toroidal restart grid'
+         IF (.NOT. ALL(ABS(angles-Mesh%toroidal) <= tolerance)) ERROR STOP 'Toroidal restart angles do not match'
+      ENDIF
+      CALL check_mesh_shape('mesh/X', SHAPE(Mesh%X))
+      ALLOCATE(coordinates(SIZE(Mesh%X,1), SIZE(Mesh%X,2)))
+      CALL HDF5_array2D_reading(file_id, coordinates, 'mesh/X', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart coordinates'
+      IF (.NOT. ALL(ABS(coordinates-Mesh%X*phys%lscale) <= tolerance)) ERROR STOP 'Restart coordinates do not match'
+      CALL check_mesh_shape('mesh/T', SHAPE(Mesh%T))
+      ALLOCATE(connectivity(SIZE(Mesh%T,1), SIZE(Mesh%T,2)))
+      CALL HDF5_array2D_reading_int(file_id, connectivity, 'mesh/T', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart connectivity'
+      IF (ANY(connectivity /= Mesh%T)) ERROR STOP 'Restart connectivity does not match'
+      DEALLOCATE(connectivity)
+
+      ! The trace uses face IDs and excludes Dirichlet faces. Reordering
+      ! boundary records can change those IDs without changing X or T.
+      CALL check_mesh_shape('mesh/F', SHAPE(Mesh%F))
+      ALLOCATE(connectivity(SIZE(Mesh%F,1), SIZE(Mesh%F,2)))
+      CALL HDF5_array2D_reading_int(file_id, connectivity, 'mesh/F', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart face numbering'
+      IF (ANY(connectivity /= Mesh%F)) ERROR STOP 'Restart face numbering does not match'
+      DEALLOCATE(connectivity)
+      CALL check_mesh_shape('mesh/Ndir', [1])
+      CALL HDF5_integer_reading(file_id, saved_ndir, 'mesh/Ndir', status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart Dirichlet face count'
+      IF (saved_ndir /= Mesh%Ndir) ERROR STOP 'Restart Dirichlet face count does not match'
+    END SUBROUTINE check_restart_mesh
+
+    SUBROUTINE check_mesh_shape(dataset, expected)
+      CHARACTER(*), INTENT(IN) :: dataset
+      INTEGER, INTENT(IN) :: expected(:)
+      INTEGER(HSIZE_T), ALLOCATABLE :: dimensions(:)
+      INTEGER :: status
+
+      CALL HDF5_dataset_shape(file_id, dataset, dimensions, status)
+      IF (status /= 0) ERROR STOP 'Cannot read restart mesh dimensions'
+      IF (SIZE(dimensions) /= SIZE(expected)) ERROR STOP 'Invalid rank for restart mesh data'
+      IF (ANY(dimensions /= expected)) ERROR STOP 'Restart mesh dimensions do not match'
+    END SUBROUTINE check_mesh_shape
+
+    SUBROUTINE load_restart_arrays(u, q, u_tilde)
+      REAL*8, INTENT(OUT) :: u(:), q(:), u_tilde(:)
+      LOGICAL :: has_solution_group
+      CHARACTER(LEN=:), ALLOCATABLE :: prefix, dataset
+      INTEGER :: status
+
+      ! Older restart files stored the fields at the root.
+      CALL H5Lexists_f(file_id, 'solution', has_solution_group, status)
+      IF (status /= 0) THEN
+         WRITE (*, *) 'Cannot locate toroidal restart fields in ', TRIM(fname_complete)
+         ERROR STOP 1
+      END IF
+      prefix = ''
+      IF (has_solution_group) prefix = 'solution/'
+
+      read_arrays: BLOCK
+         dataset = prefix//'u'
+         CALL HDF5_array1D_reading(file_id, u, dataset, status, check_shape=.true.)
+         IF (status /= 0) EXIT read_arrays
+         dataset = prefix//'q'
+         CALL HDF5_array1D_reading(file_id, q, dataset, status, check_shape=.true.)
+         IF (status /= 0) EXIT read_arrays
+         dataset = prefix//'u_tilde'
+         CALL HDF5_array1D_reading(file_id, u_tilde, dataset, status, check_shape=.true.)
+         IF (status == 0) RETURN
+      END BLOCK read_arrays
+
+      WRITE (*, *) 'Cannot read toroidal restart field ', dataset, ' from ', TRIM(fname_complete)
+      ERROR STOP 1
+    END SUBROUTINE load_restart_arrays
+
+#endif
   ENDSUBROUTINE HDF5_load_solution
+
+  SUBROUTINE restore_restart_time(group_id)
+    INTEGER(HID_T), INTENT(IN) :: group_id
+    INTEGER(HID_T) :: group_id2
+    INTEGER :: ierr, it, saved_ME
+    REAL*8 :: t
+
+    IF (.NOT. time%legacy_input) THEN
+       CALL load_physical_checkpoint(group_id)
+    ELSEIF (switch%ME) THEN
+       CALL HDF5_group_open(group_id, 'switches', group_id2, ierr)
+       CALL HDF5_integer_reading(group_id2, saved_ME, 'ME')
+       CALL HDF5_group_close(group_id2, ierr)
+       CALL HDF5_group_open(group_id, 'time', group_id2, ierr)
+       CALL HDF5_integer_reading(group_id2, it, 'Current_time_step_number')
+       CALL HDF5_real_reading(group_id2, t, 'Current_time')
+       ! Preserve static step-1 bootstrap initialization, but restore a real
+       ! ME checkpoint at step 1 just as any later ME checkpoint.
+       IF (saved_ME .NE. 0 .OR. it .GT. 1) THEN
+          IF (it .LT. 0 .OR. it .GT. SIZE(sol%time)) THEN
+             IF (MPIvar%glob_id .EQ. 0) THEN
+                WRITE (6, *) 'ME restart step ', it, ' is outside [0, nts = ', SIZE(sol%time), ']'
+             ENDIF
+             STOP 1
+          ENDIF
+          time%it = it
+          time%ik = it
+          time%t = t
+          sol%Nt = it
+          IF (it .GT. 0) sol%time(it) = t
+       END IF
+       CALL HDF5_group_close(group_id2, ierr)
+       CALL load_feedback_state(group_id)
+    END IF
+  END SUBROUTINE restore_restart_time
 
   SUBROUTINE save_equilibrium_position(time_group)
     INTEGER(HID_T), INTENT(IN) :: time_group
@@ -2120,6 +2388,7 @@ CONTAINS
     INTEGER(HID_T), INTENT(IN) :: physics_group
 
     IF (switch%target_variable /= 0) THEN
+       CALL save_feedback_chords(physics_group)
        CALL HDF5_real_saving(physics_group, phys%feedback_propotional_gain,'feedback_propotional_gain')
        CALL HDF5_real_saving(physics_group, phys%feedback_integral_gain,'feedback_integral_gain')
        CALL HDF5_real_saving(physics_group, phys%feedback_derivative_gain,'feedback_derivative_gain')
@@ -2186,6 +2455,31 @@ CONTAINS
       CALL HDF5_group_close(group_id2, ierr)
     ENDIF
   END SUBROUTINE load_feedback_state
+
+  SUBROUTINE save_gaussian_sources(physics_group, sources)
+    INTEGER(HID_T), INTENT(IN) :: physics_group
+    TYPE(Gaussian_source), INTENT(IN) :: sources(:)
+    INTEGER(HID_T) :: group_id
+    INTEGER :: n, ierr
+
+    n = SIZE(sources)
+    CALL HDF5_group_create('gaussian_sources', physics_group, group_id, ierr)
+    CALL HDF5_array1D_saving(group_id, sources%dr, n, 'dr_m')
+    CALL HDF5_array1D_saving(group_id, sources%dz, n, 'dz_m')
+    IF (ANY(sources%r_center > 0.d0)) THEN
+       CALL HDF5_array1D_saving(group_id, sources%r_center, n, 'r_center_m')
+       CALL HDF5_array1D_saving(group_id, sources%z_center, n, 'z_center_m')
+    ENDIF
+    CALL HDF5_array1D_saving(group_id, sources%sigmar, n, 'sigmar_m')
+    CALL HDF5_array1D_saving(group_id, sources%sigmaz, n, 'sigmaz_m')
+    CALL HDF5_array1D_saving(group_id, sources%particle_rate, n, 'particle_rate_s-1')
+    CALL HDF5_array1D_saving(group_id, sources%parallel_force, n, 'parallel_force_N')
+    CALL HDF5_array1D_saving(group_id, sources%ion_power, n, 'ion_power_W')
+    CALL HDF5_array1D_saving(group_id, sources%electron_power, n, 'electron_power_W')
+    CALL HDF5_array1D_saving(group_id, sources%neutral_particle_rate, n, 'neutral_particle_rate_s-1')
+    CALL HDF5_array1D_saving(group_id, sources%neutral_parallel_force, n, 'neutral_parallel_force_N')
+    CALL HDF5_group_close(group_id, ierr)
+  END SUBROUTINE save_gaussian_sources
 
   SUBROUTINE save_feedback_derivative_history(physics_group, name, history)
     INTEGER(HID_T), INTENT(IN) :: physics_group

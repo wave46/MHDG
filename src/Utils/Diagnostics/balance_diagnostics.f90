@@ -28,6 +28,18 @@ MODULE balance_diagnostics
   INTEGER, PARAMETER :: equation_nEe = 4
   INTEGER, PARAMETER :: equation_nn = 5
   INTEGER, PARAMETER :: balance_equation_count = 5
+#ifdef TEMPERATURE
+  LOGICAL, PARAMETER :: has_energy_equations = .TRUE.
+#else
+  LOGICAL, PARAMETER :: has_energy_equations = .FALSE.
+#endif
+#ifdef NEUTRAL
+  LOGICAL, PARAMETER :: has_neutral_equation = .TRUE.
+#else
+  LOGICAL, PARAMETER :: has_neutral_equation = .FALSE.
+#endif
+  LOGICAL, PARAMETER :: active_balance_equations(balance_equation_count) = &
+       [.TRUE., .TRUE., has_energy_equations, has_energy_equations, has_neutral_equation]
 
   ! Each accumulated value is addressed as values(equation,term,section). Terms
   ! describe physics and are reused between the physical and independent-BC
@@ -113,7 +125,6 @@ MODULE balance_diagnostics
   ! diffusion, pinch, signs, and scaling stay internal to the accumulator.
   TYPE, PUBLIC :: balance_plasma_face_type
      REAL*8 :: momentum_split_diffusive_flux = 0.d0
-     LOGICAL :: energy_enabled = .FALSE.
      REAL*8 :: ion_energy_split_diffusive_flux = 0.d0
      REAL*8 :: electron_energy_split_diffusive_flux = 0.d0
      REAL*8 :: ion_parallel_conductive_flux = 0.d0
@@ -121,6 +132,7 @@ MODULE balance_diagnostics
   END TYPE balance_plasma_face_type
 
   TYPE, PUBLIC :: balance_neutral_face_type
+     INTEGER :: state_index = 0
      REAL*8 :: pressure_diffusive_flux = 0.d0
   END TYPE balance_neutral_face_type
 
@@ -466,8 +478,12 @@ CONTAINS
 
     IF (.NOT. this%enabled()) RETURN
 
-    particle_content_scale = &
-         2.d0*ACOS(-1.d0)*reference_density*reference_length**3
+#ifdef TOR3D
+    ! The 3D weights already integrate over phi.
+    particle_content_scale = reference_density*reference_length**3
+#else
+    particle_content_scale = 2.d0*ACOS(-1.d0)*reference_density*reference_length**3
+#endif
     particle_rate_scale = &
          particle_content_scale*reference_speed/reference_length
     this%content_scale = 0.d0

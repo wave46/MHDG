@@ -4,9 +4,242 @@ MODULE domain_decomposition_module
   USE adaptivity_common_module, ONLY: unique_1D, unique_stable, quicksort_int
   USE preprocess, ONLY: GetFaces_mod
   IMPLICIT NONE
+#ifdef WITH_METIS
+  INTEGER, PARAMETER, PRIVATE :: metis_ok = 1
+  PRIVATE :: partition_with_metis, metis_graph_partition, relabel_metis_partitions
+#endif
 
 CONTAINS
 
+
+#ifdef WITH_METIS
+  SUBROUTINE partition_with_metis(ndiv, interior_faces, element_partition, partition_found)
+    INTEGER, INTENT(IN) :: ndiv, interior_faces(:,:)
+    INTEGER, INTENT(OUT) :: element_partition(:)
+    LOGICAL, INTENT(OUT) :: partition_found
+    INTEGER :: ierr, elements, element, counts(ndiv), status
+
+    elements = SIZE(element_partition)
+    IF (ndiv > elements) ERROR STOP 'METIS partitioning requires at least one element per rank'
+    IF (MPIvar%glob_id == 0) THEN
+       CALL metis_graph_partition(ndiv, interior_faces, element_partition, status)
+       IF (status /= metis_ok) THEN
+          WRITE(*,'(A,I0)') 'METIS partitioning failed with status ', status
+          CALL MPI_ABORT(MPI_COMM_WORLD, 1, ierr)
+       ENDIF
+       counts = 0
+       DO element = 1, elements
+          counts(element_partition(element)) = counts(element_partition(element)) + 1
+       ENDDO
+       partition_found = ALL(counts > 0)
+       IF (partition_found) THEN
+          CALL relabel_metis_partitions(element_partition, counts, interior_faces, Mesh%extfaces, Mesh%F)
+          IF (utils%printint > 0) WRITE(*,'(A,I0,A,I0,A,I0,A,I0)') 'METIS partitioning: ', ndiv, &
+               ' ranks, cut faces ', COUNT(element_partition(interior_faces(:,1)) /= element_partition(interior_faces(:,3))), &
+               ', owned element range ', MINVAL(counts), ' to ', MAXVAL(counts)
+       ELSEIF (utils%printint > 0) THEN
+          WRITE(*,'(A)') 'WARNING: METIS returned an empty partition. Using geometric partitioning.'
+       ENDIF
+    ENDIF
+    CALL MPI_BCAST(partition_found, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+    IF (partition_found) CALL MPI_BCAST(element_partition, elements, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  END SUBROUTINE partition_with_metis
+
+  SUBROUTINE metis_graph_partition(ndiv, interior_faces, element_partition, status)
+    USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_INT, C_INT32_T, C_INT64_T, C_PTR, C_NULL_PTR
+    INTEGER, INTENT(IN) :: ndiv, interior_faces(:,:)
+    INTEGER, INTENT(OUT) :: element_partition(:), status
+
+#if MHDG_METIS_INDEX_BITS == 32
+    INTEGER, PARAMETER :: idx_kind = C_INT32_T
+#elif MHDG_METIS_INDEX_BITS == 64
+    INTEGER, PARAMETER :: idx_kind = C_INT64_T
+#else
+#error METIS=yes requires a metis.h with IDXTYPEWIDTH equal to 32 or 64
+#endif
+
+    INTEGER, PARAMETER :: metis_memory_error = -3, metis_options = 40
+    ! METIS 5's zero-based option indices converted to Fortran array positions.
+    INTEGER, PARAMETER :: opt_seed = 9, opt_contiguous = 12
+    INTEGER :: element, face, left, right, elements, faces
+    INTEGER(idx_kind), ALLOCATABLE :: offsets(:), next_entry(:), neighbors(:), labels(:)
+    INTEGER(idx_kind) :: vertices, constraints, parts, edge_cut, options(metis_options)
+
+    INTERFACE
+       FUNCTION metis_defaults(options) BIND(C, NAME='METIS_SetDefaultOptions') RESULT(status)
+         IMPORT :: C_INT, idx_kind
+         INTEGER(idx_kind), INTENT(OUT) :: options(*)
+         INTEGER(C_INT) :: status
+       END FUNCTION metis_defaults
+
+       FUNCTION metis_partition(vertices, constraints, offsets, neighbors, weights, sizes, edge_weights, &
+            parts, target_weights, imbalance, options, edge_cut, labels) BIND(C, NAME='METIS_PartGraphKway') RESULT(status)
+         IMPORT :: C_INT, C_PTR, idx_kind
+         INTEGER(idx_kind), INTENT(IN) :: vertices, constraints, offsets(*), neighbors(*), parts, options(*)
+         TYPE(C_PTR), VALUE :: weights, sizes, edge_weights, target_weights, imbalance
+         INTEGER(idx_kind), INTENT(OUT) :: edge_cut, labels(*)
+         INTEGER(C_INT) :: status
+       END FUNCTION metis_partition
+    END INTERFACE
+
+    ! Build the zero-based dual graph from pairs of elements sharing an interior face.
+    elements = SIZE(element_partition)
+    faces = SIZE(interior_faces,1)
+    IF (2*INT(faces,C_INT64_T) > HUGE(0_idx_kind)) ERROR STOP 'METIS mesh exceeds the library index width'
+    ALLOCATE(offsets(elements+1), source=0_idx_kind)
+    DO face = 1, faces
+       left = interior_faces(face,1)
+       right = interior_faces(face,3)
+       IF (left == right) CYCLE
+       offsets(left+1) = offsets(left+1) + 1
+       offsets(right+1) = offsets(right+1) + 1
+    ENDDO
+    DO element = 1, elements
+       offsets(element+1) = offsets(element+1) + offsets(element)
+    ENDDO
+
+    next_entry = offsets(:elements) + 1
+    ALLOCATE(neighbors(MAX(1_idx_kind,offsets(elements+1))), labels(elements))
+    DO face = 1, faces
+       left = interior_faces(face,1)
+       right = interior_faces(face,3)
+       IF (left == right) CYCLE
+       neighbors(next_entry(left)) = right - 1
+       neighbors(next_entry(right)) = left - 1
+       next_entry(left) = next_entry(left) + 1
+       next_entry(right) = next_entry(right) + 1
+    ENDDO
+
+    vertices = elements
+    constraints = 1
+    parts = ndiv
+    status = metis_defaults(options)
+    IF (status /= metis_ok) RETURN
+    options(opt_seed) = 1
+    options(opt_contiguous) = 1
+    status = metis_partition(vertices, constraints, offsets, neighbors, C_NULL_PTR, C_NULL_PTR, C_NULL_PTR, &
+         parts, C_NULL_PTR, C_NULL_PTR, options, edge_cut, labels)
+    IF (status /= metis_ok .AND. status /= metis_memory_error) THEN
+       ! Disconnected meshes need partitioning without the contiguity constraint.
+       options(opt_contiguous) = 0
+       status = metis_partition(vertices, constraints, offsets, neighbors, C_NULL_PTR, C_NULL_PTR, C_NULL_PTR, &
+            parts, C_NULL_PTR, C_NULL_PTR, options, edge_cut, labels)
+    ENDIF
+    IF (status == metis_ok) element_partition = INT(labels) + 1
+  END SUBROUTINE metis_graph_partition
+
+  SUBROUTINE relabel_metis_partitions(partition, owned_elements, interior_faces, exterior_faces, element_faces)
+    INTEGER, INTENT(INOUT) :: partition(:)
+    INTEGER, INTENT(IN) :: owned_elements(:), interior_faces(:,:), exterior_faces(:,:), element_faces(:,:)
+    INTEGER :: ndiv, element, face, side, left, right, part, neighbor, first, second, i
+    INTEGER :: ninterior
+    INTEGER :: base_faces(SIZE(owned_elements)), last_seen(SIZE(owned_elements))
+    INTEGER :: rank_order(SIZE(owned_elements)), best_order(SIZE(owned_elements)), counters(SIZE(owned_elements))
+    INTEGER, ALLOCATABLE :: shared_faces(:,:), ghost_elements(:,:)
+    REAL*8 :: mean_elements, mean_faces, initial_cost, best_cost, previous_cost
+
+    ndiv = SIZE(owned_elements)
+    ninterior = SIZE(interior_faces,1)
+    ALLOCATE(shared_faces(ndiv,ndiv), ghost_elements(ndiv,ndiv), source=0)
+    base_faces = 0
+    DO face = 1, ninterior
+       left = partition(interior_faces(face,1))
+       right = partition(interior_faces(face,3))
+       IF (left == right) THEN
+          base_faces(left) = base_faces(left) + 1
+       ELSE
+          shared_faces(left,right) = shared_faces(left,right) + 1
+          shared_faces(right,left) = shared_faces(right,left) + 1
+       ENDIF
+    ENDDO
+    DO face = 1, SIZE(exterior_faces,1)
+       part = partition(exterior_faces(face,1))
+       base_faces(part) = base_faces(part) + 1
+    ENDDO
+
+    ! Count a remote element once per neighbouring partition even if it shares several faces.
+    last_seen = 0
+    DO element = 1, SIZE(partition)
+       part = partition(element)
+       DO side = 1, SIZE(element_faces,2)
+          face = element_faces(element,side)
+          IF (face < 1 .OR. face > ninterior) CYCLE
+          neighbor = partition(interior_faces(face,1))
+          IF (neighbor == part) neighbor = partition(interior_faces(face,3))
+          IF (neighbor == part .OR. last_seen(neighbor) == element) CYCLE
+          last_seen(neighbor) = element
+          ghost_elements(part,neighbor) = ghost_elements(part,neighbor) + 1
+       ENDDO
+    ENDDO
+
+    mean_elements = DBLE(SIZE(partition))/ndiv
+    mean_faces = DBLE(ninterior+SIZE(exterior_faces,1))/ndiv
+    rank_order = [(i, i=1,ndiv)]
+    best_order = rank_order
+    initial_cost = peak_work(rank_order)
+    best_cost = initial_cost
+    IF (ndiv <= 8) THEN
+       ! Heap's algorithm enumerates every possible rank ordering for a small job.
+       counters = 0
+       second = 2
+       DO WHILE (second <= ndiv)
+          IF (counters(second) < second-1) THEN
+             first = MERGE(1,counters(second)+1,MOD(second,2) == 1)
+             rank_order([first,second]) = rank_order([second,first])
+             CALL consider_order()
+             counters(second) = counters(second) + 1
+             second = 2
+          ELSE
+             counters(second) = 0
+             second = second + 1
+          ENDIF
+       ENDDO
+    ELSE
+       ! For larger jobs, improve the current ordering by swapping pairs of ranks.
+       DO
+          previous_cost = best_cost
+          DO first = 1, ndiv-1
+             DO second = first+1, ndiv
+                rank_order = best_order
+                rank_order([first,second]) = rank_order([second,first])
+                CALL consider_order()
+             ENDDO
+          ENDDO
+          IF (best_cost >= previous_cost) EXIT
+       ENDDO
+    ENDIF
+
+    partition = best_order(partition)
+    IF (utils%printint > 0) WRITE(*,'(A,F7.3,A,F7.3)') 'METIS estimated peak rank load: ', initial_cost, ' -> ', best_cost
+
+  CONTAINS
+
+    REAL*8 FUNCTION peak_work(order) RESULT(cost)
+      INTEGER, INTENT(IN) :: order(:)
+      LOGICAL :: higher(SIZE(order))
+      INTEGER :: slot, elements, faces
+
+      ! Revival estimates face work by assigning each cut face to the lower rank.
+      ! The shared mesh constructor resolves actual owners after relabeling.
+      cost = 0.d0
+      DO slot = 1, SIZE(order)
+         higher = order > order(slot)
+         elements = owned_elements(slot) + SUM(ghost_elements(:,slot), MASK=higher)
+         faces = base_faces(slot) + SUM(shared_faces(:,slot), MASK=higher)
+         cost = MAX(cost, elements/mean_elements, faces/mean_faces)
+      ENDDO
+    END FUNCTION peak_work
+
+    SUBROUTINE consider_order()
+      REAL*8 :: cost
+      cost = peak_work(rank_order)
+      IF (cost < best_cost - 1.d-12) THEN
+         best_cost = cost
+         best_order = rank_order
+      ENDIF
+    END SUBROUTINE consider_order
+  END SUBROUTINE relabel_metis_partitions
+#endif
 
   SUBROUTINE split_mesh(ndiv, divtype, verbose)
 
@@ -32,14 +265,14 @@ CONTAINS
     INTEGER                                 :: iel, it, i , j, ii, jj, counter, clg, offset, ifa, iface, ib, n, ierr, b1, b2, n1, n2, s
     INTEGER, PARAMETER                      :: imax = 1000
     INTEGER                                 :: Efaces(refElPol%Nfaces, refElPol%Nfacenodeslin)
-    INTEGER, ALLOCATABLE, DIMENSION(:)      :: indgh, innext, ghel, ghel_temp, invmap, loc2glob_fa, loc2glob_el, reptFaces, ghostFaces, faceglo, nodes, unique_boundaryFlag, Tb_prov_unique, mapextf_unique, checkFaces
+    INTEGER, ALLOCATABLE, DIMENSION(:)      :: element_partition, invmap, loc2glob_fa, loc2glob_el, reptFaces, ghostFaces, faceglo, nodes, unique_boundaryFlag, Tb_prov_unique, mapextf_unique, checkFaces
     INTEGER, ALLOCATABLE, DIMENSION(:)      :: nodesfix, mapTfix, Tb_sizes, mapextf, flipFace, indices, indices2, auxext, auxflp, boundaryFlag_loc
-    INTEGER, ALLOCATABLE, DIMENSION(:,:)    :: auxgh, Tprov, Tfix, Tp, Tbprov_temp, intfaces, extfaces, Tb_bound, Tb_prov, T_CON, Tb_loc, loc2glob_faces
+    INTEGER, ALLOCATABLE, DIMENSION(:,:)    :: Tprov, Tfix, Tp, Tbprov_temp, intfaces, extfaces, Tb_bound, Tb_prov, T_CON, Tb_loc, loc2glob_faces
     REAL*8, ALLOCATABLE, DIMENSION(:,:)     :: Xprov
     LOGICAL, ALLOCATABLE, DIMENSION(:)      :: ind
     REAL*8                                  :: xcenter, ycenter, step, theta0, theta1, angle, tol = 1e-6, pi_loc
     REAL*8, ALLOCATABLE                     :: xb(:), yb(:), thetab(:), theta(:)
-    LOGICAL                                 :: redo, check
+    LOGICAL                                 :: redo, check, use_metis
     REAL*8                                  :: RotMat(2,2)
 
     NULLIFY(intfaces_glob, extfaces_glob, T, TTb, boundaryFlag, X)
@@ -102,17 +335,11 @@ CONTAINS
     ALLOCATE(yb(Nelems))
     ALLOCATE(thetab(Nelems))
     ALLOCATE(theta(nDiv+1))
-    ALLOCATE(auxgh(Nfaces,2))
-    ALLOCATE(indgh(Nfaces))
-    ALLOCATE(ind(Nelems))
-
-    xb = 0.
-    yb = 0.
-    thetab = 0.
-    theta = 0.
-    auxgh = 0
-    indgh = 0
-    ind = .FALSE.
+    ALLOCATE(ind(Nelems), element_partition(Nelems))
+    use_metis = .FALSE.
+#ifdef WITH_METIS
+    IF (switch%dd_metis .AND. nDiv > 1) CALL partition_with_metis(nDiv, intfaces_glob, element_partition, use_metis)
+#endif
 
     ! keep on rotating the mesh if no good partition is found
     DO WHILE(redo)
@@ -120,129 +347,133 @@ CONTAINS
        CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
 
 
-       IF(MPIvar%glob_id .EQ. 0) THEN
-          WRITE(*,*) "Angle of rotation: ", angle
-       ENDIF
-
-
-       !*********************** Mesh's info ************************!
-
-
-       xb = 0.
-       yb = 0.
-       thetab = 0.
-       theta = 0.
-       auxgh = 0
-       indgh = 0
-       ind = .FALSE.
-
-       DO iel = 1, Nelems
-          xb(iel) = SUM(X(T(iel,1:Nvert),1))/REAL(Nvert)
-          yb(iel) = SUM(X(T(iel,1:Nvert),2))/REAL(Nvert)
-       ENDDO
-
-       SELECT CASE (divType)
-       CASE (1)
-          ! Radial division
-          DO iel = 1,Nelems
-             thetab(iel) = ATAN(yb(iel),xb(iel))
-             IF (thetab(iel) .LT. 0) THEN
-                thetab(iel) = thetab(iel) + 2*pi_loc
-             ENDIF
-          ENDDO
-       CASE (2)
-          ! X division
-          thetab = xb
-          step = (MAXVAL(X(:,1)) - MINVAL(X(:,1))) / REAL(nDiv)
-          theta = [(MINVAL(X(:,1)) + (i - 1) * step, i = 1, nDiv + 1)]
-       CASE (3)
-          ! Y division
-          thetab = yb
-          step = (MAXVAL(X(:,2)) - MINVAL(X(:,2))) / REAL(nDiv)
-          theta = [(MINVAL(X(:,2)) + (i - 1) * step, i = 1, nDiv + 1)]
-       CASE DEFAULT
-          WRITE(*,*) "Option not supported for divType, domain decompositon. STOP."
-          STOP
-       END SELECT
-
-
-       !******************** Balancing Division *********************!
-
-       ! !***** Division Loop->ndiv-1 *****!
-       !
-
-       DO WHILE(redo)
-
+       IF (use_metis) THEN
           redo = .FALSE.
-          Nel_tot = 0
-          Nel_loc = 0
+       ELSE
+          IF(MPIvar%glob_id .EQ. 0) THEN
+             WRITE(*,*) "Angle of rotation: ", angle
+          ENDIF
 
-          ! Balance equation
-          DO it = 1, nDiv - 1
-             theta0 = theta(it)
-             theta1 = theta(it+2)
 
-             DO i = 1, imax
-                Nel_loc = 0
-                DO j = 1, SIZE(thetab)
-                   IF((thetab(j) .GT. theta(it)) .AND. (thetab(j) .LT. theta(it+1))) THEN
-                      Nel_loc = Nel_loc + 1
+          !*********************** Mesh's info ************************!
+
+
+          xb = 0.
+          yb = 0.
+          thetab = 0.
+          theta = 0.
+
+          DO iel = 1, Nelems
+             xb(iel) = SUM(X(T(iel,1:Nvert),1))/REAL(Nvert)
+             yb(iel) = SUM(X(T(iel,1:Nvert),2))/REAL(Nvert)
+          ENDDO
+
+          SELECT CASE (divType)
+          CASE (1)
+             ! Radial division
+             DO iel = 1,Nelems
+                thetab(iel) = ATAN(yb(iel),xb(iel))
+                IF (thetab(iel) .LT. 0) THEN
+                   thetab(iel) = thetab(iel) + 2*pi_loc
+                ENDIF
+             ENDDO
+          CASE (2)
+             ! X division
+             thetab = xb
+             step = (MAXVAL(X(:,1)) - MINVAL(X(:,1))) / REAL(nDiv)
+             theta = [(MINVAL(X(:,1)) + (i - 1) * step, i = 1, nDiv + 1)]
+          CASE (3)
+             ! Y division
+             thetab = yb
+             step = (MAXVAL(X(:,2)) - MINVAL(X(:,2))) / REAL(nDiv)
+             theta = [(MINVAL(X(:,2)) + (i - 1) * step, i = 1, nDiv + 1)]
+          CASE DEFAULT
+             WRITE(*,*) "Option not supported for divType, domain decompositon. STOP."
+             STOP
+          END SELECT
+
+
+          !******************** Balancing Division *********************!
+
+          ! !***** Division Loop->ndiv-1 *****!
+          !
+
+          DO WHILE(redo)
+
+             redo = .FALSE.
+             Nel_tot = 0
+             Nel_loc = 0
+
+             ! Balance equation
+             DO it = 1, nDiv - 1
+                theta0 = theta(it)
+                theta1 = theta(it+2)
+
+                DO i = 1, imax
+                   Nel_loc = 0
+                   DO j = 1, SIZE(thetab)
+                      IF((thetab(j) .GT. theta(it)) .AND. (thetab(j) .LT. theta(it+1))) THEN
+                         Nel_loc = Nel_loc + 1
+                      ENDIF
+                   ENDDO
+
+                   IF((Nel_loc-Nelems_mean) .GT. 5) THEN
+                      theta1 = theta(it+1)
+                      theta(it+1) = 0.5*(theta0+theta1)
+                   ELSEIF((Nel_loc-Nelems_mean) .LT. -5) THEN
+                      theta0 = theta(it+1)
+                      theta(it+1) = 0.5*(theta0+theta1)
+                   ELSE
+                      ! partitions are well balanced
+                      EXIT
                    ENDIF
                 ENDDO
 
-                IF((Nel_loc-Nelems_mean) .GT. 5) THEN
-                   theta1 = theta(it+1)
-                   theta(it+1) = 0.5*(theta0+theta1)
-                ELSEIF((Nel_loc-Nelems_mean) .LT. -5) THEN
-                   theta0 = theta(it+1)
-                   theta(it+1) = 0.5*(theta0+theta1)
-                ELSE
-                   ! partitions are well balanced
-                   EXIT
+                IF(i .EQ. imax+1) THEN
+                   !WRITE(*,*) "redo"
+                   redo = .TRUE.
+                ENDIF
+                Nel_tot = Nel_tot + Nel_loc
+             ENDDO
+          ENDDO
+
+          Nel_tot = 0
+          element_partition = 0
+          DO it = 1, SIZE(theta)-1
+             Nel_loc = 0
+             DO i = 1, SIZE(thetab)
+                IF((thetab(i) .GT. theta(it)) .AND. (thetab(i) .LT. theta(it+1))) THEN
+                   Nel_loc = Nel_loc + 1
+                   element_partition(i) = it
                 ENDIF
              ENDDO
-
-             IF(i .EQ. imax+1) THEN
-                !WRITE(*,*) "redo"
-                redo = .TRUE.
+             IF(verbose) THEN
+                IF(MPIvar%glob_id .EQ. 0) THEN
+                   WRITE(*,*) "Number of elements per division:", Nelems_mean, Nel_loc
+                ENDIF
              ENDIF
+
              Nel_tot = Nel_tot + Nel_loc
           ENDDO
-       ENDDO
 
-       Nel_tot = 0
-       DO it = 1, SIZE(theta)-1
-          Nel_loc = 0
-          DO i = 1, SIZE(thetab)
-             IF((thetab(i) .GT. theta(it)) .AND. (thetab(i) .LT. theta(it+1))) THEN
-                Nel_loc = Nel_loc + 1
+          IF(Nel_tot .NE. Nelems) THEN
+             IF(verbose) THEN
+                IF(MPIvar%glob_id .EQ. 0) THEN
+                   WRITE(*,*) 'Error in numbering of elements: ', Nel_tot, Nelems
+                ENDIF
              ENDIF
-          ENDDO
-          IF(verbose) THEN
-             IF(MPIvar%glob_id .EQ. 0) THEN
-                WRITE(*,*) "Number of elements per division:", Nelems_mean, Nel_loc
-             ENDIF
+             redo = .TRUE.
           ENDIF
-
-          Nel_tot = Nel_tot + Nel_loc
-       ENDDO
-
-       IF(Nel_tot .NE. Nelems) THEN
-          IF(verbose) THEN
-             IF(MPIvar%glob_id .EQ. 0) THEN
-                WRITE(*,*) 'Error in numbering of elements: ', Nel_tot, Nelems
-             ENDIF
-          ENDIF
-          redo = .TRUE.
-       ENDIF
 
 #ifdef PARALL
-       ! Use MPI_Allreduce to check if any process encountered the exit condition
-       CALL MPI_Allreduce(MPI_IN_PLACE, redo, 1, MPI_LOGICAL, MPI_LOR, MPI_COMM_WORLD, ierr)
+          ! Use MPI_Allreduce to check if any process encountered the exit condition
+          CALL MPI_Allreduce(MPI_IN_PLACE, redo, 1, MPI_LOGICAL, MPI_LOR, MPI_COMM_WORLD, ierr)
 #endif
 
-       IF(redo) THEN
-          EXIT
+          IF(redo) THEN
+             EXIT
+          ENDIF
+
        ENDIF
 
        CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
@@ -256,114 +487,17 @@ CONTAINS
                 WRITE(*,*) "Division: ", it
              ENDIF
 
-             ALLOCATE(loc2glob_el(COUNT((thetab .GT. theta(it)) .AND. (thetab .LT. theta(it+1)))))
-             loc2glob_el = 0
-             Tb_sizes = 0
-
-             ! set the index of the global element in the elemental loc2glob
-             ind = .FALSE.
-
-             counter = 1
-             DO i = 1, SIZE(thetab)
-                IF((thetab(i) .GT. theta(it)) .AND. (thetab(i) .LT. theta(it+1))) THEN
-                   loc2glob_el(counter) = i
-                   counter = counter + 1
-                   ind(i) = .TRUE.
-                ENDIF
+             ! Local elements stay in global ID order. The lower rank carries the
+             ! neighbour across each cut face, as in the geometric decomposition.
+             ind = element_partition == it
+             DO i = 1, n_int_faces
+                b1 = intfaces_glob(i,1)
+                b2 = intfaces_glob(i,3)
+                IF (element_partition(b1) == it .AND. element_partition(b2) > it) ind(b2) = .TRUE.
+                IF (element_partition(b2) == it .AND. element_partition(b1) > it) ind(b1) = .TRUE.
              ENDDO
-
-             IF(verbose) THEN
-                WRITE(*,*) "Add ghost element to the division"
-             ENDIF
-
-             IF(nDiv .GT. 1) THEN
-
-                auxgh = 0
-                DO i = 1, n_int_faces
-                   IF (ANY(intFaces_Glob(i, 1) .EQ. loc2glob_el)) auxgh(i,1) = 1
-                   IF (ANY(intFaces_Glob(i, 3) .EQ. loc2glob_el)) auxgh(i,2) = 1
-                ENDDO
-
-                indgh = 0
-                DO i = 1, Nfaces
-                   IF (SUM(auxgh(i, :)) .EQ. 1)  indgh(i) = 1
-                ENDDO
-
-                ALLOCATE(ghel_temp(2*SIZE(intFaces_Glob)))
-                ghel_temp = -1
-                counter = 1
-                DO i = 1, SIZE(indgh)
-                   IF(indgh(i) .NE. 0) THEN
-                      IF(intFaces_Glob(i,1) .NE. intFaces_Glob(i,3)) THEN
-                         ghel_temp(counter) = intFaces_Glob(i,1)
-                         ghel_temp(counter+1) = intFaces_Glob(i,3)
-                         counter = counter + 2
-                      ELSE
-                         ghel_temp(counter) = intFaces_Glob(i,1)
-                         counter = counter + 1
-                      ENDIF
-                   ENDIF
-                ENDDO
-
-                DO i = 1, SIZE(ghel_temp)
-                   IF(ghel_temp(i) .EQ. -1) ghel_temp(i) = ghel_temp(1)
-                ENDDO
-
-                CALL UNIQUE_1D(ghel_temp, ghel)
-                DEALLOCATE(ghel_temp)
-
-
-                counter = 1
-                DO i = 1, SIZE(ghel)
-                   IF(thetab(ghel(i)) .GT. theta(it+1)) THEN
-                      counter = counter + 1
-                   ENDIF
-                ENDDO
-
-                ALLOCATE(innext(counter-1))
-                innext = 0
-                counter = 1
-                DO i = 1, SIZE(ghel)
-                   IF(thetab(ghel(i)) .GT. theta(it+1)) THEN
-                      innext(counter) = i
-                      counter = counter + 1
-                   ENDIF
-                ENDDO
-
-                counter = 1
-                DO i = 1, SIZE(innext)
-                   ind(ghel(innext(i))) = .TRUE.
-                ENDDO
-
-                DEALLOCATE(loc2glob_el)
-                ALLOCATE(loc2glob_el(COUNT(ind .EQV. .TRUE.)))
-                loc2glob_el = 0
-
-                counter = 1
-                DO i = 1, SIZE(ind)
-                   IF(ind(i)) THEN
-                      loc2glob_el(counter) = i
-                      counter = counter + 1
-                   ENDIF
-                ENDDO
-
-                ALLOCATE(M(it)%ghostElems(SIZE(loc2glob_el)))
-                M(it)%ghostElems = 0  ! Initialize all elements to false
-
-                DO i = 1, SIZE(loc2glob_el)
-                   DO j = 1, SIZE(innext)
-                      IF (loc2glob_el(i) .EQ. ghel(innext(j))) THEN
-                         M(it)%GhostElems(i) = 1  ! Set to true if loc2glob_el(i) is in ghel(innext)
-                         EXIT
-                      ENDIF
-                   ENDDO
-                ENDDO
-
-                DEALLOCATE(ghel)
-             ELSE
-                ALLOCATE(M(it)%ghostElems(Nelems))
-                M(it)%ghostElems = 0
-             ENDIF
+             loc2glob_el = PACK([(i, i=1,Nelems)], ind)
+             M(it)%ghostElems = MERGE(1,0,element_partition(loc2glob_el) /= it)
 
              IF(verbose) THEN
                 IF(MPIvar%glob_id .EQ. 0) THEN
@@ -494,11 +628,14 @@ CONTAINS
                 counter = 1
                 DO i = 1, SIZE(boundaryFlag)
                    IF(boundaryFlag(i) .EQ. unique_boundaryFlag(ib)) THEN
+                      ! A graph cut can include both end nodes without the boundary element.
+                      IF (use_metis .AND. .NOT. ind(extfaces_glob(i,1))) CYCLE
                       Tb_bound(counter,:) = TTb(i, :)
                       counter = counter + 1
                    ENDIF
                 ENDDO
 
+                n = counter - 1
                 ALLOCATE(Tbprov_temp(n, Mesh%Nnodesperface))
                 Tbprov_temp = 0
 
@@ -515,7 +652,7 @@ CONTAINS
                             EXIT
                          ENDIF
 
-                         IF(j .EQ. SIZE(TTb,1)) THEN
+                         IF(j > SIZE(TTb,1)) THEN
                             WRITE(*,*) "Problem in the creation of loc2glob_fa. STOP."
                             STOP
                          ENDIF
@@ -579,6 +716,7 @@ CONTAINS
              ! Use MPI_Allreduce to check if any process encountered the exit condition
              CALL MPI_Allreduce(MPI_IN_PLACE, redo, 1, MPI_LOGICAL, MPI_LOR, MPI_COMM_WORLD, ierr)
 #endif
+             IF (redo .AND. use_metis) ERROR STOP 'METIS partition has invalid boundary connectivity'
              ! if redo rotate the mesh
              IF(redo) THEN
                 X(:,1) = X(:,1) - xcenter
@@ -605,7 +743,6 @@ CONTAINS
                 DEALLOCATE(Xprov)
                 DEALLOCATE(nodes)
                 DEALLOCATE(loc2glob_el)
-                DEALLOCATE(innext)
                 DEALLOCATE(mapTfix)
                 DEALLOCATE(invmap)
                 DEALLOCATE(nodesfix)
@@ -689,7 +826,6 @@ CONTAINS
                 IF(ALLOCATED(Xprov)) DEALLOCATE(Xprov)
                 IF(ALLOCATED(nodes)) DEALLOCATE(nodes)
                 IF(ALLOCATED(loc2glob_el)) DEALLOCATE(loc2glob_el)
-                IF(ALLOCATED(innext)) DEALLOCATE(innext)
                 IF(ALLOCATED(mapTfix)) DEALLOCATE(mapTfix)
                 IF(ALLOCATED(invmap)) DEALLOCATE(invmap)
                 IF(ALLOCATED(nodesfix)) DEALLOCATE(nodesfix)
@@ -1275,11 +1411,18 @@ CONTAINS
                               ENDIF
 
 
-                              Mesh%ghostflp = M(MPIvar%glob_id+1)%ghostflp
+                              ! Empty partitions keep a one-entry sentinel for communication.
+                              Mesh%ghostflp = 0
+                              IF (Mesh%nghostfaces > 0) Mesh%ghostflp = M(MPIvar%glob_id+1)%ghostflp
                               Mesh%ghostpro = -1
                               Mesh%ghostloc = -1
-                              Mesh%ghelspro = M(MPIvar%glob_id+1)%ghelspro
-                              Mesh%ghelsloc = M(MPIvar%glob_id+1)%ghelsloc
+                              IF (Mesh%nghostElems > 0) THEN
+                                 Mesh%ghelspro = M(MPIvar%glob_id+1)%ghelspro
+                                 Mesh%ghelsloc = M(MPIvar%glob_id+1)%ghelsloc
+                              ELSE
+                                 Mesh%ghelspro = -1
+                                 Mesh%ghelsloc = -1
+                              ENDIF
 
 #ifdef TOR3D
                               IF (MPIvar%ntor .GT. 1) THEN

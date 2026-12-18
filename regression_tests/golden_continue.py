@@ -22,7 +22,7 @@ def validate_saved_campaign(workspace, root, rerun_workflows):
     for record in report["catalogs"]:
         golden._verify_record(root, record)
     catalog = {}
-    case, producers, checks, requirements = golden._recipe(report["case_id"], root, catalog)
+    case, producers, checks, requirements, recipe_inputs = golden._recipe(report["case_id"], root, catalog, report.get("recipe"))
     selected = {name for check in checks for name in check["workflow_ids"]}
     if not rerun_workflows or set(rerun_workflows)-selected:
         raise BundleError("continuation requires explicit --rerun validation workflows from this campaign")
@@ -49,7 +49,8 @@ def validate_saved_campaign(workspace, root, rerun_workflows):
     for role, artifact in manifest["roles"].items():
         if role not in generated:
             original = source_manifest["roles"].get(role)
-            if original is None or file_identity(source / source_manifest["artifacts"][original]["path"]) != file_identity(
+            original_path = recipe_inputs.get(role) or (source / source_manifest["artifacts"][original]["path"] if original else None)
+            if original_path is None or file_identity(original_path) != file_identity(
                     candidate / manifest["artifacts"][artifact]["path"]):
                 raise BundleError(f"candidate input differs from source: {role}")
     for result, producer in zip(report["producers"], producers):

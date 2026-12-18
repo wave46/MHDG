@@ -26,6 +26,7 @@ MODULE adaptivity_common_module
   PUBLIC :: load_new_mesh_gmsh
   PUBLIC :: quicksort_int
   PUBLIC :: save_copy_new_mesh
+  PUBLIC :: mesh_from_geometry
   PUBLIC :: set_order_mesh
   PUBLIC :: unique_1D
   PUBLIC :: unique_stable
@@ -179,12 +180,10 @@ CONTAINS
       ENDIF
 
       CALL mesh_preprocess_serial(ierr)
+      IF (ierr == 0) ERROR STOP 'Invalid boundary connectivity in adaptive mesh'
 
+      ! Transfer uses physical R,Z on both meshes. load_gmsh_mesh already applied R0.
       Mesh%X = Mesh%X*phys%lscale
-
-      IF ((switch%axisym .AND. switch%testcase .GE. 60 .AND. switch%testcase .LT. 80)) THEN
-         Mesh%X(:,1) = Mesh%X(:,1) - geom%R0
-      END IF
 
    END SUBROUTINE load_new_mesh_gmsh
 
@@ -202,6 +201,109 @@ CONTAINS
          h_target_elements = MIN(h_target_elements_est,h_target_elements_ind)
       END WHERE
    ENDSUBROUTINE combine_h_target_ind_est
+
+  SUBROUTINE mesh_from_geometry(geometry, requested_order, filename)
+    USE, INTRINSIC :: iso_fortran_env, ONLY: error_unit
+    USE mpi, ONLY: MPI_ABORT, MPI_BARRIER, MPI_COMM_WORLD
+
+    CHARACTER(*), INTENT(IN) :: geometry, filename
+    INTEGER, INTENT(IN) :: requested_order
+    TYPE(gmsh_t) :: gm
+    INTEGER(c_int), ALLOCATABLE :: groups(:,:), surfaces(:), domains(:,:), boundary(:,:), tags(:), types(:)
+    INTEGER(c_int), ALLOCATABLE :: oriented_curves(:,:)
+    INTEGER(c_size_t), ALLOCATABLE :: elements(:), nodes(:)
+    REAL(c_double), ALLOCATABLE :: xyz(:), parameters(:)
+    REAL(c_double) :: corners(2,3), edge1(2), edge2(2), signed_area
+    INTEGER(c_int) :: entity_dim, entity_tag
+    INTEGER :: status, launch_status, i, j, orientation, curve
+    LOGICAL :: exists
+    CHARACTER(1024) :: error_message
+
+    IF (MPIvar%glob_id == 0) THEN
+       INQUIRE(FILE=geometry, EXIST=exists)
+       IF (.NOT. exists) CALL fail('geometry file does not exist')
+       CALL execute_command_line('mkdir -p res', cmdstat=launch_status, exitstat=status)
+       IF (launch_status /= 0) CALL fail('could not start mkdir for res/')
+       IF (status /= 0) CALL fail('could not create res/')
+       CALL gm%initialize(readConfigFiles=.FALSE., ierr=status)
+       IF (status /= 0) CALL fail('could not initialize Gmsh')
+       CALL gm%option%setNumber('General.Verbosity',2.d0)
+       CALL gm%open(geometry, ierr=status)
+       IF (status /= 0) CALL fail('Gmsh could not open the geometry')
+       CALL gm%model%getPhysicalGroups(groups, dim=2)
+       IF (SIZE(groups,2) /= 1) CALL fail('define one Physical Surface with tag 4')
+       IF (groups(2,1) /= 4) CALL fail('define the Physical Surface with tag 4')
+       CALL gm%model%getEntitiesForPhysicalGroup(2, 4, surfaces)
+       ALLOCATE(domains(2,SIZE(surfaces)))
+       domains(1,:) = 2
+       domains(2,:) = surfaces
+       CALL gm%model%getBoundary(domains, boundary, oriented=.FALSE.)
+       IF (SIZE(boundary,2) == 0) CALL fail('the domain has no exterior curves')
+       DO i = 1, SIZE(boundary,2)
+          CALL gm%model%getPhysicalGroupsForEntity(1, boundary(2,i), tags)
+          WRITE(error_message,'(A,I0,A)') 'exterior curve ', boundary(2,i), &
+               ' needs one HDG boundary tag (1, 2, 3, 5 or 6)'
+          IF (SIZE(tags) /= 1) CALL fail(error_message)
+          IF (.NOT. ANY(tags(1) == [1,2,3,5,6])) CALL fail(error_message)
+       END DO
+
+       IF (requested_order > 0) CALL gm%option%setNumber('Mesh.ElementOrder', REAL(requested_order,c_double))
+       CALL gm%model%mesh%generate(2, ierr=status)
+       IF (status /= 0) CALL fail('Gmsh could not generate the poloidal mesh')
+       CALL gm%model%mesh%getElementTypes(types, dim=2)
+       IF (SIZE(types) /= 1) CALL fail('use triangular elements of a single order')
+       IF (.NOT. ANY(types(1) == [2,9,21,23,25,42,43,44])) &
+            CALL fail('use complete triangular elements of order 1 through 8')
+       ! All triangles of a CAD surface have the same orientation. The HDG
+       ! element map takes positively oriented poloidal triangles.
+       DO i = 1, SIZE(surfaces)
+          CALL gm%model%mesh%getElementsByType(types(1), elements, nodes, tag=INT(surfaces(i)), ierr=status)
+          IF (status /= 0) CALL fail('could not read the poloidal elements')
+          IF (SIZE(nodes) < 3) CALL fail('the poloidal surface has no triangles')
+          DO j = 1, 3
+             CALL gm%model%mesh%getNode(INT(nodes(j)), xyz, parameters, entity_dim, entity_tag, ierr=status)
+             IF (status /= 0) CALL fail('could not read a triangle vertex')
+             corners(:,j) = xyz(1:2)
+          END DO
+          edge1 = corners(:,2) - corners(:,1)
+          edge2 = corners(:,3) - corners(:,1)
+          signed_area = edge1(1)*edge2(2) - edge1(2)*edge2(1)
+          IF (signed_area == 0.d0) CALL fail('the mesh must enclose an area in the poloidal plane')
+          orientation = 1
+          IF (signed_area < 0.d0) THEN
+             orientation = -1
+             CALL gm%model%mesh%reverse(domains(:,i:i), ierr=status)
+             IF (status /= 0) CALL fail('could not orient the poloidal mesh')
+          END IF
+          CALL gm%model%getBoundary(domains(:,i:i), oriented_curves, oriented=.TRUE.)
+          DO j = 1, SIZE(oriented_curves,2)
+             curve = oriented_curves(2,j)
+             IF (orientation*curve > 0) CYCLE
+             IF (.NOT. ANY(boundary(2,:) == ABS(curve))) CYCLE
+             CALL gm%model%mesh%reverse(RESHAPE([1,ABS(curve)],[2,1]), ierr=status)
+             IF (status /= 0) CALL fail('could not orient an exterior edge')
+          END DO
+       END DO
+       CALL gm%option%setNumber('Mesh.MshFileVersion', 2.2d0)
+       CALL gm%option%setNumber('Mesh.Binary', 0.d0)
+       CALL gm%option%setNumber('Mesh.SaveAll', 0.d0)
+       CALL gm%write(filename, ierr=status)
+       IF (status /= 0) CALL fail('could not write the generated mesh')
+       CALL gm%finalize()
+       WRITE(*,'(A)') 'Generated initial mesh from '//TRIM(geometry)//' in '//TRIM(filename)
+    END IF
+    CALL MPI_BARRIER(MPI_COMM_WORLD, status)
+
+  CONTAINS
+    SUBROUTINE fail(message)
+      CHARACTER(*), INTENT(IN) :: message
+      INTEGER :: abort_status
+      WRITE(error_unit,'(A)') 'Unable to mesh '//TRIM(geometry)//': '//TRIM(message)
+      FLUSH(error_unit)
+      CALL MPI_ABORT(MPI_COMM_WORLD, 1, abort_status)
+      ERROR STOP 1
+    END SUBROUTINE fail
+  END SUBROUTINE mesh_from_geometry
 
   SUBROUTINE set_order_mesh(mesh_filename, geometry_filename, p, ordered_mesh_name)
     USE mpi, ONLY: MPI_BARRIER, MPI_COMM_WORLD
@@ -439,36 +541,6 @@ CONTAINS
     ERROR STOP 1
   END SUBROUTINE mesh_order_error
 
-  SUBROUTINE extract_mesh_name_from_fullpath_woext(mesh_name, mesh_name_npne)
-    CHARACTER(1024), INTENT(IN)             :: mesh_name
-    CHARACTER(1024), INTENT(OUT)            :: mesh_name_npne
-    INTEGER                                 :: i, start
-
-    i = LEN(mesh_name)
-    start = -1
-
-    DO
-       IF(i-2 .EQ. 0) THEN
-          WRITE(*,*) "GMSH file input not found, check input sintax."
-          STOP
-       ENDIF
-
-       ! ! get the index at the dot of .msh
-       ! IF((mesh_name(i-2:i-2) .eq. 'm') .and. (mesh_name(i-1:i-1) .eq. 's') .and. (mesh_name(i:i) .eq. 'h')) THEN
-       !   end = i-4
-       ! ENDIF
-       ! get the index at the first slash reading from right to left
-       IF(mesh_name(i:i) .EQ. '/') THEN
-          start = i+1
-          EXIT
-       ENDIF
-       i = i - 1
-    ENDDO
-
-    mesh_name_npne = TRIM(ADJUSTL(mesh_name(start:)))
-
-  ENDSUBROUTINE extract_mesh_name_from_fullpath_woext
-
   PURE SUBROUTINE unique_1D(list_in, list_out)
     !! From a 1D array of integers list_in extracts the list of unique occurences of values
     !integer, dimension(:), intent(in) :: list_in
@@ -579,21 +651,28 @@ CONTAINS
       TYPE(solver_status_t), INTENT(OUT) :: status
       TYPE(gmsh_t) :: gm
       REAL*8 :: origin(2)
-      REAL*8, ALLOCATABLE, TARGET :: local_xy(:,:)
-      REAL*8, POINTER :: coordinates(:,:)
+      REAL*8, ALLOCATABLE, TARGET :: local_xy(:,:), circular_xy(:,:)
+      REAL*8, POINTER :: coordinates(:,:), geometry_xy(:,:)
       LOGICAL :: use_bamg
 
       use_bamg = PRESENT(shape)
-      CALL open_remesh_geometry(gm,use_bamg,vertices_coordinates,width,boundary_faces,origin)
-      coordinates => vertices_coordinates
+      ! The circular CAD and its sizing field use local coordinates (R-R0,Z).
+      geometry_xy => vertices_coordinates
+      IF (switch%axisym .AND. switch%testcase >= 60 .AND. switch%testcase < 80) THEN
+         circular_xy = vertices_coordinates
+         circular_xy(:,1) = circular_xy(:,1) - geom%R0
+         geometry_xy => circular_xy
+      ENDIF
+      CALL open_remesh_geometry(gm,use_bamg,geometry_xy,width,boundary_faces,origin)
+      coordinates => geometry_xy
       IF (ANY(origin/=0.d0)) THEN
-         ALLOCATE(local_xy(SIZE(vertices_coordinates,1),2))
-         local_xy(:,1) = vertices_coordinates(:,1)-origin(1)
-         local_xy(:,2) = vertices_coordinates(:,2)-origin(2)
+         ALLOCATE(local_xy(SIZE(geometry_xy,1),2))
+         local_xy(:,1) = geometry_xy(:,1)-origin(1)
+         local_xy(:,2) = geometry_xy(:,2)-origin(2)
          coordinates => local_xy
       ENDIF
       CALL set_meshing_options(gm,use_bamg)
-      CALL set_background_view(gm,vertices_coordinates,connectivity,width,origin,shape)
+      CALL set_background_view(gm,geometry_xy,connectivity,width,origin,shape)
       CALL generate_candidate(gm,p_order,adapt%max_elements,adapt%max_boundary_repairs,status,coordinates,boundary_faces)
       IF (status%outcome == solve_success) CALL export_adaptive_candidate(gm,origin,p_order,status)
       CALL gm%finalize()
@@ -739,21 +818,16 @@ CONTAINS
 
    SUBROUTINE save_copy_new_mesh(mesh_name, count_adapt)
       USE in_out, ONLY: copy_file
-      CHARACTER(1024), INTENT(IN) :: mesh_name
-      INTEGER, INTENT(IN)         :: count_adapt
-      CHARACTER(70)               :: count_adapt_char
-      CHARACTER(1024)             :: mesh_name_npne,new_mesh_name_npne, buffer
+      CHARACTER(*), INTENT(IN) :: mesh_name
+      INTEGER, INTENT(IN) :: count_adapt
+      INTEGER :: start
+      CHARACTER(32) :: suffix
+      CHARACTER(:), ALLOCATABLE :: name
 
-      CALL extract_mesh_name_from_fullpath_woext(mesh_name, mesh_name_npne)
-
-      WRITE(count_adapt_char, *) count_adapt
-      new_mesh_name_npne = TRIM(ADJUSTL(mesh_name_npne)) // '_n' // TRIM(ADJUSTL(count_adapt_char))
-      
-      buffer = "./res/" // TRIM(ADJUSTL(new_mesh_name_npne)) // ".msh"
-      IF (MPIvar%glob_id .EQ. 0) THEN
-         WRITE (*,*) "Mesh saved as: ", TRIM(ADJUSTL(new_mesh_name_npne))
-      ENDIF
-      CALL copy_file("./res/temp.msh",buffer)
-
+      start = SCAN(mesh_name, '/', BACK=.TRUE.) + 1
+      WRITE(suffix,'("_n",I0)') count_adapt
+      name = TRIM(ADJUSTL(mesh_name(start:))) // TRIM(suffix)
+      CALL copy_file("./res/temp.msh", "./res/" // name // ".msh")
+      IF (MPIvar%glob_id == 0) WRITE (*,*) "Mesh saved as: ", name
    END SUBROUTINE save_copy_new_mesh
 END MODULE adaptivity_common_module

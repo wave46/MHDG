@@ -1,4 +1,4 @@
-"""Convert legacy rectangular-grid field/current files to one trajectory HDF5."""
+"""Convert legacy 2D and 3D magnetic-field files to one trajectory HDF5."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +13,7 @@ import numpy as np
 
 
 FIELD_NAMES = {"psi": "flux2D", "Bphi": "Bphi2D", "Br": "Br2D", "Bz": "Bz2D", "Jtor": "Jtor"}
+FIELDS_3D = {"psi": "flux3D", "Bphi": "Bphi3D", "Br": "Br3D", "Bz": "Bz3D"}
 
 
 @dataclass
@@ -20,11 +21,12 @@ class _Frame:
     r: np.ndarray
     z: np.ndarray
     time: float
-    psi_sep: float
+    psi_sep: float | None
     cocos: int | None
     fields: dict[str, np.ndarray]
     attributes: dict[str, dict]
     source_attributes: dict[str, dict]
+    phi: np.ndarray | None = None
 
 
 def convert_equilibria(
@@ -69,7 +71,8 @@ def _write_trajectory(fields, currents, output):
             else:
                 _validate_frame(frame, destination, previous_time, field_file)
             destination["time"][index] = frame.time
-            destination["equilibrium/psiSep"][index] = frame.psi_sep
+            if frame.psi_sep is not None:
+                destination["equilibrium/psiSep"][index] = frame.psi_sep
             for name, values in frame.fields.items():
                 destination[f"equilibrium/{name}"][index] = values
             for kind, attributes in frame.source_attributes.items():
@@ -82,6 +85,10 @@ def _write_trajectory(fields, currents, output):
 def _read_frame(field_file, current_file, *, require_time):
     with h5py.File(field_file, "r") as field:
         r, z = _read_grid(field)
+        if any(name in field for name in FIELDS_3D.values()):
+            if current_file is not None:
+                raise ValueError("Separate Jtor input is unavailable for 3D fields")
+            return _read_3d_frame(field, r, z, require_time)
         timestamp = _read_scalar(field, "time", required=require_time)
         psi_sep = _read_scalar(field, "psiSep")
         cocos = _read_cocos(field, "cocos")
@@ -116,6 +123,33 @@ def _read_frame(field_file, current_file, *, require_time):
             source_attributes["current"] = dict(current.attrs)
     return _Frame(r, z, timestamp if timestamp is not None else 0., psi_sep, cocos,
                   values, attributes, source_attributes)
+
+
+def _read_3d_frame(field, r, z, require_time):
+    if "phi" not in field:
+        raise ValueError(f"Missing phi: {field.filename}")
+    phi = np.asarray(field["phi"][...], dtype=np.float64)
+    if (phi.ndim != 1 or len(phi) < 2 or not np.all(np.isfinite(phi))
+            or np.any(np.diff(phi) <= 0) or phi[-1] - phi[0] > 2*np.pi + 1e-12):
+        raise ValueError(f"phi must increase over one toroidal revolution: {field.filename}")
+    timestamp = _read_scalar(field, "time") if require_time else 0.
+    fields = {}
+    attributes = {"grid/r": dict(field["r2D"].attrs), "grid/z": dict(field["z2D"].attrs),
+                  "grid/phi": dict(field["phi"].attrs)}
+    if require_time:
+        attributes["time"] = dict(field["time"].attrs)
+    for name, legacy in FIELDS_3D.items():
+        if legacy not in field:
+            raise ValueError(f"Missing {legacy}: {field.filename}")
+        dataset = field[legacy]
+        if dataset.shape != (len(phi), len(r), len(z)) or dataset.dtype.kind not in "fiu":
+            raise ValueError(f"Invalid {legacy} shape or type for (phi,R,Z): {field.filename}")
+        values = np.asarray(dataset[...], dtype=np.float64)
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"Nonfinite {legacy}: {field.filename}")
+        fields[name] = values
+        attributes[f"equilibrium/{name}"] = dict(dataset.attrs)
+    return _Frame(r, z, timestamp, None, None, fields, attributes, {"magnetic": dict(field.attrs)}, phi)
 
 
 def _read_grid(source):
@@ -174,12 +208,16 @@ def _read_scalar(source, name, *, required=True):
 def _create_layout(destination, frame, fields, currents):
     destination["grid/r"], destination["grid/z"] = frame.r, frame.z
     destination.create_dataset("time", (len(fields),), dtype="f8")
-    destination.create_dataset("equilibrium/psiSep", (len(fields),), dtype="f8")
+    if frame.psi_sep is not None:
+        destination.create_dataset("equilibrium/psiSep", (len(fields),), dtype="f8")
     if frame.cocos is not None:
         destination["equilibrium/cocos"] = frame.cocos
-    shape = (len(fields), len(frame.z), len(frame.r))
-    for name in frame.fields:
-        destination.create_dataset(f"equilibrium/{name}", shape, dtype="f8", chunks=(1, *shape[1:]),
+    if frame.phi is not None:
+        destination["grid/phi"] = frame.phi
+    for name, values in frame.fields.items():
+        shape = (len(fields), *values.shape)
+        chunks = (1, *values.shape) if frame.phi is None else (1, 1, *values.shape[1:])
+        destination.create_dataset(f"equilibrium/{name}", shape, dtype="f8", chunks=chunks,
                                    compression="gzip", compression_opts=1, shuffle=True)
     for name, attributes in frame.attributes.items():
         destination[name].attrs.update(attributes)
@@ -194,6 +232,10 @@ def _validate_frame(frame, destination, previous_time, field_file):
         raise ValueError(f"Timestamps must be strictly increasing: {field_file}")
     if not np.array_equal(frame.r, destination["grid/r"][:]) or not np.array_equal(frame.z, destination["grid/z"][:]):
         raise ValueError(f"R,Z grid differs from the first frame; no regridding: {field_file}")
+    if (frame.phi is None) != ("grid/phi" not in destination):
+        raise ValueError(f"Cannot mix 2D and 3D field frames: {field_file}")
+    if frame.phi is not None and not np.array_equal(frame.phi, destination["grid/phi"][:]):
+        raise ValueError(f"Toroidal angles differ from the first frame: {field_file}")
     if set(frame.fields) != set(destination["equilibrium"]) - {"psiSep", "cocos"}:
         raise ValueError(f"Optional reference fields differ between frames: {field_file}")
     if frame.cocos != _read_cocos(destination, "equilibrium/cocos"):
