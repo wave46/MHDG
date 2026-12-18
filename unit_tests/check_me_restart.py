@@ -437,26 +437,15 @@ def check_time_input(executable, build_mode):
             raise SystemExit(f"FAIL: physical clock initialization\n{run.stdout}{run.stderr}")
         np.testing.assert_allclose(list(map(float, match[1].split())), [.12, .02, 0., 16.], rtol=1e-14)
         check_predictor_rate_gate(executable, directory, build_mode)
-        template = Path(__file__).resolve().parents[1] / "test/param_initial.txt"
-        (directory / "param.txt").write_text(template.read_text())
-        run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
-                             text=True, capture_output=True, timeout=20)
-        assert run.returncode == 0, run.stdout + run.stderr
-        state = re.search(r"^TIME_INPUT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
-        assert state[:2] == ["adaptive", "seconds"] and state[-3:] == ["1", "0", "5"]
-        initial = re.search(r"^TIME_INIT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
-        limits = [float(re.search(rf"^TIME_{key}_STEP\s+(\S+)", run.stdout, re.M)[1])
-                  for key in ("MINIMUM", "MAXIMUM")]
-        np.testing.assert_allclose([float(initial[1]), *limits], [1e-4, 1e-6, 100.], rtol=1e-14)
-
-        pseudo = (Path(__file__).resolve().parents[1] / "test/param_diffred.txt").read_text()
-        pseudo = pseudo.replace("!time_mode =", "time_mode =").replace("!dt_min =", "dt_min =")
-        pseudo = pseudo.replace("!dt_grow_on_easy =", "dt_grow_on_easy =").replace("!dt_max =", "dt_max =")
-        # Reproduce a commented-out mode with active timestep controls.
-        (directory / "param.txt").write_text(pseudo.replace("time_mode = 'adaptive'", "!time_mode = 'adaptive'"))
+        check_template_clocks(executable, directory)
+        # Keep legacy normalized inputs independent of the examples in seconds.
+        pseudo = parameters(nts=10, me=False).replace(
+            "psdtime = .false.", "psdtime = .true.\n    diffred = 0.6"
+        ).replace("dt0 = 100", "dt0 = 3e9, dt_min = 3e7, dt_grow_on_easy = .true., dt_max = 3e9")
+        (directory / "param.txt").write_text(pseudo)
         run = subprocess.run([str(executable), "time-input"], cwd=directory, text=True, capture_output=True, timeout=20)
         assert run.returncode and "Set time_mode='adaptive' in TIME_LST" in run.stdout, run.stdout
-        pseudo = pseudo.replace("!newton_predictor =", "newton_predictor =")
+        pseudo = pseudo.replace("&TIME_LST", "&TIME_LST time_mode='adaptive', newton_predictor=.true.")
         bad_diffred = re.sub(r"(?mi)^(\s*diffred\s*=).*$", r"\1 NaN", pseudo)
         (directory / "param.txt").write_text(bad_diffred)
         run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
@@ -476,6 +465,21 @@ def check_time_input(executable, build_mode):
                 assert state[:2] == ["adaptive", "normalized"] and state[-3:] == ["1", "1", "10"]
                 check_predictor_rate_gate(executable, directory, build_mode)
     print(f"Time input checks: {len(cases)} cases and physical initialization PASS")
+
+
+def check_template_clocks(executable, directory):
+    templates = Path(__file__).resolve().parents[1] / "test"
+    for name, dt, budget in [("initial", 1e-4, 5), ("diffred", 100., 1000)]:
+        (directory / "param.txt").write_text((templates / f"param_{name}.txt").read_text())
+        run = subprocess.run([str(executable), "time-input-init"], cwd=directory,
+                             text=True, capture_output=True, timeout=20)
+        assert run.returncode == 0, (name, run.stdout, run.stderr)
+        state = re.search(r"^TIME_INPUT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
+        initial = re.search(r"^TIME_INIT_STATE\s+(.*)$", run.stdout, re.M)[1].split()
+        assert state[:2] == ["adaptive", "seconds"] and state[-3:] == ["1", "0", str(budget)]
+        limits = [float(re.search(rf"^TIME_{key}_STEP\s+(\S+)", run.stdout, re.M)[1])
+                  for key in ("MINIMUM", "MAXIMUM")]
+        np.testing.assert_allclose([float(initial[1]), *limits], [dt, 1e-6, 100.], rtol=1e-14, err_msg=name)
 
 
 def check_predictor_rate_gate(executable, directory, build_mode):

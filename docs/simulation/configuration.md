@@ -19,9 +19,9 @@ case before running:
 | [param_steady.txt](../../test/param_steady.txt) | Steady solve at specified fixed diffusion | Saved plasma, using its embedded mesh |
 | [param_reference.txt](../../test/param_reference.txt) | Annotated Ohmic startup with adaptive diffusion continuation | Gmsh mesh and stationary equilibrium |
 
-The initial and reference templates use the same Ohmic startup physics.
+The initial and diffusion templates use the same Ohmic plasma model.
 Check the boundary tags, recycling fractions and puff rate (initially zero).
-The initial template enables [Newton snapshots](restart-and-output.md#output-configuration-and-filenames).
+Both enable [Newton snapshots](restart-and-output.md#output-configuration-and-filenames).
 Later steps overwrite snapshots with the same Newton iteration number.
 
 The [heat flux controls](../models/heat-flux-limiter.md) are independent.
@@ -36,14 +36,15 @@ electron power densities from [heating.h5](../inputs/heating.md), or set
 axis. The two sources add. Check the widths in metres and the ion fraction
 before enabling the Gaussian. Both sources start off.
 
-The initial template tries mesh recovery before reducing the timestep on
-[recoverable failures](time-stepping.md#failure-recovery). Growth and the
-Newton predictor start off. Check `dt_max` before enabling growth.
+The adaptive templates try mesh recovery before reducing the timestep on
+[recoverable failures](time-stepping.md#failure-recovery). During diffusion
+continuation the solver can also [retry a smaller diffusion cut](time-stepping.md#adaptive-diffusion-continuation).
+Growth and the Newton predictor start off. Check `dt_max` before enabling
+growth.
 
-The diffusion and steady restart templates use legacy stepping. Before
-switching them to [physical time](time-stepping.md), review
-[density feedback](../inputs/controls.md).
-Their `target_variable = 2` requires a target-density file in physical time.
+The steady restart template uses legacy stepping. Before switching it to
+[physical time](time-stepping.md), review [density feedback](../inputs/controls.md).
+Its `target_variable = 2` requires a target-density file in physical time.
 
 The main blocks used in this guide are:
 
@@ -153,12 +154,14 @@ and retain each stage's parameter file with its output.
    ./MHDG-NGammaTiTeNeutral-serial-2D /path/to/mesh.msh
    ```
 
-2. **Reduce diffusion through quasi-steady states.** Use `param_diffred.txt`
-   and a saved plasma. With `steady = .false.` and `psdtime = .true.`, the
-   solver advances until the time-convergence criterion `tTM` is met, saves
-   that stage, then multiplies the plasma diffusivities by `diffred`.
-   The large pseudo-time intervals help approach steady states; they do not
-   represent elapsed discharge time.
+2. **Reduce diffusion through quasi-steady states.** Each launch starts
+   from the diffusivities in `PHYS_LST`. Match them to the saved stage.
+   The `param_diffred.txt` example allows 1000 pseudo-steps and starts at
+   100 s for late continuation. Use shorter intervals after a cold start.
+   Once the time residual meets `tTM`, the solver saves that stage and
+   attempts the next diffusion with an initial multiplier of 0.5.
+   Before enabling `transport_1d`, check the region and four diffusion
+   floors in [transport_model.nml](../../test/transport_model.nml).
 
    ```bash
    cp param_diffred.txt param.txt
@@ -182,20 +185,10 @@ argument remains required; when `readMeshFromSol = .false.`, it must instead
 identify the mesh matching the saved solution. See
 [restart configuration](restart-and-output.md#starting-from-a-saved-solution).
 
-For example, multiplying 20 m²/s repeatedly by `diffred = 0.6` gives a
-stage near 0.56 m²/s, followed by about 0.34 m²/s. To obtain 0.5 m²/s,
-reconverge the nearby stage with the desired fixed coefficients.
-
-The legacy loop limit `nts` bounds numerical iterations, not the number of
-completed quasi-steady stages. Set the final diffusivities with the fixed
-steady solve above.
-
-A converged reduction stage is saved before its coefficients are reduced.
-The final save after the loop can follow another reduction without a solve
-at the new coefficients. Select a converged stage output and perform the
-fixed-diffusion solve above before interpreting it as the desired steady state.
-Output names and saved metadata are described in
-[restart and output](restart-and-output.md).
+An output marked `_partial` reached the step budget before convergence.
+Use a converged stage for the steady solve. For example, five successful
+halvings from 20 m²/s give 0.625 m²/s. Use that state to reconverge at
+0.5 m²/s in the steady template.
 
 ### Parameter scans and convergence
 
