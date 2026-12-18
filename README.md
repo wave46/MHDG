@@ -16,8 +16,7 @@ time scales, from current ramp-up through the flat-top to ramp-down.
 simplified wall. The dashed line marks the last closed flux surface.
 Electron temperature uses the same logarithmic scale throughout.*
 [Compare snapshots at 0, 250 and 500 ms](docs/figures/evolving-equilibrium.png)
-or [run the full ramp](examples/diverted/README.md#3-move-the-equilibrium)
-with `--to-limited`.
+or [reproduce the transition from diverted to limited plasma](examples/diverted/README.md#3-move-the-equilibrium).
 
 For a new equilibrium, the [simulation guide](docs/simulation/configuration.md)
 describes how to establish a steady plasma and follow it as the magnetic
