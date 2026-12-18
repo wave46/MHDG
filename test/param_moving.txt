@@ -116,13 +116,6 @@
     T_fluxlim_maxe = 150e3
 
     Zeff = 1.0                      ! Effective charge for Ohmic heating
-    ! Gaussian heating adds to any imported heating. Requires a magnetic axis.
-    heating_power = 0.0             ! Full torus [W], zero disables the Gaussian
-    heating_ion_fraction = 1.0      ! Remainder goes to electrons
-    heating_dr = 0.0                ! R and Z offsets from the magnetic axis [m]
-    heating_dz = 0.0
-    heating_sigmar = 0.15           ! R and Z widths at 1/e of the peak [m]
-    heating_sigmaz = 0.15
 
     ! Sources and wall conditions
     puff = 0.0                      ! Initial rate [particles/s] before feedback
@@ -141,6 +134,14 @@
     ! Check solver tags 1 to 10. Gmsh group 2 (OUT) maps to tag 9.
     ! 1 Dirichlet, 2 weak Dirichlet, 50 Bohm wall, 55 pump, 56 puff.
     bcflags = 1, 50, 1, 1, 55, 56, 50, 2, 50, 50
+/
+
+! Gaussian heating adds to Ohmic and imported heating. Set nominal full-torus powers.
+&GAUSSIAN_SOURCE_LST
+    dr = 0.0, dz = 0.0              ! Offsets from the magnetic axis [m]
+    sigmar = 0.15, sigmaz = 0.15    ! R and Z widths at 1/e of the peak [m]
+    ion_power = 0.0                 ! [W]
+    electron_power = 0.0            ! [W]
 /
 
 &UTILS_LST

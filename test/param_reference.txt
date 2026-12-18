@@ -280,6 +280,30 @@
     ! diff_pot = 4.0                ! Potential diffusion in vorticity testcase 1
 /
 
+! Optional Gaussian sources. Repeat for each shape. Omitted channels are zero.
+! Gaussian heating adds to Ohmic and imported heating.
+! Specify nominal full-torus totals. Tails outside the mesh or beyond three widths are lost.
+&GAUSSIAN_SOURCE_LST
+    dr = 0.0, dz = 0.0              ! Offsets from the magnetic axis or circular centre (R0, 0) [m]
+    ! For a fixed centre, replace dr and dz with both coordinates below.
+    ! Standalone 3D fields require a fixed centre.
+    ! r_center = 2.3, z_center = -0.1  ! [m]
+    sigmar = 0.15, sigmaz = 0.15    ! Positive R and Z widths at 1/e of the peak [m]
+    ion_power = 0.0                 ! [W]
+    electron_power = 0.0            ! [W]
+    particle_rate = 0.0             ! Plasma particles/s
+    parallel_force = 0.0            ! Signed plasma force along the field [N]
+    neutral_particle_rate = 0.0     ! Neutral particles/s
+    neutral_parallel_force = 0.0    ! [N], nonzero requires neutral momentum
+/
+
+! Example of neutral injection with a separate profile
+! &GAUSSIAN_SOURCE_LST
+!     dr = 0.3, dz = -0.1
+!     sigmar = 0.10, sigmaz = 0.15
+!     neutral_particle_rate = 1e19 ! Neutral particles/s
+! /
+
 &UTILS_LST
     balance_diagnostics_mode = 'summary'   ! off, summary, equations, detailed
     residual_diagnostics_mode = 'summary'  ! off, summary, equations
@@ -316,30 +340,6 @@
     mgtypeform = 1                  ! 1 multiplicative, 2 additive, 3 full, 4 Kaskade
     mgcycletype = 1                 ! Multiplicative cycle, 1 V or 2 W
 /
-
-! Optional Gaussian sources. Repeat for each shape. Omitted channels are zero.
-! Gaussian heating adds to Ohmic and imported heating.
-! Specify nominal full-torus totals. Tails outside the mesh or beyond three widths are lost.
-&GAUSSIAN_SOURCE_LST
-    dr = 0.0, dz = 0.0              ! Offsets from the magnetic axis or circular centre (R0, 0) [m]
-    ! For a fixed centre, replace dr and dz with both coordinates below.
-    ! Standalone 3D fields require a fixed centre.
-    ! r_center = 2.3, z_center = -0.1  ! [m]
-    sigmar = 0.15, sigmaz = 0.15    ! Positive R and Z widths at 1/e of the peak [m]
-    ion_power = 0.0                 ! [W]
-    electron_power = 0.0            ! [W]
-    particle_rate = 0.0             ! Plasma particles/s
-    parallel_force = 0.0            ! Signed plasma force along the field [N]
-    neutral_particle_rate = 0.0     ! Neutral particles/s
-    neutral_parallel_force = 0.0    ! [N], nonzero requires neutral momentum
-/
-
-! Example of neutral injection with a separate profile
-! &GAUSSIAN_SOURCE_LST
-!     dr = 0.3, dz = -0.1
-!     sigmar = 0.10, sigmaz = 0.15
-!     neutral_particle_rate = 1e19 ! Neutral particles/s
-! /
 
 ! Optional prescribed states. Omit the initial group for testcase initialization.
 ! A restart takes its initial state from the checkpoint.
