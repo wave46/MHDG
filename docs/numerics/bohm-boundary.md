@@ -1,13 +1,64 @@
 # Smooth Bohm momentum boundary condition
 
-At 2D temperature-model Bohm, BohmPump and BohmPuff faces, angle and energy
-reduce the target parallel velocity; signed outward Mach controls release to
-free flow. The trace state is $\widehat U$, the element state is $U$, and $Q$
-contains element gradients. These are weak face conditions.
+For the 2D temperature models, the Bohm, pump and puff boundaries impose
+an outward parallel velocity on slow flow and allow sufficiently fast
+outflow to pass freely. Two choices determine the momentum condition.
+
+1. **Target speed.** The imposed speed is $A\beta c_s$. Grazing incidence
+   reduces $A$. Low ion total energy density reduces $\beta$.
+2. **Release to free flow.** The free-flow weight $p_F$ rises smoothly from
+   zero to one as the outward trace Mach number increases from $1/\beta$
+   to $1/\beta+0.20$. Lower energy delays release. Changing the angle
+   alone leaves these Mach thresholds fixed.
+
+The conventional **Bohm–Chodura criterion** calls for sonic or supersonic
+outward parallel flow ($M\ge 1$). At a divertor plate or other wall
+surface above the grazing-angle threshold ($A=1$) and well above the ion
+energy density threshold ($\beta\simeq1$), expect $M$ close to one on the
+imposed branch. The default condition sets a target of $M=A\beta$ and
+enforces it weakly, so $M$ can fall slightly below one. At grazing
+incidence or low energy density the target can be substantially lower.
+
+![Bohm target factors versus grazing angle and ion energy, free-flow weight versus Mach, and a three-weight example](figures/bohm-blend.png)
+
+*The top panels show the target factors separately. The bottom panels vary
+Mach at fixed energy factor. The curve for $\beta=1$ has energy suppression
+disabled. The shaded band marks the transition to free flow.*
+
+**Reading the lower-right panel.** Pick the current outward Mach number
+$M$ at the wall and read the three curves vertically. Their heights are
+weights in the momentum equation and always add up to one. The orange
+curve shows the same free-flow weight as the dashed blue curve in the
+lower-left panel, on a narrower Mach range.
+
+Here a grazing angle of about $0.286°$ gives $A=0.5$ with the default
+threshold. At four times the energy threshold, $\beta=0.8$. The imposed
+speed is therefore $A\beta c_s=0.4c_s$. The solver represents this target
+by giving 60% weight to zero momentum and 40% to outward sonic momentum.
+
+| Wall Mach number | Zero $p_0$ (grey) | Sonic $p_s$ (teal) | Free $p_F$ (orange) |
+| --- | ---: | ---: | ---: |
+| $M\le 1.25$ | 60% | 40% | 0% |
+| $M=1.35$ | 30% | 20% | 50% |
+| $M\ge 1.45$ | 0% | 0% | 100% |
+
+Across the shaded band, the adjacent element momentum gradually takes
+over. At $M=1.35$ it carries half the weight. The imposed target keeps
+the other half, so both the grey and teal weights halve together.
+The solver uses $M$ to evaluate these weights and solves the
+[boundary equation](#boundary-equation-and-cases) for the wall velocity.
+
+This fluid boundary model regularizes the momentum condition. It does
+not resolve the kinetic sheath. The energy sheath conditions and
+[wall recycling](../models/wall-recycling.md) have separate flux laws.
+[Isothermal models](#isothermal-models) use a different switch.
 
 ## Target and weights
 
-With $s_n=\mathrm{sign}(b\cdot\nu)$, define
+The solver uses the face trace $\widehat U$ to evaluate the Mach number,
+sound speed and energy factor. The free branch uses the adjacent element
+momentum $U_2$. With unit magnetic direction $b$, outward wall normal
+$\nu$ and sign $s_n=\mathrm{sign}(b\cdot\nu)$, define
 
 ```math
 M=\frac{s_n\widehat U_2}{\widehat U_1c_s(\widehat U)},\qquad
@@ -15,10 +66,19 @@ E=\max(\widehat U_3,10^{-20}),\qquad
 \beta=\frac{E}{E+E_{\rm th}}.
 ```
 
-`bohm_energy_thresh` is **already dimensionless**: it is read directly in
-the same units as $\widehat U_3$, without further input scaling. It is an ion
-**total energy-density** scale, including parallel kinetic energy, not an eV
-cutoff or a density cutoff separately.
+For positive thermal energies, $c_s^2=(T_i+T_e)/m_i$ with temperatures
+in energy units. The sign makes $M$ positive for outward flow on either
+target. Inward flow cannot activate the free branch.
+
+Both thresholds are set in `PHYS_LST`.
+
+- **`bohmth = 0.01`** is the default threshold on $|b\cdot\nu|$.
+  For a grazing angle $\theta$ measured from the wall,
+  $|b\cdot\nu|=\sin\theta$. The angular reduction ends at about $0.573°$.
+- **`bohm_energy_thresh = 2e-4`** is the default $E_{\rm th}$ in solver
+  units. It acts on the ion **total energy density**, including parallel
+  kinetic energy. At $E=E_{\rm th}$ the target is halved and release
+  starts at $M=2$.
 
 With the current physical normalization, $n_{\rm ref}=10^{19}$ m⁻³,
 $u_{\rm ref}\simeq1.384\times10^4$ m/s and
@@ -30,21 +90,18 @@ $E_{\rm ref}=m_i u_{\rm ref}^2/e\simeq4.00$ eV,
 +\frac12\left(\frac{u_\parallel}{u_{\rm ref}}\right)^2\right].
 ```
 
-For example, $E_{\rm th}=2\times10^{-4}$ corresponds at zero flow to
-$n_iT_i\simeq5.34\times10^{15}$ eV m⁻³: about **0.053 eV at
-$10^{17}$ m⁻³**, or **0.1 eV at $5.3\times10^{16}$ m⁻³**.
-At $10^{17}$ m⁻³ the total energy is **0.080 eV per ion** at this
-threshold. At zero flow it equals $3T_i/2$, explaining why this energy
-estimate and the corresponding ion temperature differ.
-At this energy density $\beta=1/2$; parallel flow increases the energy used
-by the suppression. These estimates apply to dimensioned plasma cases, not
-MMS cases which bypass physical normalization.
+At zero flow the default threshold corresponds to
+$n_iT_i\simeq5.34\times10^{15}$ eV m⁻³, or $T_i\simeq0.053$ eV at
+$n_i=10^{17}$ m⁻³. Parallel flow raises $E$ at fixed density and temperature.
+In a simulation the Mach number and energy factor can therefore change
+together. The plots isolate their separate effects.
 
-The threshold must be finite and nonnegative; `bohmth` must be finite.
-The numerical floor $10^{-20}$ only prevents a zero denominator and has
-zero derivative at and below its clipping point. $E_{\rm th}=0$ gives $\beta=1$.
+Both inputs must be finite. Set $E_{\rm th}=0$ to disable energy suppression
+($\beta=1$). Negative energy thresholds are invalid. The numerical floor
+$10^{-20}$ has zero derivative at and below the clipping point.
 
-For the clipped cubic $S(z)=z^2(3-2z)$ on $(0,1)$, zero below and one above,
+For positive angular threshold, use the clipped cubic $S(z)=z^2(3-2z)$
+on $(0,1)$, zero below and one above.
 
 ```math
 A=S\!\left(\frac{|b\cdot\nu|}{\texttt{bohmth}}\right),\qquad
@@ -55,28 +112,14 @@ w=1-S\!\left(\frac{M-1/\beta}{0.20}\right),
 p_0=w(1-\beta A),\qquad p_s=w\beta A,\qquad p_F=1-w.
 ```
 
-The coefficients are dimensionless weights, not independent constants:
+These nonnegative weights sum to one. The imposed part combines zero
+momentum ($p_0$) and outward sonic momentum ($p_s$). The free part ($p_F$)
+uses the element momentum. Both cubic transitions have zero slope at their
+endpoints.
 
-| Symbol | Physical or boundary-condition meaning |
-|---|---|
-| $A$ | Angular reduction of the target speed: zero at tangency, one above the angular threshold |
-| $\beta$ | Energy-density reduction of the target speed; approaches zero in depleted, low-energy plasma and one at high energy |
-| $w$ | Strength of the imposed condition: one below Mach release, decreasing to zero across the outward supersonic band |
-| $p_0$ | Zero-parallel-momentum part of the imposed stabilization target |
-| $p_s$ | Outward sonic part of that target, referenced to $s_nc_s\widehat U_1$ |
-| $p_F$ | Free-flow part, referenced to element momentum $U_2$ |
-
-$p_0$ and $p_s$ together lower the imposed speed to $s_n\beta A c_s$.
-They are fractions of the stabilization condition, not particle populations.
-The retained diffusion term belongs to the complete boundary equation below.
-
-These nonnegative weights sum to one. Angle lowers the target without
-weakening its enforcement. For `bohmth<=0`, $A=1$ at nonzero incidence;
-exact tangency has $A=0$. The Mach transition has fixed width 0.20 and
-starts at $1/\beta$, so energy suppression also extends the imposed region.
-Inward flow cannot select the free branch. At zero incidence the Mach sign
-convention is positive for either floating-point sign of zero. Geometry is
-fixed during Newton.
+For `bohmth <= 0`, $A=1$ at nonzero incidence. At exact tangency $A=0$
+and the Mach selector takes $s_n=+1$ for either sign of floating-point
+zero. Geometry stays fixed during each Newton solve.
 
 ## Boundary equation and cases
 
@@ -89,36 +132,23 @@ r_g=\begin{cases}1,&\texttt{bohm\_momentum\_always\_include\_diffusion=true},\\
 p_F,&\texttt{false}.\end{cases}
 ```
 
-$g_2$ is the full normal diffusive momentum flux. By default,
-`bohm_momentum_always_include_diffusion = .false.` weights this flux by $p_F$.
-Setting it to `.true.` retains full diffusion in every branch and gives
-a mixed condition on the fully imposed branch,
+Here $g_2$ is the normal diffusive momentum flux, $Q$ holds the element
+gradients and $\tau_{22}$ is the momentum stabilization coefficient.
+
+- **Default** (`bohm_momentum_always_include_diffusion = .false.`).
+  The factor $r_g=p_F$ suppresses momentum diffusion on the imposed
+  branch and restores it through the release band. In the example at
+  $M=1.35$, half of $g_2$ enters the equation.
+- **Full diffusion** (`.true.`). The factor $r_g=1$ retains the full
+  flux even on the imposed branch. There the local relation becomes
 
 ```math
 M=\beta A-\frac{s_ng_2}{\tau_{22}\widehat U_1c_s}.
 ```
 
-Diffusion can shift Mach below or above the target $\beta A$, including
-below one when $A=\beta=1$. With `false`, the
-complete diffusion term is suppressed on the imposed branch, restored across
-the Mach transition and fully retained on the free branch. At $p_F=0$, the
-weak condition reduces to the reduced trace-velocity target. The flag also
+The diffusive term can shift the trace Mach above or below the target.
+Both settings retain full diffusion on the free branch. The flag also
 applies to isothermal Bohm faces.
-
-| State | $p_0$ | $p_s$ | $p_F$ | Stabilization target for momentum |
-|---|---|---|---|---|
-| $M\le1/\beta$, $\beta=A=1$ | 0 | 1 | 0 | $s_nc_s\widehat U_1$ |
-| $M\le1/\beta$, arbitrary angle/energy | $1-\beta A$ | $\beta A$ | 0 | $s_n\beta A c_s\widehat U_1$ |
-| $M\le1/\beta$, exact tangency | 1 | 0 | 0 | Zero parallel momentum |
-| $\beta\to0$ at finite Mach | $\to1$ | $\to0$ | 0 | Tends to zero parallel momentum |
-| $1/\beta<M<1/\beta+0.20$ | $w(1-\beta A)$ | $w\beta A$ | $1-w$ | $ws_n\beta A c_s\widehat U_1+(1-w)U_2$ |
-| $M\ge1/\beta+0.20$ | 0 | 0 | 1 | Element momentum $U_2$; free branch |
-
-Even in the transition, angle and energy reduce the imposed target; they do
-not prescribe a larger Mach.
-This is a numerical wall regularization,
-not a kinetic sheath model. Energy sheath conditions and recycling retain
-their existing flux laws.
 
 ## Isothermal models
 
@@ -164,7 +194,7 @@ momentum terms are
 | $`\tau_{22}(\widehat U_1\,\partial c/\partial\widehat U+U_2\,\partial f/\partial\widehat U)\cdot\widehat U`$ | Affine `fh` |
 
 The same $r_g$ scales direct and $W_2$ diffusion and all their state/gradient
-derivatives. Since $p_F=1-\delta$, the optional coefficient derivative is
+derivatives. With $\delta=w=p_0+p_s$, the derivative term for $r_g=p_F$ is
 $`+g_2\,\partial\delta/\partial\widehat U`$. It adds no element-state
 column: the weights depend on the trace. Balance diagnostics use the same
 multiplier for both diffusion contributions.

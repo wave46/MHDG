@@ -1,16 +1,14 @@
 # Physical time stepping
 
-Physical transients advance to a final time with fixed, prescribed or adaptive
-intervals. Numerical steps are independent of magnetic-frame indices. Fixed
-equilibrium can also support a plasma transient.
+Choose the timestep to resolve changes in the plasma, magnetic equilibrium
+and sources. Adaptive stepping responds to Newton convergence. It does
+not estimate temporal error. Check time resolution by repeating the run
+with smaller steps.
 
-Adaptive stepping responds to nonlinear-solve difficulty. It does not estimate
-temporal error or limit changes in equilibrium and sources; choose intervals
-and an upper bound that resolve the physics of interest.
-
-For a stationary cold start, an empty `TIME_LST` selects adaptive diffusion
-continuation with five BDF1 pseudo-steps, `dt0 = 1.e-4` s and `dt_min = 1.e-6` s.
-Supplying `dt0` alone retains legacy stepping in normalized units.
+For a stationary cold start with the default switches, an empty `TIME_LST`
+selects [adaptive diffusion continuation](#adaptive-diffusion-continuation)
+with five BDF1 pseudo-steps, `dt0 = 1.e-4` s and `dt_min = 1.e-6` s.
+Supplying `dt0` alone selects legacy stepping in normalized units.
 
 ## Choosing and configuring a mode
 
@@ -43,17 +41,14 @@ criterion is reached earlier. With `psdtime = .true.`, `adaptive` instead uses t
 step budget `nts` and keeps a checkpoint at each converged diffusion. See
 [Adaptive diffusion continuation](#adaptive-diffusion-continuation).
 
-**Higher-order time stepping.** This release supports BDF2–6 only in legacy
-mode. Extending `fixed` mode is relatively straightforward because uniform
-steps can reuse the existing coefficients. A shortened final step would
-need separate handling, such as a return to BDF1. Maintaining higher order
-in `adaptive` or `prescribed` mode requires more work because the coefficients
-must account for the actual spacing of previous accepted steps.
+BDF2–6 are available only in legacy mode. On restart, the solver
+[rebuilds the BDF history](restart-and-output.md#starting-from-a-saved-solution)
+from the last accepted state.
 
 | Entry in `TIME_LST` | Requirement or default |
 | --- | --- |
-| `time_mode` | One of the three physical modes; omission retains legacy stepping |
-| `time_units` | `'seconds'` or `'normalized'`; default `'normalized'` |
+| `time_mode` | Choose a physical mode explicitly. See the [cold-start defaults](#physical-time-stepping) above. |
+| `time_units` | `'seconds'` or `'normalized'` (default for explicit physical modes) |
 | `t_start` | Initial time for a new run; default `0`; continuation restores checkpoint time |
 | `t_final` | Required and greater than `t_start` |
 | `dt0` | Positive for fixed/adaptive modes; prescribed intervals come from magnetic timestamps |

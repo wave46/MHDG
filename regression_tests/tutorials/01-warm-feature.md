@@ -8,18 +8,18 @@ levels add layout comparisons, combine workflows, and assemble a profile.
 
 The check starts from the accepted bootstrap solution, reconverges the 2D
 `NGammaTiTeNeutral` model, and compares the result with its own accepted warm
-reference. Its one physical change from the baseline warm workflow is
-`compute_from_flux: false`: MHDG uses the stored magnetic and current fields.
+reference. It uses stored magnetic fields and toroidal current and disables
+the reconstruction of field directions from element flux.
 
 ## How the check is declared
 
 In [`workflows.json`](../workflows.json), `stored_field` inherits the restart,
-model, inputs and default `mpi4_omp4` layout from `baseline_warm`. It declares
+model, inputs and default `mpi4_omp4` layout from `warm_restart`. It declares
 only its changed behavior and its reference:
 
 ```json
 "stored_field": {
-  "extends": "baseline_warm",
+  "extends": "warm_restart",
   "description": "Converge using the stored magnetic/current fields with an independent reference",
   "reference": "stored_field_reference",
   "outputs": ["stored_field_reference"],
@@ -28,20 +28,24 @@ only its changed behavior and its reference:
     "profile": "feature_converged",
     "cross_layout_profile": "fixed_cross_layout"
   },
-  "parameter_overrides": {"compute_from_flux": false}
+  "parameter_overrides": {
+    "compute_from_flux": false,
+    "field_direction_from_element_flux": false
+  }
 }
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `extends` | Inherit the bootstrap restart, inputs, model, default layout and warm-run settings from `baseline_warm`. |
+| `extends` | Inherit the bootstrap restart, inputs, model, default layout and warm-run settings from `warm_restart`. |
 | `description` | Explain the workflow in catalog listings. |
 | `reference` | Input role for the accepted solution that `check` compares with this run. |
 | `outputs` | Roles that golden refresh fills from this producer's output. |
 | `comparison.method` | Use direct HDF5 comparison on the fixed mesh. |
 | `comparison.profile` | Use `feature_converged` limits from `tolerances.json` for the reference comparison. |
 | `comparison.cross_layout_profile` | Limits for a run on a nondefault layout against its golden; unused by this default-layout suite. |
-| `parameter_overrides.compute_from_flux` | Use stored magnetic/current fields instead of reconstructing them from flux. |
+| `parameter_overrides.compute_from_flux` | Read the magnetic field and current from the equilibrium file. |
+| `parameter_overrides.field_direction_from_element_flux` | Use interpolated field directions at quadrature points. |
 
 `reference` and `outputs` repeat the same role here because the producer writes
 the very file that a later check reads. They describe opposite directions of the
@@ -91,7 +95,7 @@ For an exploratory launch without golden comparison, use
 ## Reuse the pattern for a new warm feature
 
 1. Choose a saved starting state and the one physical change to exercise. Derive
-   a workflow from `baseline_warm` only if its restart and other inherited
+   a workflow from `warm_restart` only if its restart and other inherited
    physics are appropriate. Give the result a distinct reference role.
 2. Declare that role and enable the workflow in the relevant case. Add a
    one-workflow suite with a comparison method and tolerance supported by the

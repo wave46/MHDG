@@ -7,9 +7,8 @@ suite checks three distinct radiation choices on one `mpi4_omp4` layout.
 
 ## Three independent warm runs
 
-All three workflows inherit the accepted W-bootstrap restart from
-`baseline_warm`. Each starts from that same saved plasma solution; none starts
-from another workflow's result.
+All three workflows inherit `warm_restart`, directly or through `impurity_n`.
+Each starts from the same saved plasma with tungsten radiation.
 
 | Workflow in [`workflows.json`](../workflows.json) | Physical choice | Its own reference |
 | --- | --- | --- |

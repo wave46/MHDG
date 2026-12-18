@@ -236,9 +236,13 @@ The [Bohm/gyro-Bohm model](../../docs/models/transport-1d.md)
 acts in the core. The four floors bound the calculated diffusivities
 before blending into the SOL background. The [geometric pinch](../../docs/models/transport-1d.md#pinch-models)
 uses `pinch_model = 2` and `c_pinch = -1` for inward transport of particles
-only. Here `transport_1d_relaxation = 0.5` mixes equal parts of
-the previous and newly calculated profiles once a previous profile exists.
-The solver default is 1.0. Newton damping acts separately on the plasma update.
+only.
+
+To help the steady solves converge, the example sets
+[`transport_1d_relaxation = 0.5`](../../docs/models/transport-1d.md#transport-1d-relaxation).
+After the first update, averaging the previous and newly calculated
+profiles damps oscillations in the transport coefficients. Newton damping
+acts separately on the plasma state.
 
 ```bash
 cd transport-1

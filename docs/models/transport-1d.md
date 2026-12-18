@@ -187,9 +187,11 @@ profile used per update, with finite $0<\alpha\le1$ and default $\alpha=1$:
 C_k=(1-\alpha)C_{k-1}+\alpha C_{\mathrm{model}}(U_k,Q_k).
 ```
 
-The first update uses the full proposal. Smaller values damp coefficient
-feedback while preserving its converged fixed point. The setting is saved
-at `/transport_1d/params/transport_1d_relaxation`.
+The first update uses the full proposal. The [diverted example](../../examples/diverted/README.md#4-explore-reduced-transport)
+sets $\alpha=0.5$ so later updates mix equal parts of the previous and
+proposed profiles. This can improve convergence when the transport
+coefficients oscillate between Newton iterations. The converged fixed
+point is unchanged. The setting is saved at `/transport_1d/params/transport_1d_relaxation`.
 
 ### Pinch model and equation selection
 
@@ -464,22 +466,14 @@ at `/transport_1d/params/pinch_equations`.
 
 ### Update and state
 
-The model is refreshed once per Newton–Raphson iteration before Jacobian
-assembly. The sequence in
-[Main_utils.f90](../../src/Utils/Main_utils.f90) is:
+Before each Newton assembly, [the solver](../../src/Utils/Main_utils.f90)
+updates transport according to the selected model.
 
-1. `fs_transport%build_profiles(region_policy)` reduces the current solution.
-2. `transport_model_1d%update_from_flux_surfaces(fs_transport)` copies the
-   radial grid, builds temporary thermodynamic/geometry profiles, projected
-   gradients, electron-temperature drop and collisionality, then computes
-   diffusion and pinch, then applies optional coefficient-profile relaxation.
-3. HDG assembly uses `apply_1D_diffusion(...)` and
-   `compute_1D_pinch_matrix(...)`.
-
-The transport object retains configuration, `rho_grid` and the five output
-coefficient profiles and mixing history. Thermodynamic profiles, geometry, gradients,
-collisionality, `a_minor`, `delta_te` and intermediate Bohm / gyro-Bohm values
-belong to a temporary `transport_model_derived_t` used during one update.
+- **Calculated profiles.** The solver averages the current state on flux
+  surfaces, computes diffusion and pinch and applies relaxation. It retains
+  the radial grid, coefficient profiles and mixing history between updates.
+- **Prescribed profiles.** The solver prepares the supplied diffusion
+  profiles for assembly without recomputing the plasma averages or pinch.
 
 Geometry-cache values are evaluated at quadrature points; the model does not
 interpolate nodal radius or take the square root of interpolated nodal flux
@@ -490,10 +484,8 @@ pinch at such points.
 
 ### Input defaults and checks
 
-The input reader starts from the declared transport defaults, then applies
-the entries in `TRANSPORT_MODEL_1D_LST`. Values not listed in that namelist
-keep their defaults; the supplied sample makes its choices explicit and
-differs from the defaults in several settings.
+Check that the intended file loads. The [sample](../../test/transport_model.nml)
+selects geometric pinch, while the built-in default is collisionality-dependent.
 
 | Input condition | Reader behavior |
 | --- | --- |

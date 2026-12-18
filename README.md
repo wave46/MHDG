@@ -23,6 +23,9 @@ equilibrium evolves. To explore existing results, the
 [postprocessing notebooks](docs/simulation/demo-data.md) include saved
 solutions, wall fluxes, transport profiles and an IMAS replay.
 
+Synthetic diagnostics using **cherab-west**, **cherab-soledgehdg** and
+**TWINTOK** are available on request from the SolEdge-HDG developers.
+
 ## Building
 
 The example below uses GNU Fortran, PaStiX and Python 3.12. Check the

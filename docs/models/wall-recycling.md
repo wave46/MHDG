@@ -54,8 +54,10 @@ recycling, not plasma or neutral transport.
 
 The [smooth Bohm momentum condition](../numerics/bohm-boundary.md) reduces
 the target with angle and energy and releases it through outward Mach.
-It retains full momentum diffusion; the recycling flux selection above
-remains independent.
+By default, the free-flow weight also multiplies the diffusive momentum
+flux. Set `bohm_momentum_always_include_diffusion = .true.` in `PHYS_LST`
+for full momentum diffusion on every branch. This setting is independent
+of the particle flux used for recycling.
 
 The neutral flux includes diffusion, optional pressure transport and, for
 NeutralGamma, parallel flow:
@@ -108,9 +110,11 @@ The neutral boundary equation is
 
 Both the element face equation and BC use $\widehat U$ for wall convection,
 state-dependent coefficients, limiter and losses, and $Q$ for gradients.
-The limiter and stabilization coefficients remain lagged; stabilization uses
-unlimited diffusion. The optional recycled diffusion coupling and its gradient
-Jacobian are enabled together. Plasma stabilization is not recycled.
+The neutral limiter is lagged. Stabilization uses unlimited diffusion.
+For the five-equation 2D model, automatic stabilization includes the
+[trace derivatives](../numerics/thermal-stabilization.md) in the Jacobian.
+The optional recycled diffusion coupling and its gradient Jacobian are
+enabled together. Plasma stabilization is excluded from recycling.
 
 The general volume/face coefficient convention is described in
 [Diffusion in HDG](../numerics/diffusion.md). These are weak face equations;

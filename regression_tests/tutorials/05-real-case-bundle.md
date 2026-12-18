@@ -1,8 +1,8 @@
 # Tutorial 5: add a real case and input bundle
 
 [Tutorial 4](04-profile.md) selected suites across existing cases. To add a
-different physical setup, declare its file roles, provide real inputs outside
-Git, then select only the workflows whose physics apply. This example reduces
+different physical setup, declare its file roles, keep the physical inputs
+in a separate bundle and select the applicable workflows. This example reduces
 the existing [diverted case](../cases/diverted_case.json) to a 2D bootstrap and
 warm check. It creates a template named `new_case`; supply your own real
 geometry, equilibrium and parameter files. It does not introduce 3D or another

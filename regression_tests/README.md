@@ -1,27 +1,28 @@
 # MHDG regression tests
 
-`python -m regression_tests` is the entry point for the MHDG scientific regression
-harness. It builds selected solver variants, runs real limited and diverted cases in
-isolated directories, checks convergence and output identity, and compares results
-with accepted solutions or selected parallel layouts. Physical inputs, executables,
-runs and goldens stay outside Git.
+Use `python -m regression_tests` to check convergence and compare limited
+and diverted simulations against accepted solutions or other parallel
+layouts. The private [Git LFS submodule](#external-bundles-and-golden-references)
+supplies inputs and reference solutions. Keep builds and runs in a separate
+writable directory.
 
 ## Quick start: one warm check
 
-From the repository root, install the Python requirements:
+From the solver root, install the Python requirements.
 
 ```bash
 python -m pip install -r regression_tests/requirements.txt
 ```
 
-Create the ignored `regression_tests/settings.local.json` with paths to an
-existing build manifest and the accepted diverted golden:
+[Retrieve and validate the bundles](#external-bundles-and-golden-references).
+For an existing build, create `regression_tests/settings.local.json` with
+the path to its manifest. Relative paths start in the settings directory.
 
 ```json
 {
   "defaults": {
     "build": "/path/to/build/build_metadata.json",
-    "bundles": {"diverted_case": "/path/to/diverted/golden_bundle"}
+    "bundles": {"diverted_case": "../regression_data/bundles/diverted_case"}
   }
 }
 ```
@@ -43,7 +44,7 @@ reference. For a read-only setup check before launching MHDG, use
 
 | Term | Meaning in this harness |
 | --- | --- |
-| **Case** | A real physical setup, such as limited or diverted, that names its input roles and available workflows. The files stay outside Git. |
+| **Case** | A real physical setup, such as limited or diverted, that names its input roles and available workflows. The bundle supplies the files. |
 | **Workflow** | A solver recipe: starting state, inputs, parameter changes, launches, expected outputs and comparison policy. |
 | **Layout** | Executable type, MPI ranks and OpenMP threads for a launch. |
 | **Suite** | Workflows for one case, their layouts, reference checks and selected cross-run comparisons. |
@@ -280,10 +281,10 @@ Run `list suites` to see current focused selections and their descriptions.
 ## Settings and builds
 
 `settings.local.json` is the usual place for machine paths and default
-selections. The quick start needs only the diverted bundle. For limited checks
-or `full`, add the real limited case, `legacy_case`, under `defaults.bundles`.
-`routine-extended` and `full` also need the `moving_equilibrium` bundle.
-`settings.example.json` shows the case paths and an explicit `run_root`.
+selections. The warm check and `routine` need only `diverted_case`.
+For `routine-extended` and `full`, also supply `moving_equilibrium` and its
+`legacy_case` bootstrap under `defaults.bundles`. See
+[settings.example.json](settings.example.json) for all three paths.
 
 `run_root` holds runs and reports and defaults to `~/.cache/mhdg-regression`.
 `build_root` holds newly built executables and defaults to `run_root/builds`.
@@ -292,7 +293,7 @@ different settings file, pass `--settings FILE` for one command or set
 `MHDG_REGRESSION_SETTINGS` in the shell. For a single-case command,
 `--bundle DIR` or `--build-manifest FILE` can override a saved default. A
 multi-case profile uses the case-to-bundle map in `defaults.bundles`; one
-`--bundle` path cannot represent both physical cases. The harness finds its
+`--bundle` path cannot select multiple bundles. The harness finds its
 repository catalogs automatically, so ordinary commands need no catalog paths.
 
 If no build is selected, use `check warm --build` or build reusable executables:
@@ -507,7 +508,7 @@ python -m regression_tests golden refresh diverted_case --recipe 3d \
 
 Review the two producer runs and the warm comparison in the refresh workspace.
 Use the ordinary `golden publish` command with a new bundle version after
-approval. Diverted bundle 6.1.0 supplies the 3D inputs for both routine profiles.
+approval. The pinned diverted bundle already includes the 3D inputs.
 
 ## Extending and maintaining the harness
 

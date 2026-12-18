@@ -1,83 +1,58 @@
 # Tutorial 4: compose a profile across cases
 
-[Tutorial 3](03-scientific-suite.md) grouped related workflows in one suite.
-A profile selects suites in order. It adds no solver recipe or numerical
-tolerance of its own. The existing `full` profile combines limited and diverted
-static-case evidence with moving-equilibrium checks.
+[Tutorial 3](03-scientific-suite.md) groups workflows in a suite.
+A profile selects suites across cases, keeping each suite's tolerances,
+layouts and comparison rules.
 
 ## Read the `full` profile
 
-The following abridged example shows the static-case selections. The complete
-`full` profile in [`suites.json`](../suites.json) also includes `neutral_wall`
-and the moving-equilibrium suites:
+The [profile definitions](../suites.json) use `include` to run the parent
+profiles first. This excerpt shows how `full` adds checks to
+`routine-extended`.
 
 ```json
 "full": {
-  "description": "Both topologies, full bootstraps, feature convergence and focused parallel checks",
+  "include": ["routine-extended"],
   "checks": [
     {"suite": "bootstrap"}, {"suite": "bootstrap_limited"},
-    {"suite": "warm"}, {"suite": "warm", "case": "legacy_case"},
-    {"suite": "transport"}, {"suite": "transport", "case": "legacy_case"},
-    {"suite": "transport_hybrid"}, {"suite": "transport_parallel", "case": "legacy_case"},
-    {"suite": "adaptive_parallel"}, {"suite": "neutrals"}, {"suite": "neutral_parallel"},
-    {"suite": "impurities"}, {"suite": "mixture_parallel"}, {"suite": "stored_field"},
-    {"suite": "neutralgamma"}, {"suite": "initialization"}
+    {"suite": "warm", "case": "legacy_case"}, {"suite": "newton_formulations"}
   ]
 }
 ```
 
-| Entry | Meaning |
-| --- | --- |
-| `full` | Profile name passed to `doctor` or `check`. |
-| `description` | Purpose shown by `list suites`. |
-| `checks` | Ordered suite selections. Each suite retains its own workflows, layouts and comparison rules. |
-| `suite` | Name of an existing suite; the profile does not redefine it. |
-| `case` | Select the physical case for this entry when needed. |
+1. `routine` runs the diverted warm checks in 2D and 3D and a short adaptive run.
+2. `routine-extended` adds 3D cold starts, moving equilibria, neutral and
+   impurity checks, diffusion recovery and aligned remeshing.
+3. `full` adds both cold bootstraps, the limited warm restart, Newton
+   formulation comparisons and longer physics and parallel checks.
 
-For example, `{"suite": "warm"}` uses the catalog default `diverted_case`;
-`{"suite": "warm", "case": "legacy_case"}` runs the same warm suite on limited
-data. `bootstrap_limited`, `neutralgamma` and `initialization` already declare
-`legacy_case` in their suite definitions, so their profile entries need no
-`case` key. A repeated suite on a different case is a separate check.
-
-`full` explicitly selects its evidence. It does not first run `routine` or
-`routine-extended`, and it is not a union of every suite in the catalog. The
-first entries exercise cold bootstraps and warm baselines on both topologies;
-later entries cover transport, selected parallel paths, and distinct features.
-The `bootstrap_limited` suite itself owns the limited adaptive/fixed endpoint
-comparison.
+The harness runs each suite once per case. For example, `warm` in
+`routine` uses the default diverted case. The explicit `legacy_case`
+above runs it again for a limited plasma. The `bootstrap_limited` suite
+already selects that case and compares adaptive and fixed meshes.
 
 ## Select machine inputs and run
 
-The complete profile requires published bundles for `legacy_case`,
-`diverted_case` and `moving_equilibrium`, mapped in `settings.local.json` as
-shown in [`settings.example.json`](../settings.example.json). One `--bundle`
-argument cannot select all cases. The selected build manifest must contain the solver
-variants needed by the selected suites: serial and MPI 2D
-`NGammaTiTeNeutral`, plus serial 2D `NGammaTiTeNeutralGamma`.
+Set the paths for `legacy_case`, `diverted_case` and `moving_equilibrium`
+in `settings.local.json` using the [example settings](../settings.example.json). Use a build manifest
+for the whole profile. It needs serial and MPI versions of 2D
+`NGammaTiTeNeutral` and 3D `NGamma` and `NGammaTiTe`, plus serial 2D
+`NGammaTiTeNeutralGamma`. The 3D builds use PETSc with MUMPS.
 
 ```bash
 python -m regression_tests doctor full
 python -m regression_tests check full
 ```
 
-`doctor` checks catalog, bundle, build and machine prerequisites without
-launching MHDG. `check` runs the suites in profile order and stops after a failed
-suite. It prints a `profile_summary.json` path; that file records each
-completed suite, its case, status and `suite_summary.json` path. Read a suite
-summary for its workflow and comparison reports. `full` includes long cold
-runs, so use focused suites while developing and run the profile when the
-complete evidence is needed.
-
-The profile reads published goldens; it does not produce or update them.
-Golden refresh is a separate per-case campaign described in the
-[README](../README.md#external-bundles-and-golden-references).
+`doctor` checks the prerequisites without launching the solver.
+`check` stops at the first failed suite. Follow the links from
+`profile_summary.json` to each `suite_summary.json` for workflow and
+comparison results. [Refreshing reference solutions](../README.md#external-bundles-and-golden-references)
+is a separate operation.
 
 ## Apply the pattern
 
-Add an existing suite to a profile only when it contributes distinct evidence.
-Use an explicit `case` for a suite reused on another topology; leave it out
-when the suite or catalog default is correct. Keep the profile as an ordered
-selection of suites rather than copying their workflow or layout definitions.
-[Tutorial 5](05-real-case-bundle.md) uses the diverted case and bundle as
-a template for authoring a new real-data case.
+Add a suite to `checks` when it covers a distinct physical or numerical
+question. Specify `case` only to override the suite or catalog default.
+
+[Tutorial 5](05-real-case-bundle.md) shows how to add a case and its input bundle.

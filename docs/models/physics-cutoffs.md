@@ -1,26 +1,19 @@
 # Physics cutoff conventions
 
-Conventions for reviewing floors, caps and extensions of constitutive laws.
-The adopted Ohmic rule is recorded below; other model-specific limits remain
-in their respective guides.
+A cutoff limits the evaluation of a particular law. It leaves the
+conserved plasma state unchanged, so a finite source or flux alone cannot
+establish that a Newton iterate is physically admissible.
 
 ## General conventions
 
-- State each cutoff's physical quantity, units, threshold and affected law.
-  A denominator tolerance is not a physical temperature or density floor.
-- Retain the original law in its valid range. Define finite behavior outside
-  that range, explicitly including zero and negative states. A small negative
-  energy must not become an effectively zero temperature inside a singular law.
-- Apply a coefficient cutoff to that coefficient's evaluation. It does not
-  change the conserved state or establish physical admissibility.
-- Preserve continuity at floors and caps. At the exact threshold, use the
-  derivative from the frozen side. Treat invalid-state extensions separately.
-- Differentiate the regularized law consistently. A frozen coefficient has
-  zero derivative in its frozen arguments; other state-dependent factors in
-  the full source or flux still contribute to its Jacobian.
-- Define temperature cutoffs on temperature, including its density dependence,
-  rather than on conserved energy alone. Equivalent normalizations must give
-  the same physical threshold.
+- Apply temperature limits to the local temperature, including its
+  density dependence. The physical threshold is independent of normalization.
+- A frozen coefficient has zero derivative in its frozen arguments,
+  including at the threshold. Other state-dependent factors still
+  contribute to the Jacobian.
+- Check the treatment of zero and negative trial states separately.
+  A numerical tolerance on a denominator has no physical meaning as
+  a temperature or density floor.
 
 ## Adopted Ohmic convention
 
@@ -35,9 +28,9 @@ Q_\Omega=\eta_1 Z_{\mathrm{eff}}\,T_e^{-3/2} j_\phi^2,
 $$
 
 The solver uses $\ln\Lambda=15$ and computes the normalized coefficient
-at startup and restart. Legacy `Pohmic` values are ignored with a warning.
-The value saved in `/simulation_parameters/physics/ohmic_coeff` is about
-`4.786e-14`, 0.29% below the former `4.8e-14`.
+at startup and restart. With the diverted example's reference scales,
+`/simulation_parameters/physics/ohmic_coeff` is about `4.786e-14`.
+Legacy `Pohmic` inputs are ignored with a warning.
 
 The source switches off at **0.1 eV** and recovers the original law at **1 eV**.
 These are physical electron temperatures, converted once to thresholds on
@@ -55,12 +48,9 @@ $w=3x^2-2x^3$. The shared `smooth_transition` utility clips this cubic to zero
 below $x=0$ and one above $x=1$, with zero slope at both endpoints. The source
 and its state Jacobian are continuous at both temperature thresholds.
 
-There is no resistivity floor or cap: the zero-source branch returns before
-evaluating the singular law. The transition can exceed the former 1 eV capped
-source within part of the interval. This is a low-temperature numerical
-safeguard, not a limit on total Ohmic power or a model of cold current-carrying
-plasma. It does not establish positivity of the conserved state. The
-nonpositive-density rule remains an extension outside the admissible state.
+Below the cutoff the solver skips the singular resistivity law. Inside
+the transition the source can exceed the old 1 eV capped value. This
+regularization does not bound total Ohmic power.
 
-Related conventions: [heat-flux limiter](heat-flux-limiter.md) and
+See also the [heat-flux limiter](heat-flux-limiter.md) and
 [AMJUEL rates](amjuel-rates.md).

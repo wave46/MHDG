@@ -37,17 +37,23 @@ Snapshots with the same iteration number are overwritten at each step.
 - See [Changing the physics](../../examples/parameters.md) for examples
   of sources, feedback and the legacy 50 eV conductivity ceiling.
 
-| Namelist | Contents |
+Keep the required groups in the template order, including empty groups.
+
+| Namelist | What to set |
 | --- | --- |
-| `SWITCH_LST` | Model switches, steady/pseudo-time selection, initialization and mesh-reading options |
-| `INPUT_LST` | Equilibrium/current/heating paths, auxiliary namelists and output directory |
-| `PHYS_LST` | Diffusivities, puff, recycling, effective charge and other physical coefficients |
-| `GAUSSIAN_SOURCE_LST` | One optional group per Gaussian shape with nominal full-torus rates, forces and powers |
-| `TIME_LST` | Time units, integration scheme, intervals and stopping settings |
-| `NUMER_LST` | Newton/time-convergence tolerances, damping and numerical boundary settings |
-| `ADAPT_LST` | [Mesh adaptivity](../numerics/adaptivity.md), optional element cap and geometry path |
-| `LSSOLV_LST` | Linear solver and preconditioner |
+| `SWITCH_LST` | Physics, steady or pseudo-time mode, mesh and restart options |
+| `INPUT_LST` | Paths to input files, auxiliary namelists and output directory |
+| `NUMER_LST` | Newton and time tolerances, damping and stabilization |
+| `ADAPT_LST` | [Mesh adaptation](../numerics/adaptivity.md), element cap and geometry path |
+| `GEOM_LST`, `MAGN_LST` | Geometry and magnetic perturbations |
+| `TIME_LST` | Time units, integration scheme, intervals and stopping criteria |
+| `PHYS_LST` | Transport, sources, recycling, boundary conditions and feedback gains |
 | `UTILS_LST` | Output frequency and balance diagnostics |
+| `LSSOLV_LST` | Linear solver and preconditioner |
+
+The [reference input](../../test/param_reference.txt) also shows optional
+`INITIAL_STATE_LST` and `BOUNDARY_STATE_LST` groups for prescribed initial
+and weak Dirichlet states. Use one `GAUSSIAN_SOURCE_LST` per source shape.
 
 Relative paths start in the run directory. Create the directory named
 by `save_folder` and keep its trailing `/`.
@@ -131,7 +137,7 @@ stage and tries to halve the diffusivities (`diffred = 0.5`).
 [Adaptive recovery](time-stepping.md#adaptive-diffusion-continuation) can
 reduce the timestep or the diffusion cut.
 
-For a new mesh, check the first steps before increasing `nts`.
+Check the first steps on a new mesh before increasing `nts`.
 The [diverted example](../../examples/diverted/param_initial.txt) combines
 startup and reduction with `tTM = 5e-7`. Its first step is 1 s and the
 [timestep doubles](time-stepping.md#timestep-growth) after two consecutive
@@ -265,44 +271,34 @@ mesh-cap rejection halves the attempted step. A direction finishes when
 it reaches its bound or rejects a step at the minimum. An unrecognized
 failure pauses the scan for log inspection.
 
-Create a Python virtual environment once and install `h5py` in it.
-On a cluster with environment modules, use the same Python module for
-setup and batch execution. Substitute your cluster's module name and
-storage paths for the examples below.
-
-```bash
-module load python/3.11.7  # Example module name.
-python3 -m venv "$WORK/venvs/hdg-scan"
-"$WORK/venvs/hdg-scan/bin/python" -m pip install --only-binary=:all: h5py
-"$WORK/venvs/hdg-scan/bin/python" -c 'import h5py; print(h5py.__version__)'
-```
-
-For Slurm runs, submit from `test/`. Keep the account, partition, task count, walltime,
-HDG modules and OpenMP settings from your working batch script. After
-loading the HDG modules, use the example
-[scan settings](../../test/puff-scan.example.ini) to prepare your local
-configuration.
+Use Python with `h5py`. From `test/`, copy the [scan settings](../../test/puff-scan.example.ini)
+and the steady input that produced your seed.
 
 ```bash
 cp puff-scan.example.ini puff-scan.local.ini
+cp /path/to/steady/param.txt scan-param.txt
 ```
 
-Set the seed path, scan directory and puff limits in your copy. Paths in
-`[scan]` are relative to the INI file and can use environment variables.
-Command-line flags still work and override the corresponding INI values.
-The batch launch can then use just the config argument.
+In `scan-param.txt`, explicitly set **both** `steady = .true.` and
+`psdtime = .false.` in `SWITCH_LST`. The scan script checks both entries.
+Use absolute paths for shared physics files and geometry because each
+attempt runs in its own directory.
+
+In `puff-scan.local.ini`, set `param = ./scan-param.txt`, the executable,
+seed, output directory and puff bounds. Choose bounds around the seed
+rate. Paths in `[scan]` are relative to the INI file and can use environment
+variables. Command-line options override the file.
+
+Preview the next puff in each direction without launching the solver.
 
 ```bash
-module load python/3.11.7 || exit 1
-cd "$SLURM_SUBMIT_DIR" || exit 1
-"$WORK/venvs/hdg-scan/bin/python" ../tools/puff_scan.py \
-    --config puff-scan.local.ini
+python ../tools/puff_scan.py --config puff-scan.local.ini --dry-run
 ```
 
-- For a login-node check, run the Python command from `test/` with
-  `--dry-run`. It reads the seed and prints the effective INI settings and
-  next puff or fallback restart in each direction without launching HDG
-  or creating an attempt directory.
+For Slurm, submit from `test/` with the modules, resources and thread
+settings from your working solver job. Run the same command without
+`--dry-run` from the submission directory.
+
 - The default uses
   `mpirun -np "$SLURM_NTASKS" --map-by slot:PE="$SLURM_CPUS_PER_TASK" --bind-to core`
   with one CPU per task if `SLURM_CPUS_PER_TASK` is unset. Use
@@ -325,11 +321,9 @@ cd "$SLURM_SUBMIT_DIR" || exit 1
   the step mode recorded in `scan.json`.
 - Optionally add `--max-attempts 2` to cap a trial invocation at two
   HDG launches, including fallback stages. The default has no attempt limit.
-- Use your stationary steady template. For steady trials, the wrapper edits
-  `PHYS_LST/puff` and `INPUT_LST/save_folder` in the copy. Use absolute paths for active
-  shared inputs, including paths in auxiliary namelists. Current executables
-  use embedded Fekete nodes. Supply `--fekete /path/to/positionFeketeNodesTri2D.h5`
-  when using a legacy executable or a custom table.
+- The script edits `PHYS_LST/puff` and `INPUT_LST/save_folder` in each
+  copy. For a legacy executable or custom nodes, supply
+  `--fekete /path/to/positionFeketeNodesTri2D.h5`.
 - For adaptive cases, use the embedded mesh with `readMeshFromSol=.true.`
   and set `ADAPT_LST/max_elements` in the template. With a fixed external
   mesh, supply `--mesh /path/to/mesh.msh`.
@@ -353,7 +347,8 @@ diffusion and mesh cap. Use a stationary equilibrium and heating, with
 constant impurity concentrations when impurity radiation is active.
 The physical deck selects constant puff, recycling and Zeff so that
 switching to explicit time stepping keeps the steady input coefficients.
-Set `pertini = 0` so a restart uses the saved plasma without adding a perturbation.
+Keep legacy time settings in the steady input and set `pertini = 0`
+so the restart uses the saved plasma without adding a perturbation.
 
 Choose `t_final`, `dt0`, `dt_min` and `dt_max` in seconds, with
 `0 < dt_min <= dt0 <= dt_max` and a positive horizon. The fallback uses
@@ -395,8 +390,8 @@ hard links for the solutions and copies the seed if it is on another
 filesystem. Use `--seed /path/to/seed.h5` if the original seed was moved.
 
 ```bash
-"$WORK/venvs/hdg-scan/bin/python" ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan"
-"$WORK/venvs/hdg-scan/bin/python" ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan" --prune --dry-run
+python ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan"
+python ../tools/summarize_puff_scan.py "$SCRATCH/puff-scan" --prune --dry-run
 ```
 
 Remove `--dry-run` from the second command to apply the cleanup. It removes
@@ -511,10 +506,10 @@ follow the same reuse decision.
 
 ## Bohm wall recycling
 
-In `PHYS_LST`, `recycle_plasma_diffusion = .false.` is the default;
-set `.true.` to restore the previous raw ion diffusion contribution.
-See the [wall recycling model](../models/wall-recycling.md) for the flux laws,
-balance interpretation, saved setting and restart behavior.
+By default, the ion flux driving recycling includes Bohm outflow and
+pinch. Set `recycle_plasma_diffusion = .true.` in `PHYS_LST` to include
+the raw ion diffusion flux as well. See the [wall recycling model](../models/wall-recycling.md)
+for the effect on particle balance and restarts.
 
 ## Optional neutral limiter and balance reporting
 
@@ -529,6 +524,7 @@ The neutral flux limiter is selected in `PHYS_LST`:
 | `neutral_flux_limiter_mode` | `'lagged_flux_limiter'` (default for thermal neutrals) or `'off'` |
 | `neutral_flux_limiter_tn_source` | `'ti'` (default), using local ion temperature, or `'fixed'` |
 | `neutral_flux_limiter_tn_eV` | Temperature for the free-streaming flux cap in eV. In `'ti'` it sets a lower bound on the local regularized ion temperature used by the cap (default 5 eV). In `'fixed'` it sets the cap temperature directly and must be positive. |
+| `neutral_flux_limiter_fs_fraction` | Nonnegative fraction of the neutral free-streaming flux used for the cap (default 1) |
 | `neutral_flux_limiter_eps` | Nonnegative flux regularization in m⁻² s⁻¹ |
 | `neutral_flux_limiter_fs_flux_min` | Nonnegative minimum cap flux in m⁻² s⁻¹ |
 
@@ -577,11 +573,7 @@ the mesh has other physical boundary types, the solver warns and writes
 the independent BC residual can then have incomplete boundary coverage.
 Set `printint = 0` to keep enabled diagnostics in HDF5 without the terminal tables.
 
-`line_integrated_density_diagnostics = .true.` in `UTILS_LST` adds chord-density
-reporting at the same Newton assembly point as balance diagnostics, also when balances are off.
-The default chord spans the mesh at $Z=0$. To override it, set
-`density_chord = R1,Z1,R2,Z2` in metres in `INPUT_LST`. Reporting defaults off.
-`density_chord` controls reporting only; feedback retains its HDF5 chord.
-Different chords produce a one-time warning when the feedback curve loads.
-See [chord-density reporting](../inputs/controls.md#optional-chord-density-reporting)
-for the two chord-length normalizations. Feedback is unchanged.
+For [chord-density reporting](../inputs/controls.md#optional-chord-density-reporting),
+set `line_integrated_density_diagnostics = .true.` in `UTILS_LST`.
+The default chord spans the mesh at $Z=0$. This diagnostic works with
+balances off and leaves the feedback chord unchanged.
