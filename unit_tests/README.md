@@ -204,7 +204,7 @@ the diagnostics check also needs h5py and NumPy.
 - `check-neutral-wall-input`: production input/adimensionalization calls in
   temporary directories; cases cover defaults, inheritance, pump overrides,
   range/nonfinite rejection, retired ITER-core BC 6 and testcases 80–89,
-  supported source/circular presets, ignored legacy `diffmin` and core sources, and
+  supported source/circular presets, ignored legacy `diffmin`, and
   legacy `saveTau=.false.` with rejection of removed `saveTau=.true.` output.
   It also checks the k-build testcase restriction to 50–69 and its absence
   in non-k builds; the compiled test reports its build kind to the checker.

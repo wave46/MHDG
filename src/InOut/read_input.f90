@@ -81,7 +81,7 @@ SUBROUTINE READ_input()
   REAL*8, PARAMETER     :: heating_ion_fraction_unset = -HUGE(1.d0)
   REAL*8                :: heating_ion_fraction
   INTEGER               :: heating_equation
-  REAL*8                :: exbdump, part_source,ener_source, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc
+  REAL*8                :: exbdump
 
   ! Info for input and output
   CHARACTER(len = 1000) :: field_path, jtor_path,save_folder, geometry_path,puff_path, target_density_path,target_density_xpr_path, zeff_path
@@ -164,14 +164,14 @@ SUBROUTINE READ_input()
 #ifndef KEQUATION
   NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0, heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation,&
   & Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,&
-  & feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr, cryopump_power, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,Zeff, Pohmic, Tbg, bcflags, bohmth,&
+  & feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr, cryopump_power, Zeff, Pohmic, Tbg, bcflags, bohmth,&
     &bohm_density_thresh,bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
     &core_heat_conduction_mode,&
     &neutral_flux_limiter_mode,neutral_flux_limiter_tn_source,neutral_flux_limiter_tn_eV,&
     &neutral_flux_limiter_eps,neutral_flux_limiter_fs_fraction,neutral_flux_limiter_fs_flux_min,&
     &ionization_ion_energy_fraction, heating_ion_fraction
 #else
-  NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr,cryopump_power, density_source, ener_source_e, ener_source_ee, sigma_source, fluxg_trunc, part_source,ener_source,&
+  NAMELIST /PHYS_LST/ diff_n, diff_u, diff_e, diff_ee, diff_vort, diff_nn,diff_nn_min,neutralp_ti_supp_eV,I_0,heating_power, heating_dr,heating_dz,heating_sigmar,heating_sigmaz,heating_equation, Re, Re_pump, Re_n, Re_n_pump, apply_trim, recycle_plasma_diffusion, bohm_momentum_always_include_diffusion, puff,feedback_propotional_gain,feedback_integral_gain,feedback_derivative_gain,feedback_propotional_gain_xpr, feedback_integral_gain_xpr, feedback_derivative_gain_xpr,cryopump_power,&
   & diff_k_min, diff_k_max, k_max, Zeff,Pohmic, Tbg, bcflags, bohmth,&
     &bohm_density_thresh,bohm_energy_thresh,Gmbohm, Gmbohme, a, Mref, tie, diff_pari, diff_pare, diff_pot, epn, etapar, Potfloat,diagsource, c_fli, c_fle, T_fluxlim_maxi, T_fluxlim_maxe,&
     &core_heat_conduction_mode,&
@@ -250,19 +250,16 @@ SUBROUTINE READ_input()
           WRITE(6,*) 'ITER testcases 80-84 and 86-89 have been removed; configure sources explicitly.'
      STOP 1
   ENDIF
-  ! Older decks often include unused case 52 coefficients even for case 54.
   ! Warn only where the previous model selected a retired volume source.
 #ifdef TOR3D
   retired_source = testcase == 51 .OR. testcase == 53 .OR. testcase == 55
 #if defined(TEMPERATURE) || !defined(NEUTRAL)
   retired_source = retired_source .OR. testcase == 52
 #endif
+#elif defined(TEMPERATURE)
+  retired_source = testcase == 61 .OR. testcase == 62
 #else
-  retired_source = testcase == 52 .AND. density_source /= 0.d0
-#ifdef TEMPERATURE
-  retired_source = retired_source .OR. testcase == 61 .OR. testcase == 62 .OR. &
-       (testcase == 52 .AND. (ener_source_e /= 0.d0 .OR. ener_source_ee /= 0.d0))
-#endif
+  retired_source = .FALSE.
 #endif
   IF (retired_source .AND. MPIvar%glob_id == 0) WRITE(6,'(A,I0,A)') &
        'WARNING: testcase=', testcase, ' no longer applies its legacy volume source. Configure sources explicitly.'

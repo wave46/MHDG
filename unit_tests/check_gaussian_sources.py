@@ -81,11 +81,11 @@ def run(groups, argument, ranks=1, threads=1, error=None, legacy="", testcase=54
 with tempfile.TemporaryDirectory(prefix="gaussian-sources-") as root:
     directory = Path(root)
     np.savetxt(directory / "points.txt", points, header=str(len(points)), comments="")
-    assert "INACTIVE_PASS" in run([], "input")
+    inactive = run([], "input")
+    assert "INACTIVE_PASS" in inactive
     assert "INACTIVE_PASS" in run(["particle_rate=0"], "input")
     retired = "no longer applies its legacy volume source"
-    old_keys = "density_source=1.59, ener_source_e=150, ener_source_ee=150, sigma_source=.05, fluxg_trunc=.2"
-    assert retired not in run([], "input", legacy=old_keys)
+    assert retired not in inactive
     assert retired not in run([], "input", testcase=60)
     if dimension == "3D":
         for case in (51, 53, 55):
@@ -93,7 +93,6 @@ with tempfile.TemporaryDirectory(prefix="gaussian-sources-") as root:
         assert (retired in run([], "input", testcase=52)) == (thermal or not neutral)
     else:
         assert retired not in run([], "input", testcase=52)
-        assert retired in run([], "input", testcase=52, legacy=old_keys)
         for case in (61, 62):
             assert (retired in run([], "input", testcase=case)) == thermal
     run([first, "particle_rate=1"], "input", error="positive sigmar")
@@ -114,6 +113,7 @@ with tempfile.TemporaryDirectory(prefix="gaussian-sources-") as root:
 
     shapes = np.stack([profile(-.1, 0., .15, .22), profile(.24, .13, .32, .09)], axis=-1)
     expected = shapes @ np.array(strengths).T
+    np.testing.assert_allclose(run([first, second], "sample", testcase=52), expected, rtol=2.e-13)
     # The first axis is (2.1, .1). A fixed centre or circular (R0, 0)
     # with a vertical offset gives the same profile on both trials.
     fixed = first.replace("dr=-.1", "r_center=2., z_center=.1")

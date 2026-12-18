@@ -227,13 +227,6 @@
     feedback_integral_gain_xpr = 0.d0
     feedback_derivative_gain_xpr = 0.d0
     cryopump_power = 0.d0
-    density_source = 0.d0
-    ener_source_e = 0.d0
-    ener_source_ee = 0.d0
-    sigma_source = 0.05d0
-    fluxg_trunc = 0.2d0
-    part_source = 0.d0
-    ener_source = 0.d0
     Zeff = 1.d0
     Pohmic = legacy_pohmic_unset
     Tbg = 50.d0

@@ -84,10 +84,7 @@ def main():
     cases.append(("SWITCH_LST", "legacy_85", "testcase=85", default_albedos))
     cases.extend(("SWITCH_LST", f"supported_{value}", f"testcase={value}", default_albedos)
                  for value in (52, 60))
-    cases.extend([
-        ("SWITCH_LST", "legacy_diffmin", "diffmin=0.1", default_albedos),
-        ("PHYS_LST", "legacy_core_sources", "part_source=1, ener_source=20e6", default_albedos),
-    ])
+    cases.append(("SWITCH_LST", "legacy_diffmin", "diffmin=0.1", default_albedos))
     cases.extend(("SWITCH_LST", f"k_range_{value}", f"testcase={value}",
                   "k-equation builds require testcase in 50-69"
                   if k_equation and not 50 <= value <= 69 else default_albedos)
