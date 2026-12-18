@@ -1,63 +1,74 @@
-# Example data and IMAS replay
+# Postprocessing notebooks and IMAS replay
 
-The [first checkpoint and plot](../../README.md#first-checkpoint-and-plot)
-generates all inputs locally. The notebooks below use separately supplied
-archives. Neither archive requires the private solver regression repository.
+Ask the SolEdge-HDG developers for **SolEdge-HDG-postprocessing-examples.zip**
+matching your release. It contains the data for all 13 notebooks. The
+[diverted plasma tutorial](../../examples/diverted/README.md) uses a separate ZIP.
 
-## Choose the files
+## Install the notebook data
 
-| Archive | Contents under `hdg_postprocess/demos/data/` | Examples |
-| --- | --- | --- |
-| `hdg-imas.tar` (143,800,320 bytes) | `imas/`, including `replay/` and `reader/` | Cold start, five saved states, two reader notebooks |
-| `hdg-legacy.tar` (519,485,440 bytes) | `solutions/`, `meshes/`, `reference_elements/`, `atomic/`, `pics/` | Three modern API and six compatibility notebooks |
-
-Use the archive that serves your notebooks. Verify its SHA-256 before
-extracting into a fresh checkout. From the solver root, with the archives
-in the parent directory, run the commands for the archive you have.
+Save the ZIP beside the solver checkout. From the solver root, run
 
 ```bash
-mkdir -p hdg_postprocess/demos/data
-echo '97bc34bbbfb7367e6f2f0e7bf934627e9f475dd73bc65dc9e238ca2eb68f4eb5  ../hdg-imas.tar' | sha256sum -c - &&
-    tar -xf ../hdg-imas.tar -C hdg_postprocess/demos/data
+git submodule update --init -- hdg_postprocess
+unzip ../SolEdge-HDG-postprocessing-examples.zip -d hdg_postprocess/demos/data
 ```
 
+For a standalone **HDG_postprocess** checkout, save the ZIP beside it
+and run this command from the postprocessor root instead.
+
 ```bash
-mkdir -p hdg_postprocess/demos/data
-echo '1b6eb6ea6376a3fbd2eb7aff5b6c2cc06f3dbddf7f0f1bd2bdda0aae174cd0fc  ../hdg-legacy.tar' | sha256sum -c - &&
-    tar -xf ../hdg-legacy.tar -C hdg_postprocess/demos/data
+unzip ../SolEdge-HDG-postprocessing-examples.zip -d demos/data
 ```
+
+Check that `demos/data/` contains `README.txt` and six folders directly
+inside it. The notebooks are in the neighbouring directories under `demos/`.
+
+| Notebooks | Data under `demos/data/` |
+| --- | --- |
+| `modern_api/` and `compatibility/` | `solutions/`, `meshes/`, `reference_elements/`, `atomic/` and `pics/` |
+| `imas/imas_cold_start.ipynb` | `imas/` with `imas_demo.nc`, `param.txt`, `mesh.msh`, `geometry.geo` and `transport_model.nml` |
+| `imas/imas_replay.ipynb` | `imas/replay/` with five checkpoints, input histories, settings, scalar traces and the P8 reference element |
+| `imas/imas_reader_basics.ipynb` and `imas/imas_reader_colormaps.ipynb` | Three netCDF entries in `imas/reader/` |
+
+## Explore a saved solution
+
+If you need to install the postprocessor, run `python -m pip install . ipykernel`
+from its root in the environment you use for Jupyter.
+Open `demos/modern_api/01_solution_basics.ipynb`. The three
+modern API and six compatibility notebooks use results from earlier
+solver versions to illustrate transport profiles, wall fluxes and power
+balances. Keep the matching meshes and reference elements with these
+solutions. For new calculations use the [current templates](configuration.md#choose-a-starting-configuration).
 
 ## Run a short IMAS example
 
-From `hdg_postprocess/`, install the notebook extras in the Python environment
-used by your Jupyter kernel.
+From the postprocessor root, install the IMAS extras in the Python
+environment you will select as your Jupyter kernel.
 
 ```bash
 python -m pip install -e '.[imas,imas-input,imas-dashboard]' ipykernel
 ```
 
-Follow the [IMAS guide](../../hdg_postprocess/demos/imas/README.md).
-The cold start uses five files in `imas/` alone. These are `imas_demo.nc`,
-`param.txt`, `mesh.msh`, `geometry.geo` and `transport_model.nml`.
-Select a new run directory and a 2D thermal neutral executable. Set
-`duration_s = 0.001` for a 1 ms check. **Run All** prepares the inputs.
-Use **Start / retry** to launch the solver. Check that the solver accepted
-a step beyond the initial state.
+To explore the supplied run without a solver, open
+`demos/imas/imas_replay.ipynb` and set `run_directory = sample_run`.
 
-In the replay notebook, select the new run, choose a fresh netCDF path
-and enable `export`. Reopen the result and compare the times in `summary`,
-`equilibrium` and `plasma_profiles`. Check the final electron density plot
-and the tagged wall. Keep the native HDF5 checkpoints for restart.
+To simulate the first millisecond yourself, open
+`demos/imas/imas_cold_start.ipynb`.
 
-For Python-only replay, select `imas/replay/` with its five solution files,
-driving histories, original settings, trace history and P8 reference element.
-The reader notebooks use the three netCDF entries in `imas/reader/`.
+1. Set `duration_s = 0.001` and choose a new `run_directory`.
+   An existing run reuses its saved inputs.
+2. Set `solver_path` to the absolute path of your 2D thermal neutral
+   executable. The supplied input selects [PETSc](../installation.md#mpi-with-petsc).
+   For [PaStiX](../installation.md#serial-pastix), add
+   `overrides["lssolv_lst"] = {"sollib": 1}` after the `overrides` definition.
+3. Choose **Run All** to prepare the inputs, then **Start / retry**.
+   Check that the solver accepts a step beyond the initial state.
 
-## Interpret the historical examples
+In `imas_replay.ipynb`, select that run directory. Set `export_uri` to
+a new `.nc` path and `export = True` to write the result. The notebook
+reopens the entry. Compare the times in `summary`, `equilibrium` and
+`plasma_profiles`, then check the final density plot and tagged wall.
+Keep the native HDF5 checkpoints for restart.
 
-The modern API and compatibility notebooks analyse solutions from earlier
-solver versions. They illustrate circular plasma and neutral calculations,
-partitioned meshes, detached plasma, boundary fluxes, power balances and
-transport profiles. Keep the corresponding external meshes, reference
-elements and atomic coefficients with these solutions. For new calculations,
-use the [current templates](configuration.md#choose-a-starting-configuration).
+The [IMAS guide](https://github.com/wave46/HDG_postprocess/blob/1e13501017b1ecb0cb0163816fae99df3223ad57/demos/imas/README.md)
+in `demos/imas/README.md` covers wall selection, density feedback and live export.
