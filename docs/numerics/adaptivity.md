@@ -152,8 +152,7 @@ at the next remesh, subject to any incident indicator request.
 When a new point on the curved CAD wall lies outside the donor mesh,
 projection can reuse the value at the closest point in the old mesh.
 `projection_recovery_distance_ratio` bounds that gap as a fraction of the
-shortest corner edge of the nearest donor triangle. The reference decks
-set 0.03. If the setting is omitted, the solver uses 0.05.
+shortest corner edge of the nearest donor triangle. The default is 0.05.
 For a linear donor along a curved wall, use the measured chord-to-wall gap
 relative to that edge length to choose a case-specific value.
 

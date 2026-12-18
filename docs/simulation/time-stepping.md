@@ -43,6 +43,13 @@ criterion is reached earlier. With `psdtime = .true.`, `adaptive` instead uses t
 step budget `nts` and keeps a checkpoint at each converged diffusion. See
 [Adaptive diffusion continuation](#adaptive-diffusion-continuation).
 
+**Higher-order time stepping.** This release supports BDF2–6 only in legacy
+mode. Extending `fixed` mode is relatively straightforward because uniform
+steps can reuse the existing coefficients. A shortened final step would
+need separate handling, such as a return to BDF1. Maintaining higher order
+in `adaptive` or `prescribed` mode requires more work because the coefficients
+must account for the actual spacing of previous accepted steps.
+
 | Entry in `TIME_LST` | Requirement or default |
 | --- | --- |
 | `time_mode` | One of the three physical modes; omission retains legacy stepping |

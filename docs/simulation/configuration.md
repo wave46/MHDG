@@ -17,16 +17,15 @@ case before running:
 | [param_initial.txt](../../test/param_initial.txt) | Short transient at high diffusion to obtain an initial plasma | Mesh, without a saved solution |
 | [param_diffred.txt](../../test/param_diffred.txt) | Successive quasi-steady states with reduced diffusion | Saved plasma, using its embedded mesh |
 | [param_steady.txt](../../test/param_steady.txt) | Steady solve at specified fixed diffusion | Saved plasma, using its embedded mesh |
-| [param_reference.txt](../../test/param_reference.txt) | Steady example with mesh adaptivity and separate particle/heat diffusivities | Saved plasma, using its embedded mesh |
+| [param_reference.txt](../../test/param_reference.txt) | Annotated Ohmic startup with adaptive diffusion continuation | Gmsh mesh and stationary equilibrium |
 
-These templates omit `time_mode` and retain legacy stepping. The reference
-template's adaptivity concerns the mesh. For a physical transient with a
-specified final time, configure [physical time stepping](time-stepping.md);
-the reference template also includes a commented example. When enabling an
-explicit `time_mode` in one of these templates, also review `target_variable`.
-The templates select recycling feedback (`2`), which requires a target-density
-file. For constant puff and recycling, select `0` and leave `puff_path` empty;
-see [controls](../inputs/controls.md).
+The reference starts at 20 m²/s with a budget of five pseudo-steps and
+an initial step of 0.0001 s. It uses `target_variable = 0` and zero puff.
+Set the particle rate and check the boundary tags for your mesh.
+
+The other three templates use legacy stepping. Before switching them to
+[physical time](time-stepping.md), review [density feedback](../inputs/controls.md).
+Their `target_variable = 2` requires a target-density file in physical time.
 
 The main blocks used in this guide are:
 
