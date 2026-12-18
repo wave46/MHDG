@@ -46,7 +46,6 @@
 #else
     flux_limiter = .FALSE.
 #endif
-    import_diffusion_1D = .FALSE.
     neutral_perpendicular_diffusion = .TRUE.
     neutral_wall_sources_in_elements = .FALSE.
     neutral_flux_limiter_save_diagnostics = .FALSE.
@@ -68,7 +67,6 @@
     target_density_path = ''
     target_density_xpr_path = ''
     zeff_path = ''
-    diffusion_1D_path = ''
     transport_model_path = 'transport_model.nml'
     impurity_model_path = 'impurity_model.nml'
     density_chord = density_chord_unset

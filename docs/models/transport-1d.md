@@ -54,20 +54,15 @@ equal length at the file root. Use at least two strictly increasing
 and `chie` in m²/s for the four equations in the order above. If present,
 the scalar `size` must match the vector length.
 
-Within selected regions, `replace` (default) sets the perpendicular
-coefficients to the table values. `add` adds them to the background.
+Within the selected regions, `replace` (default) sets the perpendicular
+diffusion coefficients to the table values. The `add` option adds those
+values to the background diffusion. To apply either operation throughout
+the mesh, set `transport_region_policy = 'legacy_all_regions'`.
+
 Interpolation is linear in `rho_pol` and holds the nearest endpoint
 outside the table. The calculated model's floors, radial cutoff, relaxation
 and pinch are inactive. The optional diffusion band and far-SOL minimum
 still apply afterwards.
-
-To migrate a legacy `import_diffusion_1D` run, enable `transport_1d`,
-move `diffusion_1D_path` to `profile_path`, remove the old switch and use
-`'add'` with `'legacy_all_regions'`. In decks that combine the old switch
-with calculated transport, the solver adds the table before applying the
-calculated model. The old switch cannot be combined with `'prescribed'`.
-Older 3D solvers ignored the legacy import during assembly. It now applies
-in supported 3D runs.
 
 ### Calculated diffusion
 
@@ -240,7 +235,7 @@ different, disconnected regions.
 
 | `transport_region_policy` | Included regions |
 | --- | --- |
-| `'legacy_all_regions'` | All regions (previous default) |
+| `'legacy_all_regions'` | All regions |
 | `'core_and_main_sol'` | Axis-connected core and main scrape-off layer (SOL) |
 | `'core_only'` | Axis-connected core (default) |
 

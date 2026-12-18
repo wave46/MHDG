@@ -468,7 +468,6 @@ MODULE types
      LOGICAL :: flux_limiter ! use flux limiter for ion and electron parallel conductive heat fluxes (with provided c_fli,c_fle in physics)
      LOGICAL :: external_heating ! to read and apply external heating from input file
      LOGICAL :: impurity_radiation ! if to apply cooling factor mimicking impurity radiation, complemented by impurity name and concentration in phys
-     LOGICAL :: import_diffusion_1D ! import 1D diffusion profiles from file, complemented by path in inputs
      LOGICAL :: neutral_perpendicular_diffusion ! use perpendicular instead of isotropic neutral density diffusion
      LOGICAL :: neutral_wall_sources_in_elements ! move neutral puff/pump wall sources into adjacent element volumes
      LOGICAL :: neutral_flux_limiter ! apply the lagged neutral flux limiter
@@ -492,7 +491,6 @@ MODULE types
      CHARACTER(len=1000) :: target_density_xpr_path ! where do we read target density expression from (only used if the target_density is on)
      REAL*8 :: density_chord(4) = 0.d0 ! diagnostic chord in metres: R1,Z1,R2,Z2; independent of feedback
      CHARACTER(len=1000) :: zeff_path ! where do we read Zeff from
-     CHARACTER(len=1000) :: diffusion_1D_path ! where do we read 1D diffusion profiles from (only used if the import_diffusion_1D is on)
      LOGICAL             :: field_from_grid !if true, then reads equilibrium file n rectangular grid; if false - on nodes of the mesh
      LOGICAL             :: external_heating_from_grid !if true, then reads external heating file n rectangular grid; if false - on nodes of the mesh
      LOGICAL             :: field_direction_from_element_flux = .FALSE. ! effective setting after equilibrium selection in read_input

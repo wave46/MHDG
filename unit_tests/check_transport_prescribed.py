@@ -1,4 +1,4 @@
-"""Check prescribed transport through the namelist, HDF5 and assembly entry point."""
+"""Check prescribed transport through the namelist, HDF5 and diffusion model."""
 
 from pathlib import Path
 import subprocess
@@ -40,8 +40,8 @@ def main():
         with h5py.File(profile, "a") as data:
             data["size"] = 3
         run("add", settings + ", profile_operation='add', transport_region_policy='core_and_main_sol'")
-        run("combined", "")
-        run("conflict", settings, "Cannot combine")
+        run("add_all", settings + ", profile_operation='add', transport_region_policy='legacy_all_regions'")
+        run("bad", "profile_path='profile.h5'", "Profile settings require transport_model=prescribed")
         run("bad", "transport_model='unknown'", "transport_model must be")
         run("bad", "transport_model='prescribed'", "requires profile_path")
         run("bad", settings + ", profile_operation='sum'", "profile_operation must be")

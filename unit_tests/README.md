@@ -145,7 +145,7 @@ make check-transport-prescribed
 ```
 
 The prescribed target checks HDF5 input, normalization, interpolation, region
-selection, replacement, addition and compatibility with legacy imports.
+selection, replacement and addition, including addition in private flux regions.
 
 The band target checks physical-input normalization and rejection, central
 plateau and smooth recovery, private-flux application beyond the modeled

@@ -138,19 +138,18 @@ SUBROUTINE READ_input()
   REAL*8                :: T_fluxlim_maxi, T_fluxlim_maxe
   CHARACTER(LEN=32)     :: core_heat_conduction_mode
 
-  ! 1D diffusion
-  LOGICAL               :: import_diffusion_1D, neutral_perpendicular_diffusion, neutral_wall_sources_in_elements
+  ! Neutral transport and diagnostics
+  LOGICAL               :: neutral_perpendicular_diffusion, neutral_wall_sources_in_elements
   LOGICAL               :: neutral_flux_limiter_save_diagnostics, neutral_flux_limiter_save_2d
-  CHARACTER(1000)       :: diffusion_1D_path
 
   ! Defining the variables to READ from the file
   NAMELIST /SWITCH_LST/ steady,read_gmsh, readMeshFromSol, set_2d_order, order_2d, gmsh2h5, axisym,external_heating, impurity_radiation, init, driftdia, driftexb, testcase, OhmicSrc, ME,diff_reverse_Ip, target_variable, RMP, Ripple, psdtime, diffred, diffred_min_decrement, diffmin, &
        & shockcp, limrho, difcor, thresh, filter, ckeramp, saveNR, saveTau, transport_1d, fixdPotLim, dirivortcore,dirivortlim, convvort,pertini,&
-       & logrho,bxgradb,flux_limiter,import_diffusion_1D,neutral_perpendicular_diffusion,&
+       & logrho,bxgradb,flux_limiter,neutral_perpendicular_diffusion,&
        & neutral_wall_sources_in_elements,neutral_flux_limiter_save_diagnostics,neutral_flux_limiter_save_2d,saveNR_debug,dd_metis
   NAMELIST /INPUT_LST/ field_path, field_dimensions, field_from_grid, compute_from_flux, field_direction_from_element_flux, &
        jtor_path, external_heating_path, external_heating_from_grid, save_folder, puff_path, target_density_path, &
-       target_density_xpr_path, zeff_path, diffusion_1D_path, transport_model_path, impurity_model_path, density_chord
+       target_density_xpr_path, zeff_path, transport_model_path, impurity_model_path, density_chord
   NAMELIST /NUMER_LST/ tau,nrp,tNR,tTM,div,sc_coe,sc_sen,minrho,so_coe,df_coe,dc_coe,thr,thrpre,stab,dumpnr_min,dumpnr_max,dumpnr_width,dumpnr_n0,ntor,ptor,tmax,npartor,exbdump,neutralp_lambda, &
        newton_convergence,newton_formulation,residual_atol,residual_rtol,residual_scales,newton_positivity_backtracking,newton_backtrack_min,check_neutral_positivity
   NAMELIST /ADAPT_LST/ adaptivity,shockcp_adapt, evaluator, param_est, thr_ind, quant_ind, n_quant_ind,tol_est, difference, time_adapt, NR_adapt, freq_t_adapt, freq_NR_adapt, div_adapt, max_divergence_refinements, rest_adapt, osc_adapt, max_oscillation_refinements, osc_tol, osc_check, geometry_path, max_elements, &
@@ -342,11 +341,9 @@ SUBROUTINE READ_input()
 
 #ifndef TEMPERATURE
   IF (transport_1d) ERROR STOP 'Reduced 1D transport requires a temperature model'
-  IF (import_diffusion_1D) ERROR STOP 'import_diffusion_1D requires a temperature model'
 #endif
-  IF (import_diffusion_1D .AND. LEN_TRIM(diffusion_1D_path) == 0) ERROR STOP 'Missing diffusion_1D_path'
 #ifdef TOR3D
-  IF (transport_1d .OR. import_diffusion_1D) THEN
+  IF (transport_1d) THEN
      IF (.NOT. axisym .OR. Ripple .OR. RMP) &
           ERROR STOP 'Reduced 1D transport in 3D requires an unperturbed axisymmetric equilibrium'
      IF (npartor /= 1) ERROR STOP 'Reduced 1D transport in 3D requires npartor=1'
@@ -619,7 +616,6 @@ SUBROUTINE READ_input()
   switch%bxgradb          = bxgradb
   switch%external_heating = external_heating
   switch%impurity_radiation = impurity_radiation
-  switch%import_diffusion_1D = import_diffusion_1D
   switch%neutral_perpendicular_diffusion = neutral_perpendicular_diffusion
   switch%neutral_wall_sources_in_elements = neutral_wall_sources_in_elements
   switch%neutral_flux_limiter = &
@@ -649,7 +645,6 @@ SUBROUTINE READ_input()
   input%target_density_xpr_dimension = 0
   input%impurity_concentration_dimension = 0
   input%zeff_dimension = 0
-  input%diffusion_1D_path = TRIM(ADJUSTL(diffusion_1D_path))
   input%transport_model_path = TRIM(ADJUSTL(transport_model_path))
   input%impurity_model_path = TRIM(ADJUSTL(impurity_model_path))
   numer%tau               = tau
@@ -1108,7 +1103,6 @@ SUBROUTINE READ_input()
            PRINT *, '                  impurity entry ', i, ': ', TRIM(phys%impurity_names(i)), phys%impurity_concentrations(i)
         END DO
      END IF
-     PRINT *, '                - import 1D diffusion profile:                       ', switch%import_diffusion_1D
      PRINT *, '                - perpendicular neutral diffusion:                   ', switch%neutral_perpendicular_diffusion
      PRINT *, '                - neutral wall sources in element volumes:           ', switch%neutral_wall_sources_in_elements
      IF (switch%ME) THEN
@@ -1669,7 +1663,6 @@ SUBROUTINE read_transport_model_input()
      IF (profile_path /= '' .OR. profile_operation /= 'replace') &
           ERROR STOP 'Profile settings require transport_model=prescribed'
   CASE ('prescribed')
-     IF (switch%import_diffusion_1D) ERROR STOP 'Cannot combine prescribed transport and import_diffusion_1D'
      IF (profile_path == '') ERROR STOP 'Prescribed transport requires profile_path'
      IF (profile_operation /= 'replace' .AND. profile_operation /= 'add') &
           ERROR STOP 'profile_operation must be replace or add'

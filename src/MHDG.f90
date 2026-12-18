@@ -170,14 +170,6 @@ PROGRAM MHDG
   ! Initialise puff, only if neutrals are present
   CALL initialize_puff()
 
-  ! Read 1D diffusion profiles if needed
-  IF (switch%import_diffusion_1D) THEN
-     IF (MPIvar%glob_id == 0) WRITE(6,*) 'Legacy import_diffusion_1D adds a profile in all regions'
-     CALL legacy_diffusion%load_prescribed(input%diffusion_1D_path, 'add')
-     CALL legacy_diffusion%set_config(transport_region_policy='legacy_all_regions')
-  ENDIF
-
-  ! Save solution
   IF (switch%transport_1d) THEN
      IF (transport_model_input%transport_model == 'prescribed') &
           CALL transport_model_1d%load_prescribed(transport_model_input%profile_path, transport_model_input%profile_operation)

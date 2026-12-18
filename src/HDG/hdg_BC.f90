@@ -25,7 +25,7 @@ SUBROUTINE HDG_BC()
 #endif
   USE initialization, ONLY: prescribe_state
   USE hdg_stabilization, ONLY: add_tau_derivative
-  USE transport_models_1d, ONLY: transport_model_1d, apply_transport_diffusion
+  USE transport_models_1d, ONLY: transport_model_1d
   USE magnetic_geometry_state, ONLY: magnetic_geometry_cache, poloidal_field_fit, apply_face_flux_direction
 #ifdef TOR3D
   USE magnetic_topology, ONLY: magnetic_region_undefined
@@ -256,8 +256,8 @@ SUBROUTINE HDG_BC()
 #else
       CALL setLocalDiff(xy_face,ufg,diff_iso_fac,diff_ani_fac)
 #endif
-      IF (switch%transport_1d .OR. switch%import_diffusion_1D) &
-         CALL apply_transport_diffusion(rho_pol_norm,diff_iso_fac,diff_ani_fac,topology_region)
+      IF (switch%transport_1d) &
+         CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,diff_ani_fac,topology_region)
       diff_iso_tau = diff_iso_fac
 #if defined(NEUTRAL) && defined(TEMPERATURE)
       CALL apply_neutral_flux_limiter(ufg,qfg,b,diff_iso_fac,diff_ani_fac,neutral_limiter_phi)
@@ -731,8 +731,8 @@ CONTAINS
     
     
 
-    IF (switch%transport_1d .OR. switch%import_diffusion_1D) THEN
-      CALL apply_transport_diffusion(rho_pol_norm,diff_iso_fac,&
+    IF (switch%transport_1d) THEN
+      CALL transport_model_1d%apply_1D_diffusion(rho_pol_norm,diff_iso_fac,&
         diff_ani_fac,topology_region)
     ENDIF
 

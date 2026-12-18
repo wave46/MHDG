@@ -16,8 +16,6 @@ MODULE transport_models_1d
   PRIVATE
   PUBLIC :: transport_model_1d_t, transport_model_1d
 
-  PUBLIC :: legacy_diffusion, apply_transport_diffusion
-
   REAL*8, PARAMETER :: model_tol = 1.d-12
 
   TYPE :: transport_model_1d_t
@@ -57,7 +55,7 @@ MODULE transport_models_1d
      FINAL :: tm1d_finalize
   END TYPE transport_model_1d_t
 
-  TYPE(transport_model_1d_t), SAVE :: transport_model_1d, legacy_diffusion
+  TYPE(transport_model_1d_t), SAVE :: transport_model_1d
 
   INTERFACE
      MODULE SUBROUTINE tm1d_load_prescribed(this, path, operation)
@@ -162,16 +160,6 @@ MODULE transport_models_1d
   END INTERFACE
 
 CONTAINS
-
-  SUBROUTINE apply_transport_diffusion(rho, diff_iso, diff_ani, region)
-    REAL*8, INTENT(IN) :: rho(:)
-    REAL*8, INTENT(INOUT) :: diff_iso(:,:,:), diff_ani(:,:,:)
-    INTEGER, INTENT(IN) :: region(:)
-
-    ! Legacy decks may add a profile before applying the reduced model.
-    IF (switch%import_diffusion_1D) CALL legacy_diffusion%apply_1D_diffusion(rho, diff_iso, diff_ani, region)
-    IF (switch%transport_1d) CALL transport_model_1d%apply_1D_diffusion(rho, diff_iso, diff_ani, region)
-  END SUBROUTINE apply_transport_diffusion
 
   SUBROUTINE tm1d_init(this, nrho, rho_edge, rho_core, rho_diffusion_model_max)
     CLASS(transport_model_1d_t), INTENT(INOUT) :: this
