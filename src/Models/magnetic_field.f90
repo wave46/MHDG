@@ -25,7 +25,7 @@ MODULE magnetic_field
   USE magnetic_geometry_state, ONLY: magnetic_equilibrium, &
        magnetic_geometry_cache, poloidal_field_fit, &
        fit_poloidal_field_scale, poloidal_field_fit_t, &
-       resolve_flux_coefficients, fit_toroidal_current_scale, &
+       resolve_flux_coefficients, fit_toroidal_current_scale, weighted_current_square, &
        reset_magnetic_geometry_state, &
        compare_restart_geometry, &
        evaluate_flux_derived_toroidal_current, &
@@ -1127,7 +1127,7 @@ CONTAINS
     toroidal_current_comparison%core_sample_count = sample_counts(1)
     toroidal_current_comparison%outside_sample_count = sample_counts(2)
     IF (toroidal_current_comparison%is_valid) &
-         toroidal_current_comparison%stored_outside_core_relative_l2 = SQRT(stats(4)/stats(1))
+         toroidal_current_comparison%stored_outside_core_relative_l2 = SQRT(stats(4))/SQRT(stats(1))
     phys%Jtor = alpha_j*phys%Jtor
     toroidal_current_from_flux = .TRUE.
   END SUBROUTINE configure_equilibrium_scales
@@ -2044,13 +2044,13 @@ CONTAINS
           weight = refElPol%gauss_weights2D(igauss)*ABS(det_jacobian(igauss))
           IF (magnetic_geometry_cache%volume_region(igauss, iel) == &
                magnetic_region_core) THEN
-             stats(1) = stats(1) + weight*stored_gauss(igauss)**2
+             stats(1) = stats(1) + weighted_current_square(weight, stored_gauss(igauss))
              stats(2) = stats(2) + weight*derived_gauss(igauss)**2
              stats(3) = stats(3) + weight*derived_gauss(igauss)* &
                   stored_gauss(igauss)
              sample_counts(1) = sample_counts(1) + 1
           ELSE
-             stats(4) = stats(4) + weight*stored_gauss(igauss)**2
+             stats(4) = stats(4) + weighted_current_square(weight, stored_gauss(igauss))
              sample_counts(2) = sample_counts(2) + 1
           ENDIF
        ENDDO
