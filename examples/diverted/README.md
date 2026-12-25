@@ -8,9 +8,10 @@ or study how a radial transport model changes the profiles.
 **For a quick first look**, plot the supplied steady solution, then
 [prepare the run directories](#prepare-a-calculation) and skip to
 [moving the equilibrium](#3-move-the-equilibrium).
-The full calculation through the short transient takes about 42 minutes
-on the workstation used here with four MPI ranks and three threads per rank.
-The short transient alone takes about six minutes.
+On a workstation with four MPI ranks and three threads per rank, the
+calculation through the short transient took about 53 minutes. Starting
+from the supplied steady state skips the two longest stages. The short
+transient took about four minutes.
 
 ## Get the example
 
@@ -64,7 +65,7 @@ solver root, prepare a new directory beside the checkout.
 
 ```bash
 export HDG_ROOT="$PWD"
-python tools/prepare_diverted_demo.py ../diverted-run --steps 10 --transport &&
+python tools/prepare_diverted_demo.py ../diverted-run --steps 12 --transport &&
     cd ../diverted-run
 ```
 
@@ -73,12 +74,10 @@ stage. `--transport` adds three optional steady restarts. No solver runs
 during preparation. Edit each stage's `param.txt` to change the physics
 or the mesh settings in `ADAPT_LST`.
 
-The reference run allowed 1,000 pseudo-steps. It took two steps at each of
-five diffusion values to converge at 1.25 m²/s, then continued to lower
-diffusion. The provisional shortcut `--steps 10` sets `nts = 10` in
-`initial/param.txt` only. It limits the total work across the diffusion
-stages. **Check convergence before restarting.** Omit the option to
-retain the original budget.
+`--steps 12` sets `nts = 12` in `initial/param.txt` only. This is a total
+budget across all diffusion stages. In a four-rank run, the 1.25 m²/s
+stage converged on step 11. The number of steps can change with the
+adapted mesh. Omit the option to keep the template's 1,000-step budget.
 
 The commands below start in `diverted-run/`. They use four Open MPI
 ranks with three threads each on a two-socket workstation. Adjust
@@ -125,10 +124,12 @@ comparisons. When the time residual falls below `5e-7`, the solver saves
 the stage and tries to halve the diffusivities.
 
 Look for **20 → 10 → 5 → 2.5 → 1.25 m²/s**. At 1.25 m²/s the
-reference residual was 2.70 × 10⁻⁷. Check the
+residual fell from 5.10 × 10⁻⁷ on step 10 to 3.62 × 10⁻⁷ on step 11.
+Check the
 [saved diffusivities](../../docs/simulation/configuration.md#obtain-an-initial-plasma-and-reduce-diffusion)
 and the time residual before continuing. Use the completed file named
-below. Files with `_NR`, a step number or `_partial` are intermediate states.
+below even if the solver has begun the next stage at 0.625 m²/s.
+Files with `_NR`, a step number or `_partial` are intermediate states.
 If the completed file is missing, check `initial/solve.log`. If the step
 budget ran out, prepare a fresh run with a larger `--steps` value.
 
@@ -147,11 +148,12 @@ cd ..
 ```
 
 The steady solve reads the embedded mesh and sets density, momentum and
-both energy diffusivities to 1 m²/s. Check the final Newton update against
-`tNR = 2e-4`, the particle and power balances, and the divertor temperatures.
-In the example, the strike-point electron temperatures fall from about
-49 eV to 7 eV. A small pseudo-time residual can still leave appreciable
-changes for the steady solve.
+both energy diffusivities to 1 m²/s. The stopping criterion is the Newton
+update (`tNR = 2e-4`). The solver also prints the residual before each
+update. Check the particle and power balances and the divertor temperatures.
+In the four-rank run, the strike-point electron temperatures fell from
+about 65 eV to 7 eV. A small pseudo-time residual can still leave
+appreciable changes for the steady solve.
 
 Once converged, save a copy as `steady.h5` for the two continuations.
 
@@ -204,18 +206,20 @@ cd ../../diverted-run
 
 The 26 synthetic frames run from the diverted end toward the limited end.
 The original frame times are stored in `provenance/source_time`.
-The solver tries 100 ms intervals and can halve them on failure or double
-them after two easy comparisons. Check that the last accepted time is
-0.50 s and `magnetic/topology` is `limited`. A 100 ms step spans five
-magnetic frames. Use shorter steps to resolve the transition time.
+The solver starts with 100 ms intervals and can halve them on failure or
+double them after two easy comparisons. In the four-rank run, it took 12
+accepted steps of 25–100 ms and about 41 minutes. Check that the last
+accepted time is 0.50 s and `magnetic/topology` is `limited`. A 100 ms
+step spans five magnetic frames. Use shorter steps to resolve the
+transition time.
 
 ## 4. Explore reduced transport
 
 This optional continuation starts from the same **stationary** solution
 as step 3. Run it from `diverted-run/`. The three directories prepared
-with `--transport` each use a full steady solve. Allow about 17 minutes
-for the three restarts on the same workstation. The example converged
-in 29, 30 and 35 Newton updates at the respective floors.
+with `--transport` each use a full steady solve. The three restarts took
+about 14 minutes on the same workstation. They met the update tolerance
+in 29, 30 and 35 Newton iterations at the respective floors.
 
 | Directory | Core floor | SOL D | SOL ν | SOL χᵢ | SOL χₑ |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -282,8 +286,11 @@ tail -40 solve.log
 cd ..
 ```
 
-Once the last solve converges, compare the effective coefficients and
-the density and temperature fields across all three directories.
+Check the stopping criterion in `solve.log` before comparing the three
+solutions. In the last run, the update was 1.57 × 10⁻⁴, but the residual
+before that update was 3.52 × 10⁻⁵ against a target of 1.05 × 10⁻⁶.
+If you require both tests, set `newton_convergence = 'both'` and check
+convergence again.
 
 ```bash
 python "$HDG_ROOT/examples/diverted/plot.py" \

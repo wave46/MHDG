@@ -32,8 +32,10 @@ inside it. The notebooks are in the neighbouring directories under `demos/`.
 
 ## Explore a saved solution
 
-If you need to install the postprocessor, run `python -m pip install . ipykernel`
-from its root in the environment you use for Jupyter.
+From the postprocessor root, run `python -m pip install . ipykernel` in
+your Jupyter environment, or use the [IMAS extras](#run-a-short-imas-example)
+to run all 13 notebooks.
+
 Open `demos/modern_api/01_solution_basics.ipynb`. The three
 modern API and six compatibility notebooks use results from earlier
 solver versions to illustrate transport profiles, wall fluxes and power
@@ -70,5 +72,5 @@ reopens the entry. Compare the times in `summary`, `equilibrium` and
 `plasma_profiles`, then check the final density plot and tagged wall.
 Keep the native HDF5 checkpoints for restart.
 
-The [IMAS guide](https://github.com/wave46/HDG_postprocess/blob/1e13501017b1ecb0cb0163816fae99df3223ad57/demos/imas/README.md)
+The [IMAS guide](https://github.com/wave46/HDG_postprocess/blob/f03720d9593692fedbf789a23c57ff1b4e6fc48b/demos/imas/README.md)
 in `demos/imas/README.md` covers wall selection, density feedback and live export.
