@@ -6,7 +6,7 @@
 
 MODULE Main_utils
 
-  USE globals, ONLY: uses_gradient_sizing
+  USE globals, ONLY: uses_gradient_sizing, mesh_path_size
   USE solver_status, ONLY: solver_status_t, solve_success, solve_retry, finite_solver_values, &
        agree_solver_status, stop_on_solver_failure
   USE hdg_first_equation_module, ONLY: HDG_precalculatedfirstequation
@@ -107,8 +107,9 @@ MODULE Main_utils
   REAL*8                       :: dt, dt0, errNR, errNR_adapt, errlstime
   REAL*8, ALLOCATABLE          :: uiter(:), L2err(:)
   REAL*8, POINTER              :: uiter_best(:) => NULL(), qiter_best(:) => NULL()
-  CHARACTER(LEN=1024)          :: mesh_name, mesh_input_name, save_name
-  CHARACTER ( len = 255 )      :: h5_filename
+  CHARACTER(mesh_path_size)    :: mesh_name, mesh_input_name
+  CHARACTER(LEN=1024)          :: save_name
+  CHARACTER(mesh_path_size+16) :: h5_filename
   CHARACTER ( len = 50 )       :: count_adapt_char
   REAL*8                       :: cputtot, runttot
   INTEGER                      :: OMP_GET_MAX_THREADS
@@ -1300,9 +1301,8 @@ CONTAINS
       WRITE (npr, *) MPIvar%glob_size
       h5_filename = TRIM(ADJUSTL(mesh_name))
       CALL set_mesh_order_suffix(h5_filename, Mesh%Nnodesperface-1)
-      h5_filename = TRIM(h5_filename) // '_' // TRIM(ADJUSTL(nid)) // '_' // TRIM(ADJUSTL(npr)) // '.h5'
       Mesh%X = Mesh%X*phys%lscale
-      CALL HDF5_save_mesh_struct(Mesh, h5_filename)
+      CALL HDF5_save_mesh_struct(Mesh, TRIM(h5_filename) // '_' // TRIM(ADJUSTL(nid)) // '_' // TRIM(ADJUSTL(npr)) // '.h5')
       Mesh%X = Mesh%X/phys%lscale
       !CALL HDF5_save_mesh(h5_filename, Mesh%Ndim, mesh%Nelems, mesh%Nextfaces, mesh%Nnodes, mesh%Nnodesperelem, mesh%Nnodesperface, mesh%elemType, mesh%T, mesh%X, mesh%Tb, mesh%boundaryFlag)
        
@@ -1879,20 +1879,15 @@ CONTAINS
   !************************************************
   SUBROUTINE setSolName(save_name, mesh_name, it, convNR, convT)
     CHARACTER(LEN=1024), INTENT(INOUT):: save_name
-    CHARACTER(LEN=1024), INTENT(IN)   :: mesh_name
+    CHARACTER(*), INTENT(IN)          :: mesh_name
     INTEGER, INTENT(IN)                  :: it
     LOGICAL, INTENT(IN)                  :: convNR, convT
     CHARACTER(LEN=20)                 :: Num
     CHARACTER(LEN=48)                 :: debug_suffix
-    INTEGER                             :: l, i, output_step
+    INTEGER                             :: output_step
 
-    ! At the beginning, the save name is the mesh name..
-    save_name = TRIM(ADJUSTL(mesh_name))
-
-    ! Eliminate path info
-    l = LEN(save_name)
-    i = INDEX(save_name, '/', .TRUE.)
-    save_name = save_name(i + 1:l)
+    ! Strip the directory before copying the stem into the checkpoint name.
+    save_name = mesh_name(INDEX(mesh_name, '/', BACK=.TRUE.)+1:)
     CALL set_mesh_order_suffix(save_name, refElPol%nDeg)
 
 #ifdef TOR3D
@@ -2399,7 +2394,8 @@ ENDSUBROUTINE update_delta_te
   ENDSUBROUTINE initialize_solution
 
   SUBROUTINE load_mesh()
-    CHARACTER(LEN=1024) :: ordered_mesh_name, mesh_filename
+    CHARACTER(LEN=1024) :: ordered_mesh_name
+    CHARACTER(mesh_path_size+4) :: mesh_filename
     INTEGER             :: mesh_flip, geometry_order, n
 
     IF(switch%readMeshFromSol) THEN
@@ -2472,7 +2468,9 @@ ENDSUBROUTINE update_delta_te
        STOP 1
     ENDIF
 
-    CALL getarg(1, mesh_name)
+    CALL GET_COMMAND_ARGUMENT(1, mesh_name, LENGTH=n, STATUS=ierr)
+    IF (n >= mesh_path_size) ERROR STOP 'Mesh path too long. Use a shorter relative path.'
+    IF (ierr /= 0) ERROR STOP 'Could not read the mesh path.'
     mesh_name = ADJUSTL(TRIM(mesh_name))
     mesh_input_name = mesh_name
     n = LEN_TRIM(mesh_name)
