@@ -1801,8 +1801,8 @@ CONTAINS
     INTEGER :: ierr
     CHARACTER(len=1000) :: fname_complete
     INTEGER(HID_T) :: file_id, group_id
-#if !defined(TOR3D) || !defined(TEMPERATURE)
-    INTEGER(HID_T) ::group_id2
+#ifndef TEMPERATURE
+    INTEGER(HID_T) :: group_id2
 #endif
 
 #ifdef TOR3D
@@ -1810,12 +1810,12 @@ CONTAINS
     CHARACTER(5)   :: restart_kind
     CHARACTER(LEN(fname)) :: restart_stem
     INTEGER :: stem_length
-    INTEGER :: ntorloc, iel, ifa, iface, Fi, itor, dd, iel3, i, j, N2d, Nfl, Np1d, Np2d
+    INTEGER :: ntorloc, iel, ifa, iface, Fi, itor, dd, iel3, i, j, it, N2d, Nfl, Np1d, Np2d
     INTEGER, ALLOCATABLE :: ind_q_add(:), indu2D(:), indq2D(:), indu3D(:), indq3D(:), indufp(:), induf2D(:), induf3D(:), indul(:), indql(:), indutl(:)
     REAL*8, ALLOCATABLE    :: u2D(:), q2D(:), ut2D(:), q2D_add(:, :)
     REAL, POINTER:: u_aux(:), u_tilde_aux(:), q_aux(:)
 #endif
-    INTEGER :: Neq, Ndim, Nel, Np, Nfg, Nf, sizeutilde, sizeu, it
+    INTEGER :: Neq, Ndim, Nel, Np, Nfg, Nf, sizeutilde, sizeu
     REAL*8, ALLOCATABLE       :: uaux(:,:),utaux(:,:),qaux(:,:)
     INTEGER              :: logrho_ptr = 0
     Neq = phys%Neq
