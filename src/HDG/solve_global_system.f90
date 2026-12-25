@@ -47,7 +47,9 @@ CONTAINS
   REAL                :: pertamp
   REAL*8              :: errsol
   INTEGER*4           :: seed(34)
+#ifdef WITH_PASTIX
   REAL, ALLOCATABLE   :: u_tilde_exact(:)
+#endif
   REAL, POINTER       :: u_tilde_check(:)
   INTEGER             :: i
   LOGICAL             :: check_error_amplification
@@ -544,6 +546,7 @@ CONTAINS
     CALL free_mat()
   END SUBROUTINE discard_failed_solve
 
+#ifdef WITH_PASTIX
   SUBROUTINE storeFaceSolution
 
 #ifdef PARALL
@@ -703,6 +706,7 @@ CONTAINS
     ENDIF
 #endif
   ENDSUBROUTINE storeFaceSolution
+#endif
 #ifdef WITH_PETSC
   SUBROUTINE extractInitialGuess_PETSC()
 #ifdef PARALL

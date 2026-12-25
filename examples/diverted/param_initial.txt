@@ -95,7 +95,7 @@
     time_units = 'seconds'
     tis = 1                         ! BDF1
     dt0 = 1.0                       ! Initial pseudo-step [s]
-    nts = 1000                      ! Total budget across stages. The tutorial uses --steps 10.
+    nts = 1000                      ! Total budget across stages. The tutorial uses --steps 12.
 
     dt_reduce_on_failure = .true.   ! Automatic halving on recoverable failure in this mode
     dt_min = 1e-6                   ! Minimum retry interval [s]

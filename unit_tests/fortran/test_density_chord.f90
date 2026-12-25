@@ -32,9 +32,10 @@ PROGRAM test_density_chord
   Mesh%Nnodes = 8
   ALLOCATE(Mesh%X(8,2),Mesh%T(6,3),sol%u(90))
 #ifdef PARALL
-  ALLOCATE(Mesh%ghostElems(6))
+  ALLOCATE(Mesh%ghostElems(6),Mesh%loc2glob_el(6))
   DO e = 1,6
-     Mesh%ghostElems(e) = MERGE(0,1,MOD(e-1,MPIvar%glob_size) == MPIvar%glob_id)
+     Mesh%loc2glob_el(e) = e
+     Mesh%ghostElems(e) = MERGE(0,1,MOD(e,MPIvar%glob_size) == MPIvar%glob_id)
   ENDDO
 #endif
   DO i = 1,4
@@ -69,6 +70,12 @@ PROGRAM test_density_chord
   CALL measure_density_chord(diagonal,full,mesh_length,length)
   CALL close(full/mesh_length,5.994d0,'shared-edge MPI ownership')
   CALL close(length,SQRT(1.25d0)*.25d0,'diagonal polygon clipping')
+  ! Inside the edge shared by elements 3 and 4, serial samples element 3.
+  ! With two ranks, element 4 belongs to rank zero and has a different density.
+  sol%u(46:56:5) = 9.d0
+  chord = [.375d0,-.0625d0,.625d0,.0625d0]
+  CALL measure_feedback_chord(chord,0.d0,full)
+  CALL close(full,5.994d0*NORM2(chord(3:4)-chord(1:2)),'shared edge follows global element order')
   CALL set_density(.TRUE.)
   CALL measure_density_chord(input%density_chord,full,mesh_length,length)
   CALL close(length,.25d0,'LCFS length must not depend on SOL density')
@@ -142,10 +149,10 @@ PROGRAM test_density_chord
      CALL adjust_puff_to_target_density(input%target_density_path,density_len)
      CALL adjust_puff_to_target_density(input%target_density_path,density_len)
      IF (mode == 'different') THEN
-        ! Allow native MPI boundary quadrature differences, but reject the longer reporting chord.
-        IF (phys%n_li < 1.d0 .OR. phys%n_li > 2.d0) ERROR STOP 'feedback did not retain its short HDF5 chord'
+        ! Each half of the short chord is owned by a different MPI rank.
+        CALL close(phys%n_li,1.4985d0,'feedback across the partition boundary')
      ELSE
-        IF (phys%n_li < 2.d0 .OR. phys%n_li > 4.d0) ERROR STOP 'feedback did not retain its full HDF5 chord'
+        CALL close(phys%n_li,2.997d0,'full feedback chord')
      ENDIF
   ENDIF
   IF (mode == 'midplane') THEN
@@ -192,14 +199,24 @@ PROGRAM test_density_chord
 
 CONTAINS
   SUBROUTINE compare_native_integral(chord,actual)
-    USE interpolation, ONLY: lineintegration
+    USE interpolation, ONLY: nodesearch, point_in_mesh, integrate_line_samples
     REAL*8, INTENT(IN) :: chord(4),actual
 #ifndef PARALL
     REAL*8 :: x(1000),y(1000),reference
-    INTEGER :: k
+    REAL*8 :: values(1000)
+    LOGICAL :: valid(1000)
+    INTEGER :: k,element,node
     x = [(chord(1)+(chord(3)-chord(1))/1000.d0*(k-1),k=1,1000)]/phys%lscale
     y = [(chord(2)+(chord(4)-chord(2))/1000.d0*(k-1),k=1,1000)]/phys%lscale
-    CALL lineintegration(1000,x,y,sol%u(1::5),Mesh%X,Mesh%T,3,reference)
+    ! Independent serial reference using the original nearest-node lookup.
+    values = 0.d0
+    DO k = 1,1000
+       CALL point_in_mesh(x(k),y(k),Mesh%X,Mesh%T,valid(k),element)
+       IF (.NOT. valid(k)) CYCLE
+       node = nodesearch(x(k),y(k),3,Mesh%X(Mesh%T(element,:),1),Mesh%X(Mesh%T(element,:),2))
+       values(k) = sol%u(((element-1)*3+node-1)*5+1)
+    ENDDO
+    reference = integrate_line_samples(x,y,values,valid)
     CALL close(actual,reference*simpar%refval_density,'native feedback quadrature')
 #endif
   END SUBROUTINE compare_native_integral

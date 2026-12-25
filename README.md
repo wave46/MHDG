@@ -16,8 +16,7 @@ time scales, from current ramp-up through the flat-top to ramp-down.
 simplified wall. The dashed line marks the last closed flux surface.
 Electron temperature uses the same logarithmic scale throughout.*
 [Compare snapshots at 0, 250 and 500 ms](docs/figures/evolving-equilibrium.png)
-or [run the full ramp](examples/diverted/README.md#3-move-the-equilibrium)
-with `--to-limited`.
+or [reproduce the transition from diverted to limited plasma](examples/diverted/README.md#3-move-the-equilibrium).
 
 For a new equilibrium, the [simulation guide](docs/simulation/configuration.md)
 describes how to establish a steady plasma and follow it as the magnetic
@@ -51,9 +50,10 @@ Report bugs and request features through [GitHub Issues](https://github.com/wave
 
 ## Building
 
-The example below uses GNU Fortran, PaStiX and Python 3.12. Check the
-[dependencies and library paths](docs/installation.md#dependencies)
-before building. Separate instructions cover
+The example below uses GNU Fortran, PaStiX and Python 3.12. Install the
+[dependencies](docs/installation.md#dependencies) first, including
+[Gmsh](docs/installation.md#gmsh) and [PaStiX with SCOTCH](docs/linear-solvers.md#pastix-with-scotch).
+Separate instructions cover
 [MPI with PETSc](docs/installation.md#mpi-with-petsc) and
 [Pitagora DCGP](docs/installation.md#pitagora-dcgp).
 

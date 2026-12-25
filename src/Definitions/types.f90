@@ -636,6 +636,9 @@ MODULE types
 #else
   INTEGER, PARAMETER :: default_adapt_fields(*) = [1,7,8]
 #endif
+  ! Reserve the last byte to detect overlong geometry names in namelist input.
+  INTEGER, PARAMETER :: mesh_path_size = 4096
+
   TYPE adaptivity_type
      LOGICAL             :: adaptivity ! Adaptivity enabled or not (1 or 0)
      LOGICAL             :: repair_initial_mesh = .FALSE.
@@ -667,7 +670,7 @@ MODULE types
      INTEGER, ALLOCATABLE :: gradient_fields(:)
      LOGICAL             :: velocity_local_sound = .FALSE.
      LOGICAL             :: limit_transfer = .FALSE.
-     CHARACTER(len=1000) :: geometry_path
+     CHARACTER(mesh_path_size) :: geometry_path
   END TYPE adaptivity_type
 
   !*******************************************************

@@ -20,7 +20,7 @@ CONTAINS
         USE Communications, ONLY: gather_mesh, gather_elemental_values
         USE MPI_OMP, ONLY: MPIvar
 #endif
-        CHARACTER(1024), INTENT(IN) :: mesh_name
+        CHARACTER(*), INTENT(IN) :: mesh_name
         INTEGER, INTENT(IN) :: count_adapt, order
         TYPE(solver_status_t), INTENT(OUT) :: status
         REAL*8 :: cell_targets(Mesh%Nelems)

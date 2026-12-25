@@ -84,7 +84,8 @@ SUBROUTINE READ_input()
   REAL*8                :: exbdump
 
   ! Info for input and output
-  CHARACTER(len = 1000) :: field_path, jtor_path,save_folder, geometry_path,puff_path, target_density_path,target_density_xpr_path, zeff_path
+  CHARACTER(len = 1000) :: field_path, jtor_path,save_folder, puff_path, target_density_path,target_density_xpr_path, zeff_path
+  CHARACTER(mesh_path_size) :: geometry_path
   CHARACTER(len = 1000) :: transport_model_path, impurity_model_path
   INTEGER               :: field_dimensions(3)
   LOGICAL               :: field_from_grid, compute_from_flux, field_direction_from_element_flux
@@ -215,6 +216,7 @@ SUBROUTINE READ_input()
   ENDIF
   READ (uinput, NUMER_LST)
   READ (uinput, ADAPT_LST)
+  IF (LEN_TRIM(geometry_path) == mesh_path_size) ERROR STOP 'geometry_path is too long. Use a shorter relative path.'
   READ (uinput, GEOM_LST)
   READ (uinput, MAGN_LST)
   READ (uinput, TIME_LST)

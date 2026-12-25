@@ -81,6 +81,8 @@ def test_failed_observer_build_keeps_normal_build_and_log(configured_build, tmp_
 
 
 MAKEFILE = '''include Make.inc/arch.make
+# The driver is already built. Disable implicit .mod to .o rules for this target.
+driver.o: ;
 Main_utils.F: $(SDIR)/Utils/Main_utils.f90
 \tcp $< $@
 Main_utils.o: Main_utils.F hdg_Residual.o MPI_OMP.o
