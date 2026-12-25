@@ -264,12 +264,13 @@ Curves and chords are cached in dimensional units until shutdown. Keep files
 unchanged during a run: only a changed path reloads a curve. Mesh adaptation
 retains curves and evaluates density on the current mesh.
 
-The chord measurement currently samples 1000 points using the nearest node
-in the containing poloidal triangle and a trapezoidal sum. Outside-mesh
-points do not contribute, and MPI sums omit ghost elements. In 3D one rank
-supplies each sample before the trapezoidal sum across the chord. The
-length conversion uses a fixed reference of 1.901 × 10⁻³ m. Revisit this
-factor if the physical normalization changes.
+The solver samples 1000 points along the chord. Each point uses the nearest
+node of its containing poloidal triangle. On a shared edge, the triangle
+with the lowest global element number supplies the density, as in serial.
+MPI ranks combine the samples before trapezoidal integration so intervals
+crossing a partition boundary retain both endpoints. Outside-mesh samples
+contribute zero. The length conversion uses a fixed reference of
+1.901 × 10⁻³ m. Revisit this factor if the physical normalization changes.
 
 The stored integral receives a back-calculation increment
 $\gamma(a_{\mathrm{new}}-a_{\mathrm{trial}})$, with $\gamma=0.01$ for puff and

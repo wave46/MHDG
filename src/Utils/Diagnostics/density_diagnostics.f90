@@ -1,4 +1,4 @@
-! Chord sampling for optional 2D diagnostics and fixed-angle 3D feedback.
+! Chord sampling for density diagnostics and 2D or fixed-angle 3D feedback.
 MODULE density_diagnostics_module
   USE globals
   USE MPI_OMP
@@ -10,9 +10,7 @@ MODULE density_diagnostics_module
   PRIVATE
   PUBLIC :: diagnostic_chord, measure_density_chord, report_density_diagnostics, save_density_diagnostics
   PUBLIC :: reset_density_diagnostics, density_diagnostics_available
-#ifdef TOR3D
-  PUBLIC :: measure_feedback_chord_3d
-#endif
+  PUBLIC :: measure_feedback_chord
   INTEGER, PARAMETER :: density_samples = 1000, no_owner = HUGE(1)
   REAL*8, PARAMETER :: intersection_tolerance = 1.d-12
   TYPE :: density_snapshot_type
@@ -83,8 +81,9 @@ CONTAINS
     ENDDO
   END SUBROUTINE density_points
 
-#ifdef TOR3D
-  SUBROUTINE measure_feedback_chord_3d(chord,phi,full)
+  ! Assemble the entire chord before integrating so intervals across ranks
+  ! retain both endpoint values. Only the 3D sampler uses phi.
+  SUBROUTINE measure_feedback_chord(chord,phi,full)
     REAL*8, INTENT(IN) :: chord(4),phi ! R1,Z1,R2,Z2 [m], phi [rad]
     REAL*8, INTENT(OUT) :: full
     REAL*8 :: points(2,density_samples)
@@ -95,8 +94,9 @@ CONTAINS
     CALL density_points(chord,points)
     CALL sample_owned_density(points,elements,connectivity,owners,values,phi)
     full = integrate_line_samples(points(1,:),points(2,:),values,owners /= no_owner)*simpar%refval_density
-  END SUBROUTINE measure_feedback_chord_3d
+  END SUBROUTINE measure_feedback_chord
 
+#ifdef TOR3D
   ! Evaluate the elemental Lagrange basis at the requested periodic angle.
   ! At a sector boundary use the element starting there, including at phi=0.
   SUBROUTINE chord_toroidal_weights(phi,sector,weights)
@@ -216,7 +216,8 @@ CONTAINS
     END SUBROUTINE append_intersection
   END SUBROUTINE collect_chord_cuts
 
-  ! Owned elements only; shared-edge samples get one rank owner.
+  ! Partitions retain global element order. For shared edges, take the
+  ! lowest global element ID across ranks to match the serial search.
   SUBROUTINE sample_owned_density(points,elements,connectivity,owners,values,phi)
     REAL*8, OPTIONAL, INTENT(IN) :: phi
     REAL*8, INTENT(IN) :: points(:,:)
@@ -226,7 +227,7 @@ CONTAINS
     INTEGER :: i,local_element,element,node
     LOGICAL :: inside
 #ifdef PARALL
-    INTEGER :: ierr
+    INTEGER :: ierr,local_owners(density_samples)
 #endif
 #ifdef TOR3D
     REAL*8 :: weights(refElTor%Nnodes1d)
@@ -243,9 +244,13 @@ CONTAINS
     DO i = 1,SIZE(points,2)
        CALL point_in_mesh(points(1,i),points(2,i),Mesh%X,connectivity,inside,local_element)
        IF (.NOT. inside) CYCLE
-       owners(i) = MPIvar%glob_id
-       IF (i > density_samples) CYCLE
        element = elements(local_element)
+#ifdef PARALL
+       owners(i) = Mesh%loc2glob_el(element)
+#else
+       owners(i) = element
+#endif
+       IF (i > density_samples) CYCLE
        node = nodesearch(points(1,i),points(2,i),refElPol%Nnodes2D, &
                         Mesh%X(Mesh%T(element,:),1),Mesh%X(Mesh%T(element,:),2))
 #ifdef TOR3D
@@ -258,10 +263,9 @@ CONTAINS
 #endif
     ENDDO
 #ifdef PARALL
+    local_owners = owners(:density_samples)
     CALL MPI_ALLREDUCE(MPI_IN_PLACE,owners,SIZE(owners),MPI_INTEGER,MPI_MIN,MPI_COMM_WORLD,ierr)
-#endif
-    WHERE (owners(:density_samples) /= MPIvar%glob_id) values = 0.d0
-#ifdef PARALL
+    WHERE (owners(:density_samples) /= local_owners) values = 0.d0
     CALL MPI_ALLREDUCE(MPI_IN_PLACE,values,density_samples,MPI_REAL8,MPI_SUM,MPI_COMM_WORLD,ierr)
 #endif
   END SUBROUTINE sample_owned_density
