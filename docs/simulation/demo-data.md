@@ -72,5 +72,5 @@ reopens the entry. Compare the times in `summary`, `equilibrium` and
 `plasma_profiles`, then check the final density plot and tagged wall.
 Keep the native HDF5 checkpoints for restart.
 
-The [IMAS guide](https://github.com/wave46/HDG_postprocess/blob/f03720d9593692fedbf789a23c57ff1b4e6fc48b/demos/imas/README.md)
+The [IMAS guide](https://github.com/wave46/HDG_postprocess/blob/4100e6b15ef8e37262115a06b9fc4265ca658266/demos/imas/README.md)
 in `demos/imas/README.md` covers wall selection, density feedback and live export.
