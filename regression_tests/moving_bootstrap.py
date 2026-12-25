@@ -106,7 +106,7 @@ def _control(path, dataset):
 def measure_initial_line_density(seed, target_curve):
     """Use the controller's 1000-point nearest-node chord quadrature.
 
-    Mirrors compute_line_integrated_density/lineintegration, including the
+    Mirrors measure_feedback_chord and integrate_line_samples, including the
     native fixed length conversion and the one-sided mesh-entry/exit handling.
     """
     try:
