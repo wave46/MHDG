@@ -12,7 +12,7 @@ HDF5 with Fortran support, Gmsh and SCOTCH/PaStiX. PETSc is
 also supported. On Debian, begin with the system packages below.
 
 ```bash
-sudo apt-get install make pkg-config gfortran openmpi-bin libopenmpi-dev \
+sudo apt-get install build-essential pkg-config gfortran openmpi-bin libopenmpi-dev \
   libblas-dev liblapack-dev liblapacke-dev libhdf5-dev libhwloc-dev zlib1g-dev \
   libxt-dev libglu1-mesa libxcursor1 libxft2 libxinerama1 libxext6
 ```
@@ -27,17 +27,20 @@ Use LP64 BLAS/LAPACK and choose one linear solver.
   has been tested. Older builds need the Fortran binding of
   `MatGetFactorAvailable`.
 
+If you are building these libraries yourself, follow the
+[GNU installation examples](linear-solvers.md) for either backend.
+Use the same MPI implementation for the libraries, the solver and the launcher.
+
 ### Gmsh
 
 Install Gmsh before building SolEdge-HDG. Versions 4.11.1 and 4.14.1
 have been tested. The simplest option on Linux x86-64 is to download
 the [Gmsh SDK](https://gmsh.info/bin/Linux/). From the download directory,
-unpack the SDK and set its location before sourcing the solver environment.
+unpack the SDK under `$HOME/libs`.
 
 ```bash
 mkdir -p "$HOME/libs"
 tar -xzf gmsh-4.14.1-Linux64-sdk.tgz -C "$HOME/libs"
-export MHDG_GMSH_DIR="$HOME/libs/gmsh-4.14.1-Linux64-sdk"
 ```
 
 SolEdge-HDG needs both `include/gmsh.f90` and `lib/libgmsh.so` (or
@@ -63,8 +66,14 @@ cmake --install build-hdg
 
 ## Local builds
 
-Start in `lib/` in a fresh Bash shell. Set `MHDG_GMSH_DIR` as shown
-[above](#gmsh). The [build settings](../lib/Make.inc/arch.make) use
+Start in `lib/` in a fresh Bash shell. The
+[local initializer](../lib/Make.inc/init_vars_libs.sh) finds the libraries
+installed as described above. Under `$HOME/libs`, it looks for the Gmsh
+4.11.1 SDK, the 4.14.1 SDK, then the 4.11.1 source installation, in that order.
+To use another location, export `MHDG_LIB_DIR` for the parent directory or
+set `MHDG_GMSH_DIR`, `MHDG_PASTIX_DIR` and `MHDG_SCOTCH_DIR` individually.
+
+The [build settings](../lib/Make.inc/arch.make) use
 `mpifort` with GNU Fortran flags. Check that `mpifort -show` selects
 GNU Fortran and that `mpirun --version` reports the same MPI implementation
 as the compiler wrapper. Use compatible Fortran modules for MPI, HDF5
@@ -72,13 +81,8 @@ and your linear solver.
 
 ### Serial PaStiX
 
-The [local initializer](../lib/Make.inc/init_vars_libs.sh)
-looks under `$HOME/libs` for `pastix_32`, `scotch_32` and
-`gmsh-4.11.1-Linux64-sdk`. Export `MHDG_LIB_DIR` to change the parent,
-or set `MHDG_PASTIX_DIR`, `MHDG_SCOTCH_DIR` and `MHDG_GMSH_DIR` individually
-before sourcing. If SCOTCH is outside the system library search path,
-include its `lib/` directory in `LD_LIBRARY_PATH`. The default executable
-is `test/MHDG-NGammaTiTeNeutral-serial-2D`.
+The default build uses `pastix_32` and `scotch_32` and creates
+`test/MHDG-NGammaTiTeNeutral-serial-2D`.
 
 ```bash
 source Make.inc/init_vars_libs.sh && make -j
@@ -86,16 +90,13 @@ source Make.inc/init_vars_libs.sh && make -j
 
 ### MPI with PETSc
 
-Export the solver choices before sourcing the local initializer so it
-skips PaStiX. Set `PETSC_DIR` to your installation prefix.
-For an in-tree PETSc build, also export its `PETSC_ARCH`. If modules already
-expose PETSc through `pkg-config` and the runtime library path, the prefix
-can be omitted.
+The initializer uses PETSc from your environment or the local
+`$HOME/libs/petsc` installation. To select a different installation, export
+`PETSC_DIR` first. For an in-tree build, also export `PETSC_ARCH`.
 
 ```bash
 export MODE=parall PASTIX=no PETSC=yes
-export PETSC_DIR=/path/to/petsc
-source Make.inc/init_vars_libs.sh && pkg-config --modversion PETSc && make -j
+source Make.inc/init_vars_libs.sh && make -j
 ```
 
 ### MPI with PaStiX
@@ -118,7 +119,7 @@ geometric partitioning. Both choices are described in the
 First [install Gmsh](#gmsh) on Pitagora. The
 [site initializer](../lib/Make.inc/init_vars_libs_pitagora.sh) looks in
 `$HOME/libs/gmsh-4.14.1` by default. If you unpacked the SDK as above,
-export `MHDG_GMSH_DIR` as shown there before sourcing the initializer.
+export `MHDG_GMSH_DIR="$HOME/libs/gmsh-4.14.1-Linux64-sdk"` first.
 From `lib/`, load the site modules and build with MPI and PETSc.
 
 ```bash

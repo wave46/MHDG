@@ -50,9 +50,10 @@ Report bugs and request features through [GitHub Issues](https://github.com/wave
 
 ## Building
 
-The example below uses GNU Fortran, PaStiX and Python 3.12. Check the
-[dependencies and library paths](docs/installation.md#dependencies)
-before building. Separate instructions cover
+The example below uses GNU Fortran, PaStiX and Python 3.12. Install the
+[dependencies](docs/installation.md#dependencies) first, including
+[Gmsh](docs/installation.md#gmsh) and [PaStiX with SCOTCH](docs/linear-solvers.md#pastix-with-scotch).
+Separate instructions cover
 [MPI with PETSc](docs/installation.md#mpi-with-petsc) and
 [Pitagora DCGP](docs/installation.md#pitagora-dcgp).
 
