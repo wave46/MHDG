@@ -440,8 +440,9 @@ CONTAINS
     ALLOCATE(sol%u(3*phys%Neq))
     sol%u = 0.d0
 #ifdef PARALL
-    ALLOCATE(Mesh%ghostElems(1))
+    ALLOCATE(Mesh%ghostElems(1), Mesh%loc2glob_el(1))
     Mesh%ghostElems = 0
+    Mesh%loc2glob_el = 1
     ALLOCATE(Mesh%ghostFaces(Mesh%Nfaces))
     Mesh%ghostFaces = 0
 #endif

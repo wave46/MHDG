@@ -80,7 +80,7 @@ MODULE magnetic_geometry_state
   PUBLIC :: poloidal_field_from_gradient, impose_face_flux
   PUBLIC :: fit_poloidal_field_scale
   PUBLIC :: cocos_coefficients, resolve_flux_coefficients
-  PUBLIC :: fit_toroidal_current_scale
+  PUBLIC :: fit_toroidal_current_scale, weighted_current_square
   PUBLIC :: fit_toroidal_current_sign
   PUBLIC :: evaluate_flux_derived_toroidal_current
   PUBLIC :: reset_magnetic_geometry_state
@@ -237,6 +237,19 @@ CONTAINS
     ENDIF
     ierr = 0
   END SUBROUTINE resolve_flux_coefficients
+
+  PURE FUNCTION weighted_current_square(weight, current) RESULT(term)
+    REAL*8, INTENT(IN) :: weight, current
+    REAL*8 :: term, mantissa
+    INTEGER :: power
+
+    ! Stored current tails can be smaller than 1e-200. Separate the powers
+    ! of two so neither squaring nor weighting underflows before the sum.
+    mantissa = FRACTION(weight)*FRACTION(current)**2
+    power = EXPONENT(weight) + 2*EXPONENT(current)
+    term = 0.d0
+    IF (power + EXPONENT(mantissa) >= MINEXPONENT(term)) term = SCALE(mantissa, power)
+  END FUNCTION weighted_current_square
 
   SUBROUTINE fit_toroidal_current_scale(unit_norm_squared, stored_norm_squared, &
        cross_product, reference_alpha, fit)

@@ -7,6 +7,7 @@ PROGRAM test_magnetic_geometry_state
   CALL test_canonical_field_fit()
   CALL test_mesh_field_fit()
   CALL test_flux_derived_toroidal_current()
+  CALL test_weighted_current_square()
   CALL test_toroidal_current_sign_fit()
   CALL test_cocos_reconstruction()
   CALL test_shared_flux_direction()
@@ -284,6 +285,16 @@ CONTAINS
     CALL assert_close(jtor, -expected, 2.d-10*ABS(expected), &
          'reversed-alpha toroidal current')
   END SUBROUTINE test_flux_derived_toroidal_current
+
+  SUBROUTINE test_weighted_current_square()
+    REAL*8 :: x
+    CALL assert_close(weighted_current_square(0.25d0,-4.d0), 4.d0, 0.d0, 'ordinary current')
+    CALL assert_close(weighted_current_square(0.25d0,1.d-278), 0.d0, 0.d0, 'outside-core tail')
+    x = SQRT(TINY(1.d0))
+    CALL assert_close(weighted_current_square(1.d0,x), TINY(x), 0.d0, 'smallest normal square')
+    CALL assert_close(weighted_current_square(0.5d0,x), 0.d0, 0.d0, 'underflow after weighting')
+    CALL assert_close(weighted_current_square(4.d0,x/2), TINY(x), 0.d0, 'representable weighted square')
+  END SUBROUTINE test_weighted_current_square
 
   SUBROUTINE test_toroidal_current_sign_fit()
     TYPE(toroidal_current_comparison_t) :: fit

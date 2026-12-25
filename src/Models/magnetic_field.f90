@@ -25,7 +25,7 @@ MODULE magnetic_field
   USE magnetic_geometry_state, ONLY: magnetic_equilibrium, &
        magnetic_geometry_cache, poloidal_field_fit, &
        fit_poloidal_field_scale, poloidal_field_fit_t, &
-       resolve_flux_coefficients, fit_toroidal_current_scale, &
+       resolve_flux_coefficients, fit_toroidal_current_scale, weighted_current_square, &
        reset_magnetic_geometry_state, &
        compare_restart_geometry, &
        evaluate_flux_derived_toroidal_current, &
@@ -1127,7 +1127,7 @@ CONTAINS
     toroidal_current_comparison%core_sample_count = sample_counts(1)
     toroidal_current_comparison%outside_sample_count = sample_counts(2)
     IF (toroidal_current_comparison%is_valid) &
-         toroidal_current_comparison%stored_outside_core_relative_l2 = SQRT(stats(4)/stats(1))
+         toroidal_current_comparison%stored_outside_core_relative_l2 = SQRT(stats(4))/SQRT(stats(1))
     phys%Jtor = alpha_j*phys%Jtor
     toroidal_current_from_flux = .TRUE.
   END SUBROUTINE configure_equilibrium_scales
@@ -2044,13 +2044,13 @@ CONTAINS
           weight = refElPol%gauss_weights2D(igauss)*ABS(det_jacobian(igauss))
           IF (magnetic_geometry_cache%volume_region(igauss, iel) == &
                magnetic_region_core) THEN
-             stats(1) = stats(1) + weight*stored_gauss(igauss)**2
+             stats(1) = stats(1) + weighted_current_square(weight, stored_gauss(igauss))
              stats(2) = stats(2) + weight*derived_gauss(igauss)**2
              stats(3) = stats(3) + weight*derived_gauss(igauss)* &
                   stored_gauss(igauss)
              sample_counts(1) = sample_counts(1) + 1
           ELSE
-             stats(4) = stats(4) + weight*stored_gauss(igauss)**2
+             stats(4) = stats(4) + weighted_current_square(weight, stored_gauss(igauss))
              sample_counts(2) = sample_counts(2) + 1
           ENDIF
        ENDDO
@@ -2517,9 +2517,7 @@ SUBROUTINE load_puff_from_file(fname, puff_len)
 END SUBROUTINE load_puff_from_file
 
 SUBROUTINE sample_target_density(curve, path, n, target, measured)
-#ifdef TOR3D
-   USE density_diagnostics_module, ONLY: measure_feedback_chord_3d
-#endif
+   USE density_diagnostics_module, ONLY: measure_feedback_chord
    TYPE(control_curve_t), INTENT(INOUT) :: curve
    CHARACTER(LEN=*), INTENT(IN) :: path
    INTEGER, INTENT(OUT) :: n
@@ -2527,11 +2525,7 @@ SUBROUTINE sample_target_density(curve, path, n, target, measured)
 
    CALL sample_control_curve(curve, path, 'target_density', target, n)
    target = target/2.d0
-#ifdef TOR3D
-   CALL measure_feedback_chord_3d(curve%chord([1,3,2,4]), curve%phi, measured)
-#else
-   CALL compute_line_integrated_density(curve%chord(1), curve%chord(2), curve%chord(3), curve%chord(4), measured)
-#endif
+   CALL measure_feedback_chord(curve%chord([1,3,2,4]), curve%phi, measured)
    phys%n_li = measured
 END SUBROUTINE sample_target_density
 
@@ -2623,39 +2617,6 @@ SUBROUTINE reconstruct_feedback_derivative_history(history, previous_error, prev
    target = target/2.d0
    history = Feedback_derivative_history_type(target, target-previous_error, seconds-previous_dt, .TRUE.)
 END SUBROUTINE reconstruct_feedback_derivative_history
-
-#ifndef TOR3D
-SUBROUTINE compute_line_integrated_density(x_lower, x_upper, y_lower, y_upper, nli)
-   REAL*8, INTENT(IN) :: x_lower, x_upper, y_lower, y_upper
-   REAL*8, INTENT(OUT) :: nli
-   INTEGER :: qp, Nn2D
-#ifdef PARALL
-   INTEGER :: ierr
-#endif
-   REAL*8 :: linex(1000), liney(1000), n_i(Mesh%Nelems*refElPol%Nnodes2D)
-   REAL*8 :: X(Mesh%Nnodes,2), u(Mesh%Nelems*refElPol%Nnodes2D,phys%Neq)
-   INTEGER :: T(Mesh%Nelems,refElPol%Nnodes2D)
-   INTEGER :: i
-
-   qp = SIZE(linex)
-   Nn2D = refElPol%Nnodes2D
-   X = mesh%X
-   T = mesh%T
-   nli = 0.
-   linex = (/(x_lower + (x_upper - x_lower)/1000.*(i-1), i=1, 1000)/)/phys%lscale
-   liney = (/(y_lower + (y_upper - y_lower)/1000.*(i-1), i=1, 1000)/)/phys%lscale
-   u = TRANSPOSE(RESHAPE(sol%u,[phys%Neq,SIZE(sol%u)/phys%Neq]))
-   n_i = u(:,1)
-
-#ifndef PARALL
-   CALL lineintegration(qp, linex, liney, n_i, X, T, Nn2D, nli)
-#else
-   CALL lineintegration(qp, linex, liney, n_i, X, T, Nn2D,Mesh%ghostElems, nli)
-   CALL MPI_ALLREDUCE(MPI_IN_PLACE, nli, 1, MPI_REAL8, MPI_SUM, MPI_COMM_WORLD, ierr)
-#endif
-   nli = nli*simpar%refval_density
-END SUBROUTINE compute_line_integrated_density
-#endif
 
 SUBROUTINE adjust_puff_feedback(target_density, nli)
    REAL*8, INTENT(IN) :: target_density, nli

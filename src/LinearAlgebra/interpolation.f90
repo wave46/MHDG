@@ -408,43 +408,6 @@ CONTAINS
     nodesearch = MINLOC(d, DIM = 1)
 
   END FUNCTION nodesearch
-#ifndef PARALL
-  SUBROUTINE lineintegration(qp_len, x_vec, y_vec, f, Xc, T, nodes2D, nli)
-#else
-   SUBROUTINE lineintegration(qp_len, x_vec, y_vec, f, Xc, T, nodes2D, ghost_elems, nli)
-#endif
-   ! Given a set of points (x, y) along a line of sight, returns the line integration of
-   ! f. The function f is evaluated IN the closest nodes to points (x, y).
-   IMPLICIT NONE
-   INTEGER, INTENT(IN) :: qp_len, nodes2D, T(:,:)
-   REAL*8, INTENT(IN)  :: x_vec(:), y_vec(:), f(:), Xc(:,:)
-   REAL*8, INTENT(OUT) :: nli
-   INTEGER             :: i, inp
-   REAL*8              :: x, y, values(qp_len)
-   LOGICAL             :: is_inside, valid(qp_len)
-   INTEGER             :: element_index
-#ifdef PARALL
-   INTEGER, INTENT(IN) :: ghost_elems(:)
-#endif
-
-   values = 0.d0
-   valid = .FALSE.
-
-   DO i = 1, qp_len
-      x = x_vec(i)
-      y = y_vec(i)
-      ! Check if the point (x, y) is inside the mesh
-      CALL point_in_mesh(x, y, Xc, T, is_inside, element_index)
-      IF (.NOT. is_inside) CYCLE
-#ifdef PARALL
-      IF (ghost_elems(element_index) == 1) CYCLE
-#endif
-      inp = nodesearch(x,y,nodes2D,Xc(T(element_index,:),1),Xc(T(element_index,:),2))
-      values(i) = f((element_index-1)*nodes2D + inp)
-      valid(i) = .TRUE.
-   END DO
-   nli = integrate_line_samples(x_vec(:qp_len),y_vec(:qp_len),values,valid)
-  END SUBROUTINE lineintegration
 
   PURE FUNCTION integrate_line_samples(x,y,values,valid) RESULT(integral)
     REAL*8, INTENT(IN) :: x(:),y(:),values(:)
@@ -526,33 +489,5 @@ CONTAINS
     point_in_triangle = ABS(area - (area1 + area2 + area3)) < 1.0D-10
   END FUNCTION point_in_triangle
 
-  !real function lineintegration(qp_len, x_vec, y_vec, np_len, x_array, y_array ,f)
-  ! Given a set of points (x, y) along a line of sight, retruns the line integration of
-  ! f. The function f is evaluated IN the closest nodes to points (x, y).
-  !  implicit none
-  !  real,intent(IN) :: qp_len, np_len
-  !  real,dimension(qp_len),intent(IN) :: x_vec,  y_vec
-  !  real,dimension(np_len),intent(IN) :: x_array,  y_array
-  !  real, intent(IN) :: f
-  !  integer :: i, iel, inp, n_ind, f_ind(2)
-  !  real*8 :: x, y, dl(qp_len-1), x_qp(qp_len), f_qp(qp_len)
-
-  ! Search closest node and evaluate f
-  !  DO i = 1, qp_len
-  !     x = x_vec(i)
-  !     y = y_vec(i)
-  !     n_ind = nodesearch(x, y, np_len, x_array, y_array)
-  !     f_ind = findloc(Mesh%T(n_ind))
-  !     iel = f_ind(1)
-  !     ip = f_ind(2)
-  !     x_qp(i) = x_array(n_ind)
-  !     f_qp(i) = f((iel-1)*refElPol%N2D + ip)
-  !  END DO
-
-  ! Integrate
-  !  dl = x_qp(2:qp_len) - x_qp(1:qp_len-1)
-  !  lineintegration = sum(0.5*(f_qp(2:qp_len) + f_qp(1:qp_len-1))*dl)
-
-  !end function lineintegration
 
 END MODULE interpolation

@@ -18,7 +18,7 @@ CONTAINS
     INTEGER ( kind = 4 )                         :: element_order
     CHARACTER (*), INTENT(IN)                    :: gmsh_filename
     INTEGER      , INTENT(IN)                    :: flip
-    CHARACTER (len = 255)                        :: temp_filename
+    CHARACTER(LEN(gmsh_filename)+4)              :: temp_filename
     INTEGER ( kind = 4 )                         :: m
     INTEGER ( kind = 4 )                         :: node_num
     INTEGER                                     :: ierr
@@ -805,12 +805,13 @@ CONTAINS
     INTEGER, INTENT(IN)          :: Ndim, Nelems, Nextfaces, Nnodes, Nnodesperelem, Nnodesperface, elemType
     INTEGER, INTENT(IN)          :: T(:,:), Tb(:,:), boundaryFlag(:)
     REAL*8, INTENT(IN)           :: X(:,:)
-    CHARACTER(LEN=500)           :: fname_mod
+    CHARACTER(LEN(fname)+16)     :: fname_mod
 
     fname_mod = trim(adjustl(fname))
     CALL set_mesh_order_suffix(fname_mod, SIZE(Tb,2)-1)
 
     call HDF5_create(fname_mod, file_id, ierr)
+    IF (ierr /= 0) ERROR STOP 'Could not create the converted mesh file.'
     call HDF5_integer_saving(file_id,Ndim,'Ndim')
     call HDF5_integer_saving(file_id,Nelems,'Nelems')
     call HDF5_integer_saving(file_id,Nextfaces,'Nextfaces')
@@ -841,7 +842,6 @@ CONTAINS
     INTEGER                      :: ierr
     INTEGER(HID_T)               :: file_id
 
-    CHARACTER(LEN=500)           :: fname_mod
     INTEGER                      :: i, j
     INTEGER                      :: flipFace_int(SIZE(Mesh_in%flipFace,1),SIZE(Mesh_in%flipFace,2))
 
@@ -856,8 +856,8 @@ CONTAINS
       ENDDO
     ENDDO
 
-    fname_mod = trim(adjustl(fname))
-    call HDF5_create(fname_mod, file_id, ierr)
+    call HDF5_create(TRIM(ADJUSTL(fname)), file_id, ierr)
+    IF (ierr /= 0) ERROR STOP 'Could not create the mesh partition file.'
     call HDF5_integer_saving(file_id,Mesh_in%Ndim,'Ndim')
     call HDF5_integer_saving(file_id,Mesh_in%Nnodes,'Nnodes')
     call HDF5_integer_saving(file_id,Mesh_in%Nnodesperelem,'Nnodesperelem')
@@ -906,7 +906,7 @@ CONTAINS
 
     ! Message to confirm succesful creation and filling of file
     IF (MPIvar%glob_id .eq. 0) THEN
-      print *, 'Mesh converted from gmsh to hdf5. Output written to file ', trim(adjustl(fname_mod))
+      print *, 'Mesh converted from gmsh to hdf5. Output written to file ', trim(adjustl(fname))
       print *, '        '
     END IF
 

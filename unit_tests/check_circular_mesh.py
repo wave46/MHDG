@@ -28,7 +28,7 @@ PARAMETERS = """&SWITCH_LST testcase=60, axisym=.true., read_gmsh=.true., readMe
 &INPUT_LST /
 &NUMER_LST nrp=8, tNR=1e-4 /
 &ADAPT_LST
-    geometry_path='inputs/square.geo', adaptivity={restart}, time_adapt={restart}
+    geometry_path='{geometry}', adaptivity={restart}, time_adapt={restart}
     evaluator=1, align_mesh=.false., mesh_size_max=.12, div_adapt=.false., osc_adapt=.false.
 /
 &GEOM_LST R0=3.4, q=3.5 /
@@ -52,15 +52,25 @@ def coordinates(path):
 
 def main(executable, mode, demo=None):
     launcher = shlex.split(os.environ.get("MPIEXEC", "mpirun.openmpi")) + ["-n", "2"] if mode == "parall" else []
-    command = [*launcher, Path(executable).resolve(), "inputs/square.geo"]
+    geometry = Path("inputs/square.geo")
+    if demo is None:
+        # Exercise the full path in the CLI, partition files and restart namelist.
+        geometry = Path(*(["geometry_" + "x" * 120] * 8)) / geometry
+    command = [*launcher, Path(executable).resolve(), geometry]
     env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
 
+    def parameters(restart, steps):
+        return PARAMETERS.format(geometry=geometry, restart=restart, steps=steps)
+
     def startup(root):
-        (root / "inputs").mkdir()
-        (root / "inputs/square.geo").write_text(GEOMETRY)
-        (root / "param.txt").write_text(PARAMETERS.format(restart=".false.", steps=1))
+        (root / geometry).parent.mkdir(parents=True)
+        (root / geometry).write_text(GEOMETRY)
+        (root / "param.txt").write_text(parameters(".false.", 1))
         subprocess.run(command, cwd=root, env=env, check=True, timeout=60)
-        checkpoint, = root.glob("Sol2D*_0001.h5")
+        checkpoint, = root.glob("Sol2D_square*_0001.h5")
+        if mode == "parall":
+            for rank in (1, 2):
+                assert (root / geometry.with_name(f"square_{rank}_2.h5")).is_file()
         return checkpoint, coordinates(checkpoint)
 
     if demo is not None:
@@ -83,7 +93,7 @@ def main(executable, mode, demo=None):
         root = Path(tmp)
         checkpoint, original = startup(root)
         checkpoint.rename(root / "Sol2D_saved.h5")
-        (root / "param.txt").write_text(PARAMETERS.format(restart=".true.", steps=2))
+        (root / "param.txt").write_text(parameters(".true.", 2))
         subprocess.run([*command, "Sol2D_saved"], cwd=root, env=env, check=True, timeout=60)
         first, = root.glob("Sol2D*_0001.h5")
         second, = root.glob("Sol2D*_0002.h5")
